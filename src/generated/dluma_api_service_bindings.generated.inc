@@ -277,6 +277,42 @@ static DlumaStatus DLUMA_API_CALL dluma_generated_operation_3012(
         result, (uint32_t)sizeof(DlumaVehicleStateResult));
 }
 
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_3013(
+    void* context,
+    const DlumaAppearanceListRequest* request,
+    DlumaAppearanceListResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        3013U,
+        request, (uint32_t)sizeof(DlumaAppearanceListRequest),
+        result, (uint32_t)sizeof(DlumaAppearanceListResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_3014(
+    void* context,
+    const DlumaNoRequest* request,
+    DlumaAppearanceStateResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        3014U,
+        request, (uint32_t)sizeof(DlumaNoRequest),
+        result, (uint32_t)sizeof(DlumaAppearanceStateResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_3015(
+    void* context,
+    const DlumaAppearanceSetRequest* request,
+    DlumaAppearanceSetResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        3015U,
+        request, (uint32_t)sizeof(DlumaAppearanceSetRequest),
+        result, (uint32_t)sizeof(DlumaAppearanceSetResult));
+}
+
 static DlumaStatus DLUMA_API_CALL dluma_generated_operation_4001(
     void* context,
     const DlumaEventSubscribeRequest* request,
@@ -565,6 +601,54 @@ static DlumaStatus DLUMA_API_CALL dluma_generated_operation_6013(
         result, (uint32_t)sizeof(DlumaBoolResult));
 }
 
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_6014(
+    void* context,
+    const DlumaMusicDefineTrackRequest* request,
+    DlumaBoolResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        6014U,
+        request, (uint32_t)sizeof(DlumaMusicDefineTrackRequest),
+        result, (uint32_t)sizeof(DlumaBoolResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_6015(
+    void* context,
+    const DlumaMusicSequenceCommandRequest* request,
+    DlumaBoolResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        6015U,
+        request, (uint32_t)sizeof(DlumaMusicSequenceCommandRequest),
+        result, (uint32_t)sizeof(DlumaBoolResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_6016(
+    void* context,
+    const DlumaNoRequest* request,
+    DlumaMusicSequenceStateResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        6016U,
+        request, (uint32_t)sizeof(DlumaNoRequest),
+        result, (uint32_t)sizeof(DlumaMusicSequenceStateResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_6017(
+    void* context,
+    const DlumaMusicOneShotRequest* request,
+    DlumaBoolResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        6017U,
+        request, (uint32_t)sizeof(DlumaMusicOneShotRequest),
+        result, (uint32_t)sizeof(DlumaBoolResult));
+}
+
 static DlumaStatus DLUMA_API_CALL dluma_generated_operation_7001(
     void* context,
     const DlumaQuestTransitionRequest* request,
@@ -611,6 +695,18 @@ static DlumaStatus DLUMA_API_CALL dluma_generated_operation_8002(
         8002U,
         request, (uint32_t)sizeof(DlumaNoRequest),
         result, (uint32_t)sizeof(DlumaBoolResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_8003(
+    void* context,
+    const DlumaGameExportRequest* request,
+    DlumaGameExportResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        8003U,
+        request, (uint32_t)sizeof(DlumaGameExportRequest),
+        result, (uint32_t)sizeof(DlumaGameExportResult));
 }
 
 static DlumaStatus DLUMA_API_CALL dluma_generated_operation_9001(
@@ -985,6 +1081,102 @@ static DlumaStatus DLUMA_API_CALL dluma_generated_operation_14015(
         result, (uint32_t)sizeof(DlumaBoolResult));
 }
 
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_14016(
+    void* context,
+    const DlumaHudNamedRequest* request,
+    DlumaScalarResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        14016U,
+        request, (uint32_t)sizeof(DlumaHudNamedRequest),
+        result, (uint32_t)sizeof(DlumaScalarResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_14017(
+    void* context,
+    const DlumaHudNamedRequest* request,
+    DlumaVec3Result* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        14017U,
+        request, (uint32_t)sizeof(DlumaHudNamedRequest),
+        result, (uint32_t)sizeof(DlumaVec3Result));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_14018(
+    void* context,
+    const DlumaNamedRequest* request,
+    DlumaXuiRegisteredDocumentResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        14018U,
+        request, (uint32_t)sizeof(DlumaNamedRequest),
+        result, (uint32_t)sizeof(DlumaXuiRegisteredDocumentResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_14019(
+    void* context,
+    const DlumaXuiChildrenRequest* request,
+    DlumaXuiChildrenResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        14019U,
+        request, (uint32_t)sizeof(DlumaXuiChildrenRequest),
+        result, (uint32_t)sizeof(DlumaXuiChildrenResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_14020(
+    void* context,
+    const DlumaTokenRequest* request,
+    DlumaXuiDocumentSourceResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        14020U,
+        request, (uint32_t)sizeof(DlumaTokenRequest),
+        result, (uint32_t)sizeof(DlumaXuiDocumentSourceResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_14021(
+    void* context,
+    const DlumaHudVisibilityRequest* request,
+    DlumaXuiTextResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        14021U,
+        request, (uint32_t)sizeof(DlumaHudVisibilityRequest),
+        result, (uint32_t)sizeof(DlumaXuiTextResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_14022(
+    void* context,
+    const DlumaHudVisibilityRequest* request,
+    DlumaBoolResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        14022U,
+        request, (uint32_t)sizeof(DlumaHudVisibilityRequest),
+        result, (uint32_t)sizeof(DlumaBoolResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_14023(
+    void* context,
+    const DlumaHudAnimationSpeedRequest* request,
+    DlumaBoolResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        14023U,
+        request, (uint32_t)sizeof(DlumaHudAnimationSpeedRequest),
+        result, (uint32_t)sizeof(DlumaBoolResult));
+}
+
 static DlumaStatus DLUMA_API_CALL dluma_generated_operation_15001(
     void* context,
     const DlumaModHandlerRegistrationRequest* request,
@@ -1076,6 +1268,9 @@ static int dluma_generated_fill_player_service(
     table.variable_set = dluma_generated_operation_3010;
     table.variable_reset = dluma_generated_operation_3011;
     table.vehicle_state = dluma_generated_operation_3012;
+    table.list_appearances = dluma_generated_operation_3013;
+    table.get_appearance = dluma_generated_operation_3014;
+    table.set_appearance = dluma_generated_operation_3015;
     return dluma_api_copy_service_table(
         output, output_size, &table, (uint32_t)sizeof(table));
 }
@@ -1136,6 +1331,10 @@ static int dluma_generated_fill_audio_service(
     table.music_state = dluma_generated_operation_6011;
     table.music_set_filter = dluma_generated_operation_6012;
     table.music_release = dluma_generated_operation_6013;
+    table.music_define_track = dluma_generated_operation_6014;
+    table.music_command = dluma_generated_operation_6015;
+    table.music_sequence_state = dluma_generated_operation_6016;
+    table.music_one_shot = dluma_generated_operation_6017;
     return dluma_api_copy_service_table(
         output, output_size, &table, (uint32_t)sizeof(table));
 }
@@ -1164,6 +1363,7 @@ static int dluma_generated_fill_actions_service(
     table.context = runtime;
     table.chain_run = dluma_generated_operation_8001;
     table.infection_flashback = dluma_generated_operation_8002;
+    table.call_game_export = dluma_generated_operation_8003;
     return dluma_api_copy_service_table(
         output, output_size, &table, (uint32_t)sizeof(table));
 }
@@ -1267,6 +1467,14 @@ static int dluma_generated_fill_hud_service(
     table.swap_flashback_textures = dluma_generated_operation_14013;
     table.flashback_texture_status = dluma_generated_operation_14014;
     table.restore_flashback_textures = dluma_generated_operation_14015;
+    table.get_property = dluma_generated_operation_14016;
+    table.get_vector_property = dluma_generated_operation_14017;
+    table.get_registered_document = dluma_generated_operation_14018;
+    table.list_children = dluma_generated_operation_14019;
+    table.document_source = dluma_generated_operation_14020;
+    table.get_text = dluma_generated_operation_14021;
+    table.stop_animation = dluma_generated_operation_14022;
+    table.set_animation_speed = dluma_generated_operation_14023;
     return dluma_api_copy_service_table(
         output, output_size, &table, (uint32_t)sizeof(table));
 }

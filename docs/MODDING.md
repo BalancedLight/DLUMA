@@ -54,7 +54,7 @@ Use a stable ID for your mod. Keep source, build output, and package inputs sepa
 - C# references `Dluma.Managed.Sdk` and implements `IDlumaMod`.
 - Lua starts with `local mod = dluma.mod()`.
 
-The application version and API version are separate. DLUMA 0.5.1 provides API 1.0. Use the [API reference](api/1.0/API_REFERENCE.md) and [capability matrix](api/1.0/CAPABILITY_MATRIX.md) to choose operations and handle capabilities that are unavailable on the active game build.
+DLUMA 0.6.0pre provides API 1.0. Installation tools and loader version queries report the numeric version `0.6.0`. Use the [API reference](api/1.0/API_REFERENCE.md) and [capability matrix](api/1.0/CAPABILITY_MATRIX.md) to choose operations and handle capabilities that are unavailable on the active game build.
 
 ## Validate and package
 
@@ -69,6 +69,18 @@ python tools/validate_mod_package.py package "path/to/mod-directory" --out "buil
 These commands are run from the loader repository root. The lock records the package's manifest, files, sizes, and hashes. Rebuild it whenever package content changes. Keep the ZIP output outside the mod directory.
 
 Native and C# mods require player approval and a restart. Updates to approved content may require approval again. Package manifests should describe the mod clearly and declare the access it uses; full-trust native and managed code must still be treated as part of the game process.
+
+## Custom-map chapters
+
+Authors can bind a reached quest phase to a restartable stock invoke stage. The map defines the spawn and encounter setup for each chapter. [Authoring and testing chapters](CUSTOM_MAP_CHAPTERS.md)
+
+## Reloading during development
+
+The loader watches for changes to global Lua packages and refreshes their discovery while the game is running. A changed global package must satisfy its existing approval and lock checks before the game thread starts its replacement Lua state. If the replacement needs approval, approve the new package in Mods.
+
+Project and map Lua packages are discovered when their map context activates. Rebuild the package lock after an edit, then re-enter the map to load it. A changed manifest or lock replaces the project Lua state on reconciliation, including when only an imported module changed. Saving the file during play does not restart the active project or map Lua state.
+
+XUI document changes apply through a supported document swap and restore transaction. Restore an active replacement before editing its source, then submit a new swap. The loader does not watch XUI files for live edits.
 
 ## Migrate an older mod
 

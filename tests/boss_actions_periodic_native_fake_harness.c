@@ -27,19 +27,35 @@ int main(void)
     flash_vt.execute = chatter_vt.execute = effect_execute;
     start = make_instruction("DLUMAPeriodicChoiceStart", 3, &a, NULL); setup(&one, start);
     start->vtable->execute(start); assert(start->periodic_token);
+    dluma_boss_clock_observe(0, 1);
+    dluma_boss_clock_observe(4000, 1);
+    dluma_boss_clock_observe(4016, 0);
+    for (uint64_t ms = 5000; ms <= 125000; ms += 1000) {
+        dluma_boss_clock_observe(ms, 0);
+        fake_now = g_dluma_boss_active_ms;
+        dluma_boss_periodic_native_update(&one.boss);
+        assert(fake_now == 4000 && !effects && start->periodic_token);
+    }
+    dluma_boss_clock_observe(126000, 1);
+    assert(g_dluma_boss_active_ms == 4000);
+    dluma_boss_periodic_native_update(&one.boss); assert(!effects);
+    dluma_boss_clock_observe(131999, 1);
+    assert(g_dluma_boss_active_ms == 9999);
     fake_now = 9999; dluma_boss_periodic_native_update(&one.boss); assert(!effects);
+    dluma_boss_clock_observe(132000, 1);
+    assert(g_dluma_boss_active_ms == 10000);
     fake_now = 10000; dluma_boss_periodic_native_update(&one.boss); assert(effects == 1 && resets == 1);
     dluma_boss_periodic_native_update(&one.boss); assert(effects == 1);
     start->vtable->reset(start);
     fake_now = 20000; dluma_boss_periodic_native_update(&one.boss); assert(effects == 1);
     start->vtable->destroy(start, 1);
     start = make_instruction("DLUMAPeriodicChoiceStart", 3, &a, NULL); setup(&one, start);
-    start->vtable->execute(start); retire_on_reset = start;
+    start->vtable->execute(start); dluma_boss_clock_observe(140000, 1); retire_on_reset = start;
     fake_now = 30000; dluma_boss_periodic_native_update(&one.boss); assert(effects == 1 && resets == 2 && !start->periodic_token);
     start->vtable->destroy(start, 1);
     fake_choice = 1;
     start = make_instruction("DLUMAPeriodicChoiceStart", 3, &a, NULL); setup(&one, start);
-    start->vtable->execute(start); destroy_on_execute = start;
+    start->vtable->execute(start); dluma_boss_clock_observe(150000, 1); destroy_on_execute = start;
     fake_now = 40000; dluma_boss_periodic_native_update(&one.boss); assert(effects == 2 && resets == 3 && !g_dluma_boss.instructions);
     dluma_boss_periodic_native_update(&one.boss); assert(effects == 2);
     start = make_instruction("DLUMAPeriodicChoiceStart", 3, &a, NULL); setup(&one, start);
@@ -48,7 +64,7 @@ int main(void)
     start->vtable->execute(start); assert(!start->periodic_token);
     start->vtable->destroy(start, 1);
     start = make_instruction("DLUMAPeriodicChoiceStart", 3, &a, NULL); setup(&one, start);
-    start->vtable->execute(start); fault_on_reset = 1;
+    start->vtable->execute(start); dluma_boss_clock_observe(160000, 1); fault_on_reset = 1;
     fake_now = 50000; dluma_boss_periodic_native_update(&one.boss);
     assert(effects == 2 && resets == 4 && !start->periodic_token && !start->periodic_pins);
     start->vtable->destroy(start, 1);
@@ -71,6 +87,7 @@ int main(void)
         memcpy(read_only, &one.a, sizeof(*read_only)); one.ca[0] = read_only;
         assert(VirtualProtect(read_only, 4096, PAGE_READONLY, &old));
         start->vtable->execute(start); assert(start->periodic_token);
+        dluma_boss_clock_observe(170000, 1);
         fake_now = 70000; dluma_boss_periodic_native_update(&one.boss);
         assert(effects == 2 && resets == 4);
         start->vtable->destroy(start, 1); assert(VirtualFree(read_only, 0, MEM_RELEASE));

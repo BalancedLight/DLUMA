@@ -31,7 +31,7 @@ static int prepare(void *u, const DlumaCharacterRequest *r, uint64_t *id)
     Fake *f = u; f->prepares++;
     if (f->fail == PREPARE || f->exists || f->current_profile != r->source_profile) return 0;
     memcpy(f->source, f->character, sizeof(f->source));
-    f->disk.version = 1; f->disk.id = 11; f->disk.request = *r;
+    f->disk.version = 2; f->disk.id = 11; f->disk.request = *r;
     f->disk.phase = DLUMA_CHARACTER_PREPARED; f->exists = 1; *id = 11;
     return 1;
 }
@@ -75,7 +75,7 @@ static int restore(void *u, uint64_t id)
 static int finish(void *u, uint64_t id)
 {
     Fake *f = u; (void)id;
-    if (f->fail == FINISH || f->world_boundary_open) return 0;
+    if (f->fail == FINISH || f->world_boundary_open || f->disk.phase != DLUMA_CHARACTER_RESTORED) return 0;
     f->exists = 0; return 1;
 }
 static int load(void *u, uint64_t id, DlumaCharacterJournal *out)
@@ -93,7 +93,22 @@ static int world_boundary(void *u, uint64_t id, int begin)
         f->world_boundary_open = 1;
     }
     if (f->world != f->world_boundary_original) return 0;
-    if (!begin) f->world_boundary_open = 0;
+    if (!begin) {
+        if (f->disk.phase != DLUMA_CHARACTER_ACTIVE) return 0;
+        f->world_boundary_open = 0;
+    }
+    return 1;
+}
+static int fake_seal_boundary(void *u, uint64_t id, DlumaCharacterPhase next)
+{
+    Fake *f = u;
+    f->phase_calls++;
+    if (!f->held || id != f->disk.id || !f->world_boundary_open ||
+        f->world != f->world_boundary_original || f->phase_calls == f->fail_phase_call ||
+        !((f->disk.phase == DLUMA_CHARACTER_APPLYING && next == DLUMA_CHARACTER_ACTIVE) ||
+          (f->disk.phase == DLUMA_CHARACTER_RESTORING && next == DLUMA_CHARACTER_RESTORED))) return 0;
+    f->disk.phase = next;
+    f->world_boundary_open = 0;
     return 1;
 }
 static DlumaCharacterTargetReadiness target_readiness(void* u,const DlumaCharacterRequest* request)
@@ -103,8 +118,8 @@ static DlumaCharacterTargetReadiness target_readiness(void* u,const DlumaCharact
 }
 static DlumaCharacterBackend backend(Fake *f)
 {
-    DlumaCharacterBackend b = {3, DLUMA_CHARACTER_REQUIRED_COMPONENTS, f,
-        enter, leave, prepare, phase, apply, verify, capture_returning, restore, finish, load, world_boundary,target_readiness};
+    DlumaCharacterBackend b = {4, DLUMA_CHARACTER_REQUIRED_COMPONENTS, f,
+        enter, leave, prepare, phase, apply, verify, capture_returning, restore, finish, load, world_boundary,target_readiness,fake_seal_boundary};
     return b;
 }
 static void setup(Fake *f)
@@ -176,15 +191,63 @@ static int world_retry_regression(void)
     setup(&f); b = backend(&f); f.corrupt_world = 1;
     CHECK(dluma_character_transition_begin(&t, &b, &request) == DLUMA_CHARACTER_RECOVERY_REQUIRED);
     CHECK(f.world == 101 && f.exists);
+    /* A failed verify must not restore into an already-changed world. */
+    CHECK(f.character[0] == 50 && f.current_profile == 2 && f.restores == 0);
     CHECK(dluma_character_transition_restore(&t, &b) == DLUMA_CHARACTER_RECOVERY_REQUIRED);
     CHECK(f.exists && t.journal.id);
     CHECK(dluma_character_transition_recover(&reboot, &b, 11) == DLUMA_CHARACTER_RECOVERY_REQUIRED);
     CHECK(f.exists && reboot.journal.id && f.world == 101);
+    CHECK(f.character[0] == 50 && f.restores == 0);
     /* Independent trusted repair restores the original evidence; no coordinator
      * retry, enter or load is allowed to replace this baseline. */
     f.world = 100;
     CHECK(dluma_character_transition_restore(&reboot, &b) == DLUMA_CHARACTER_OK);
     CHECK(!f.exists && !f.world_boundary_open && f.character[0] == 10);
+    /* Fail just before atomically sealing the restored source. The original
+     * boundary must stay open, with no fake closed proof or archive finish. */
+    setup(&f); b = backend(&f); memset(&t, 0, sizeof(t)); memset(&reboot, 0, sizeof(reboot));
+    CHECK(dluma_character_transition_begin(&t, &b, &request) == DLUMA_CHARACTER_OK);
+    f.character[0] = 82; f.fail_phase_call = f.phase_calls + 2;
+    CHECK(dluma_character_transition_restore(&t, &b) == DLUMA_CHARACTER_RECOVERY_REQUIRED);
+    CHECK(f.exists && f.disk.phase == DLUMA_CHARACTER_RESTORING &&
+          f.world_boundary_open && f.world_boundary_original == 100 && f.target[0] == 82);
+    f.world = 112;
+    CHECK(dluma_character_transition_recover(&reboot, &b, 11) == DLUMA_CHARACTER_RECOVERY_REQUIRED);
+    CHECK(f.exists && f.world_boundary_original == 100 && f.restores == 1);
+    f.world = 100;
+    CHECK(dluma_character_transition_restore(&reboot, &b) == DLUMA_CHARACTER_OK);
+    CHECK(!f.exists && f.target[0] == 82 && f.character[0] == 10);
+    return 0;
+}
+
+static int finish_failure_preserves_new_progress(void)
+{
+    Fake f; DlumaCharacterBackend b; DlumaCharacterTransition t = {0}, reboot = {0};
+    DlumaCharacterRequest request = {7, 1, 2};
+    setup(&f); b = backend(&f);
+    CHECK(dluma_character_transition_begin(&t, &b, &request) == DLUMA_CHARACTER_OK);
+    f.character[0] = 77; f.fail = FINISH;
+    CHECK(dluma_character_transition_restore(&t, &b) == DLUMA_CHARACTER_STORAGE_FAILED);
+    CHECK(f.exists && !f.world_boundary_open && f.restores == 1 && f.target[0] == 77);
+    CHECK(t.journal.phase == DLUMA_CHARACTER_RESTORED && f.disk.phase == DLUMA_CHARACTER_RESTORED);
+    /* Native state was already restored. A completed rollback may be followed
+     * by legitimate Crane/map progression before storage is available again. */
+    f.character[0] = 19; f.world = 108; f.fail = 0;
+    CHECK(dluma_character_transition_recover(&reboot, &b, 11) == DLUMA_CHARACTER_OK);
+    CHECK(f.restores == 1 && f.character[0] == 19 && f.world == 108);
+    CHECK(f.target[0] == 77 && !f.exists && !reboot.journal.id);
+    /* Even same-session finish retries are storage-only after sealing, and
+     * two failed retries must not inspect/update a new live character. */
+    memset(&t, 0, sizeof(t)); setup(&f); b = backend(&f);
+    CHECK(dluma_character_transition_begin(&t, &b, &request) == DLUMA_CHARACTER_OK);
+    f.character[0] = 81; f.fail = FINISH;
+    CHECK(dluma_character_transition_restore(&t, &b) == DLUMA_CHARACTER_STORAGE_FAILED);
+    f.character[0] = 26; f.world = 122;
+    CHECK(dluma_character_transition_restore(&t, &b) == DLUMA_CHARACTER_STORAGE_FAILED);
+    CHECK(f.restores == 1 && f.character[0] == 26 && f.world == 122 && f.target[0] == 81);
+    f.fail = 0;
+    CHECK(dluma_character_transition_restore(&t, &b) == DLUMA_CHARACTER_OK);
+    CHECK(f.restores == 1 && f.character[0] == 26 && f.world == 122 && f.target[0] == 81);
     return 0;
 }
 int main(int argc, char **argv)
@@ -193,6 +256,7 @@ int main(int argc, char **argv)
     DlumaCharacterRequest request = {7, 1, 2}; int failure; unsigned cycle;
     if (argc == 2) {
         int result = !strcmp(argv[1], "configuration") ? configuration_regression() :
+            !strcmp(argv[1], "finish-crash") ? finish_failure_preserves_new_progress() :
             !strcmp(argv[1], "capture-crash") ? capture_crash_regression() : world_retry_regression();
         if (!result) puts("PASS: character transition recovery");
         return result;
@@ -231,7 +295,8 @@ int main(int argc, char **argv)
     }
     /* Crash after durable APPLYING but before the result is known. */
     setup(&f); b = backend(&f); memset(&reboot, 0, sizeof(reboot));
-    CHECK(prepare(&f, &request, &f.disk.id)); f.disk.phase = DLUMA_CHARACTER_APPLYING;
+    CHECK(prepare(&f, &request, &f.disk.id)); CHECK(world_boundary(&f, 11, 1));
+    f.disk.phase = DLUMA_CHARACTER_APPLYING;
     memcpy(f.character, f.target, sizeof(f.character));
     CHECK(dluma_character_transition_recover(&reboot, &b, 11) == DLUMA_CHARACTER_OK);
     CHECK(f.character[0] == 10 && !f.exists);
@@ -250,10 +315,10 @@ int main(int argc, char **argv)
     CHECK(f.character[0] == 10 && f.target[0] == 88 && !f.exists);
     /* Corrupt/foreign durable records and read failures never touch state. */
     setup(&f); b = backend(&f); memset(&reboot, 0, sizeof(reboot));
-    CHECK(prepare(&f, &request, &f.disk.id)); f.disk.version = 2;
+    CHECK(prepare(&f, &request, &f.disk.id)); f.disk.version = 1;
     CHECK(dluma_character_transition_recover(&reboot, &b, 11) == DLUMA_CHARACTER_INVALID);
     CHECK(!f.entered && !f.applies && !f.restores && f.exists);
-    f.disk.version = 1; f.fail = LOAD;
+    f.disk.version = 2; f.fail = LOAD;
     CHECK(dluma_character_transition_recover(&reboot, &b, 11) == DLUMA_CHARACTER_STORAGE_FAILED);
     CHECK(!f.entered && !reboot.journal.id && f.exists);
     f.fail = 0; f.disk.phase = (DlumaCharacterPhase)99;
@@ -275,6 +340,6 @@ int main(int argc, char **argv)
     /* Wrong world ownership is observable and retains a recovery journal. */
     setup(&f); b = backend(&f); memset(&t, 0, sizeof(t)); f.corrupt_world = 1;
     CHECK(dluma_character_transition_begin(&t, &b, &request) == DLUMA_CHARACTER_RECOVERY_REQUIRED);
-    CHECK(f.character[0] == 10 && f.exists && f.world == 101);
+    CHECK(f.character[0] == 50 && f.exists && f.world == 101 && !f.restores);
     puts("PASS: character transition recovery"); return 0;
 }

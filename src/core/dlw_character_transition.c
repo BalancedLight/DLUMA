@@ -8,9 +8,10 @@ static int valid_request(const DlumaCharacterRequest *r)
 }
 static int valid_backend(const DlumaCharacterBackend *b)
 {
-    return b && b->version == 3 && b->enter && b->leave && b->prepare &&
+    return b && b->version == 4 && b->enter && b->leave && b->prepare &&
         b->phase && b->apply_target && b->verify && b->capture_returning &&
-        b->restore_source && b->finish && b->load && b->world_boundary && b->target_readiness;
+        b->restore_source && b->finish && b->load && b->world_boundary &&
+        b->target_readiness && b->seal_boundary;
 }
 static int qualified(const DlumaCharacterBackend *b)
 {
@@ -19,8 +20,8 @@ static int qualified(const DlumaCharacterBackend *b)
 }
 static int valid_journal(const DlumaCharacterJournal *j)
 {
-    return j->id && j->version == 1 && valid_request(&j->request) &&
-        j->phase >= DLUMA_CHARACTER_PREPARED && j->phase <= DLUMA_CHARACTER_RESTORING;
+    return j->id && j->version == 2 && valid_request(&j->request) &&
+        j->phase >= DLUMA_CHARACTER_PREPARED && j->phase <= DLUMA_CHARACTER_RESTORED;
 }
 static int persist_phase(DlumaCharacterTransition *t, const DlumaCharacterBackend *b,
     DlumaCharacterPhase phase)
@@ -28,10 +29,29 @@ static int persist_phase(DlumaCharacterTransition *t, const DlumaCharacterBacken
     if (!b->phase(b->user, t->journal.id, phase)) return 0;
     t->journal.phase = phase; return 1;
 }
-static DlumaCharacterResult restore_locked(DlumaCharacterTransition *t,
-    const DlumaCharacterBackend *b, int boundary_open)
+static int seal_boundary(DlumaCharacterTransition *t, const DlumaCharacterBackend *b,
+    DlumaCharacterPhase next)
 {
-    if (!boundary_open && !b->world_boundary(b->user, t->journal.id, 1))
+    if (!b->seal_boundary(b->user, t->journal.id, next)) return 0;
+    t->journal.phase = next;
+    return 1;
+}
+static DlumaCharacterResult finish_locked(DlumaCharacterTransition *t, const DlumaCharacterBackend *b)
+{
+    if (!b->finish(b->user, t->journal.id))
+        return DLUMA_CHARACTER_STORAGE_FAILED;
+    memset(&t->journal, 0, sizeof(t->journal));
+    return DLUMA_CHARACTER_OK;
+}
+static DlumaCharacterResult restore_locked(DlumaCharacterTransition *t,
+    const DlumaCharacterBackend *b)
+{
+    if (t->journal.phase == DLUMA_CHARACTER_RESTORED)
+        return finish_locked(t, b);
+    /* Revalidate the original durable guard even when the apply path has
+     * already opened it. A failed or partial target apply may have changed
+     * shared world state after that initial check. Do not restore into it. */
+    if (!b->world_boundary(b->user, t->journal.id, 1))
         return DLUMA_CHARACTER_RECOVERY_REQUIRED;
     if (t->journal.phase == DLUMA_CHARACTER_ACTIVE) {
         if (!b->capture_returning(b->user, t->journal.id)) {
@@ -48,12 +68,9 @@ static DlumaCharacterResult restore_locked(DlumaCharacterTransition *t,
     if (!b->restore_source(b->user, t->journal.id) ||
         !b->verify(b->user, t->journal.id, 0))
         return DLUMA_CHARACTER_RECOVERY_REQUIRED;
-    if (!b->world_boundary(b->user, t->journal.id, 0))
+    if (!seal_boundary(t, b, DLUMA_CHARACTER_RESTORED))
         return DLUMA_CHARACTER_RECOVERY_REQUIRED;
-    if (!b->finish(b->user, t->journal.id))
-        return DLUMA_CHARACTER_STORAGE_FAILED;
-    memset(&t->journal, 0, sizeof(t->journal));
-    return DLUMA_CHARACTER_OK;
+    return finish_locked(t, b);
 }
 DlumaCharacterResult dluma_character_transition_begin(DlumaCharacterTransition *t,
     const DlumaCharacterBackend *b, const DlumaCharacterRequest *r)
@@ -75,7 +92,7 @@ DlumaCharacterResult dluma_character_transition_begin(DlumaCharacterTransition *
     if (!b->prepare(b->user, r, &id) || !id) {
         result = DLUMA_CHARACTER_STORAGE_FAILED; goto done;
     }
-    t->journal.version = 1; t->journal.id = id; t->journal.request = *r;
+    t->journal.version = 2; t->journal.id = id; t->journal.request = *r;
     t->journal.phase = DLUMA_CHARACTER_PREPARED;
     if (!b->world_boundary(b->user, id, 1)) {
         result = DLUMA_CHARACTER_RECOVERY_REQUIRED; goto done;
@@ -84,17 +101,12 @@ DlumaCharacterResult dluma_character_transition_begin(DlumaCharacterTransition *
         result = DLUMA_CHARACTER_STORAGE_FAILED; goto done;
     }
     if (!b->apply_target(b->user, id) || !b->verify(b->user, id, 1)) {
-        result = restore_locked(t, b, 1);
+        result = restore_locked(t, b);
         if (result == DLUMA_CHARACTER_OK) result = DLUMA_CHARACTER_APPLY_FAILED;
         goto done;
     }
-    if (!b->world_boundary(b->user, id, 0)) {
-        result = restore_locked(t, b, 1);
-        if (result == DLUMA_CHARACTER_OK) result = DLUMA_CHARACTER_APPLY_FAILED;
-        goto done;
-    }
-    if (!persist_phase(t, b, DLUMA_CHARACTER_ACTIVE)) {
-        result = restore_locked(t, b, 0);
+    if (!seal_boundary(t, b, DLUMA_CHARACTER_ACTIVE)) {
+        result = restore_locked(t, b);
         if (result == DLUMA_CHARACTER_OK) result = DLUMA_CHARACTER_STORAGE_FAILED;
         goto done;
     }
@@ -115,7 +127,7 @@ DlumaCharacterResult dluma_character_transition_restore(DlumaCharacterTransition
     if (!b->enter(b->user, &t->journal.request, t->journal.id)) {
         t->busy = 0; return DLUMA_CHARACTER_OWNER_CHANGED;
     }
-    result = restore_locked(t, b, 0);
+    result = restore_locked(t, b);
     b->leave(b->user); t->busy = 0; return result;
 }
 DlumaCharacterResult dluma_character_transition_recover(DlumaCharacterTransition *t,

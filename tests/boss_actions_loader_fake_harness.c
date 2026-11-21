@@ -3,6 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../src/dlw_boss_actions.c"
+
+int dluma_engine_game_frame_pause_state(void* game, int* paused)
+{
+    (void)game; *paused = 0; return 1;
+}
 #include "../src/core/dlw_boss_scheduler.c"
 #include "../src/core/dlw_boss_scheduler_registry.c"
 #include "../src/game/dlw_boss_template_resolver.c"

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -7,9 +8,59 @@
 #include "../src/game/dlw_hud_visibility_backend.c"
 
 DlumaRuntime g_dluma;
+#if !defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) || !DLUMA_PRIVATE_XUI_DIAGNOSTIC
+static struct {
+    uint64_t generation;
+    unsigned calls;
+    int playing;
+    int recreate_on_stop;
+    float tick;
+} stop_fixture;
+int dluma_xui_native_frame(void** level, uintptr_t* manager)
+{
+    if (!stop_fixture.generation) return 0;
+    *level = (void*)0x1234;
+    *manager = (uintptr_t)&stop_fixture;
+    return 1;
+}
+uint64_t dluma_xui_native_manager_generation(uintptr_t manager)
+{ return manager == (uintptr_t)&stop_fixture ? 7U : 0U; }
+int dluma_xui_observe_borrowed_receiver(const void* element, const void* level,
+    const void* manager, uint64_t generation, DlumaXuiReceiverObservation* out)
+{
+    if (!element || level != (void*)0x1234 || manager != &stop_fixture ||
+        !stop_fixture.generation || (generation && generation != stop_fixture.generation)) return 0;
+    out->manager_generation = 7;
+    out->instance_generation = stop_fixture.generation;
+    out->load_serial = 1;
+    out->exact_input = 1;
+    return 1;
+}
+static unsigned char __fastcall test_stop_playing(void* element)
+{ (void)element; return (unsigned char)stop_fixture.playing; }
+static float __fastcall test_stop_tick(void* element)
+{ (void)element; return stop_fixture.tick; }
+static void __fastcall test_stop_native(void* element, float position)
+{
+    (void)element;
+    assert(position == 0.0f && stop_fixture.playing);
+    ++stop_fixture.calls;
+    stop_fixture.playing = 0;
+    if (stop_fixture.recreate_on_stop) ++stop_fixture.generation;
+}
+#endif
 static unsigned children_count, child_reads, name_reads;
 static unsigned visibility_writes;
 static int frame_ready, reset_in_write;
+static int fake_timeline_class;
+static int fake_text_class;
+static DlumaHostKind fake_host_kind;
+static uintptr_t fake_text_object;
+static HudString fake_text;
+static unsigned timeline_reads;
+static float fake_animation_multiplier = 0.5f;
+static unsigned speed_writes;
+static int ignore_speed_write;
 static HudString names[9000];
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
 static int fake_profile_ok=1, fake_caller_ok=1;
@@ -96,6 +147,7 @@ static void fake_diag_code(void) {
 #endif
 static int repeat_child;
 static int stale_file_lookup;
+static int rooted_tree;
 static char ids[9000][24];
 static const HudString script_name={"HUD.xui",7,7};
 static void* element(unsigned i) {
@@ -110,9 +162,14 @@ static unsigned index_of(void* p) {
 #endif
     return (unsigned)(((uintptr_t)p-0x10000U)/16U);
 }
-static void* __fastcall fake_object(void* p) { return p; }
-static const HudString* __fastcall fake_name(void* p) { ++name_reads; return &names[index_of(p)]; }
+static void* __fastcall fake_object(void* p)
+{ return fake_text_class && p==element(1) ? &fake_text_object : p; }
+static const HudString* __fastcall fake_name(void* p)
+{ ++name_reads; return &names[p==&fake_text_object ? 1U : index_of(p)]; }
+static const HudString* __fastcall fake_get_text(void* p)
+{ assert(p==element(1)); return &fake_text; }
 static int __fastcall fake_count(void* p) {
+    if (rooted_tree) return p==element(0) ? 2 : p==element(2) ? 1 : 0;
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     if(fake_nested_tree) return fake_branch_tree ? (index_of(p)==0 ? 2 : 0) : (index_of(p)<2 ? 1 : 0);
 #endif
@@ -121,6 +178,7 @@ static int __fastcall fake_count(void* p) {
 static void* __fastcall fake_child(void* p,int i)
 {
     ++child_reads;
+    if (rooted_tree) return p==element(2) ? element(3) : element((unsigned)i+1U);
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     if(fake_nested_tree) return element(fake_branch_tree ? (unsigned)i+1U : index_of(p)+1U);
 #else
@@ -130,6 +188,8 @@ static void* __fastcall fake_child(void* p,int i)
 }
 static unsigned char __fastcall fake_class(void* p,const char* type) {
     (void)p;
+    if(!strcmp(type,"IUIElementTimeLine")) return (unsigned char)(fake_timeline_class && p==element(1));
+    if(!strcmp(type,"IUIText")) return (unsigned char)(fake_text_class && p==element(1));
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     ++fake_class_calls;
     if(fake_view_class && !strcmp(type,"IUIElementView")) return 1;
@@ -138,6 +198,18 @@ static unsigned char __fastcall fake_class(void* p,const char* type) {
     (void)type;
 #endif
     return 0;
+}
+static unsigned char __fastcall fake_animation_playing(void* p)
+{ assert(p==element(1)); ++timeline_reads; return 1; }
+static float __fastcall fake_animation_tick(void* p)
+{ assert(p==element(1)); ++timeline_reads; return 12.5f; }
+static float __fastcall fake_animation_speed(void* p)
+{ assert(p==element(1)); ++timeline_reads; return fake_animation_multiplier; }
+static void __fastcall fake_set_animation_speed(void* p, float speed)
+{
+    assert(p==element(1));
+    ++speed_writes;
+    if (!ignore_speed_write) fake_animation_multiplier = speed;
 }
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
 static void* __fastcall fake_visual(void* p) { (void)p; ++fake_visual_calls; return 0; }
@@ -160,6 +232,8 @@ int dluma_strcmp(const char* a,const char* b) { return strcmp(a,b); }
 int dluma_sha256_file_hex(const WCHAR* p,ULONGLONG n,char out[DLUMA_SHA256_HEX_CAPACITY])
 { (void)p; (void)n; (void)out; return 0; }
 void dluma_log_line(const char* level,const char* message) { (void)level; (void)message; }
+void dluma_log_hex(const char* level,const char* label,DWORD value)
+{ (void)level; (void)label; (void)value; }
 int dluma_engine_query_session_level_identity(DlumaEngineState* state,char* map,unsigned int cap,void** level,ULONG_PTR* vt)
 { (void)state; (void)map; (void)cap; if(!frame_ready)return 0;
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
@@ -170,7 +244,7 @@ int dluma_engine_query_session_level_identity(DlumaEngineState* state,char* map,
   *vt=1; return 1; }
 int dluma_engine_game_frame_dispatch_active_on_current_thread(const DlumaEngineState* state)
 { (void)state; return frame_ready; }
-DlumaHostKind dluma_dual_host_runtime_kind(void) { return DLUMA_HOST_UNKNOWN; }
+DlumaHostKind dluma_dual_host_runtime_kind(void) { return fake_host_kind; }
 int dluma_get_module_path_checked(HMODULE module,WCHAR* path,unsigned int cap)
 { (void)module; (void)path; (void)cap; return 0; }
 
@@ -190,6 +264,43 @@ static void setup(unsigned count)
 }
 int main(void)
 {
+    {
+        float value=99.0f;
+        setup(3); frame_ready=1; g_hud.installed=1;
+        assert(dluma_hud_visibility_backend_get_timeline("HUD.xui","Node1",DLUMA_HUD_TIMELINE_PLAYING,&value)==-2);
+        assert(value==99.0f && !timeline_reads);
+        g_hud.animation_playing=fake_animation_playing;
+        g_hud.animation_tick=fake_animation_tick;
+        g_hud.animation_speed=fake_animation_speed;
+        assert(dluma_hud_visibility_backend_get_timeline("HUD.xui","Node1",DLUMA_HUD_TIMELINE_PLAYING,&value)==-3);
+        assert(value==99.0f && !timeline_reads);
+        fake_timeline_class=1;
+        assert(dluma_hud_visibility_backend_get_timeline("HUD.xui","Node1",DLUMA_HUD_TIMELINE_PLAYING,&value)==1 && value==1.0f);
+        assert(dluma_hud_visibility_backend_get_timeline("HUD.xui","Node1",DLUMA_HUD_TIMELINE_TIME,&value)==1 && value==12.5f);
+        assert(dluma_hud_visibility_backend_get_timeline("HUD.xui","Node1",DLUMA_HUD_TIMELINE_SPEED,&value)==1 && value==0.5f);
+        assert(dluma_hud_visibility_backend_get_timeline("HUD.xui","NotPresent",DLUMA_HUD_TIMELINE_SPEED,&value)==0);
+        assert(timeline_reads==3);
+        g_hud.set_animation_speed = fake_set_animation_speed;
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node1", 0.25f)==-2);
+        fake_host_kind = DLUMA_HOST_PLAYER_STANDALONE;
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node1", NAN)==-3);
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node1", INFINITY)==-3);
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node1", 0.0f)==-3);
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node1", -1.0f)==-3);
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node1", 17.0f)==-3);
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node2", 0.25f)==-3);
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Missing", 0.25f)==0);
+        assert(speed_writes==0);
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node1", 0.25f)==1);
+        assert(speed_writes==1 && fake_animation_multiplier==0.25f);
+        ignore_speed_write=1;
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node1", 1.0f)==-4);
+        assert(speed_writes==2 && fake_animation_multiplier==0.25f);
+        ignore_speed_write=0;
+        assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node1", 0.5f)==1);
+        fake_host_kind=DLUMA_HOST_UNKNOWN;
+        fake_timeline_class=0; frame_ready=0;
+    }
     assert(dluma_hud_named_result(1,0)==-4);
     assert(dluma_hud_named_result(1,1)==1);
     assert(dluma_hud_named_result(-2,0)==-2);
@@ -399,7 +510,7 @@ int main(void)
     assert(scan_screen("HUD.xui") && g_hud.node_count==4050);
     stale_file_lookup=0;
     setup(4050);
-    assert(add_node(element(0),element(0),"HUD.xui","",0));
+    assert(add_node(element(0),element(0),0,"HUD.xui","",0));
     assert(g_hud.node_count==4050 && child_reads==4049 && name_reads==4050);
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     assert(g_hud.diagnostic_region_count>0 && g_hud.diagnostic_region_count<64);
@@ -422,13 +533,119 @@ int main(void)
     children_count=3;
     assert(scan_screen("HUD.xui") && g_hud.node_count==4);
     setup(9000); children_count=8192;
-    assert(add_node(element(8999),element(8999),"Other.xui","",0));
+    assert(add_node(element(8999),element(8999),0,"Other.xui","",0));
     assert(!scan_screen("HUD.xui") && g_hud.node_count==1);
     assert(g_hud.nodes[0].element==element(8999));
     children_count=4;
     assert(scan_screen("HUD.xui") && g_hud.node_count==6);
     setup(4); repeat_child=1;
-    assert(!add_node(element(0),element(0),"HUD.xui","",0));
+    assert(!add_node(element(0),element(0),0,"HUD.xui","",0));
+    {
+        DlumaHudVisibilityRule rule = {0};
+        HudNode* found;
+        setup(4);
+        rooted_tree = 1;
+        names[3] = names[1];
+        strcpy_s(rule.screen, sizeof(rule.screen), "HUD.xui");
+        strcpy_s(rule.target, sizeof(rule.target), "Node1");
+        assert(resolve(&rule, &found) == -1);
+        strcpy_s(rule.target, sizeof(rule.target), "/Node1");
+        assert(resolve(&rule, &found) == 1 && found->element == element(1));
+        strcpy_s(rule.target, sizeof(rule.target), "/Node2/Node1");
+        assert(resolve(&rule, &found) == 1 && found->element == element(3));
+        names[2] = names[1];
+        dluma_hud_nodes_clear();
+        strcpy_s(rule.target, sizeof(rule.target), "/Node1/Node1");
+        assert(resolve(&rule, &found) == -1);
+        names[2] = (HudString){"", 0, 0};
+        dluma_hud_nodes_clear();
+        strcpy_s(rule.target, sizeof(rule.target), "/Node1");
+        assert(resolve(&rule, &found) == 1 && found->element == element(1));
+        names[2] = (HudString){"screen", 6, 6};
+        dluma_hud_nodes_clear();
+        strcpy_s(rule.target, sizeof(rule.target), "screen");
+        assert(resolve(&rule, &found) == 1 && found->element == element(0));
+        strcpy_s(rule.target, sizeof(rule.target), "/screen");
+        assert(resolve(&rule, &found) == 1 && found->element == element(2));
+        rooted_tree = 0;
+    }
+    {
+        char page[DLUMA_HUD_CHILD_BUFFER]; unsigned count,total;
+        setup(22); frame_ready=1; g_hud.installed=1;
+        names[2]=names[1];
+        names[3].data="bad/id"; names[3].size=names[3].capacity=6;
+        assert(dluma_hud_visibility_backend_list_children("HUD.xui","screen",0,page,&count,&total)==1);
+        assert(count==16 && total==20 && !strncmp(page,"Node1\nNode1\nNode4\n",18));
+        assert(dluma_hud_visibility_backend_list_children("HUD.xui","screen",16,page,&count,&total)==1);
+        assert(count==4 && total==20 && !strcmp(page,"Node18\nNode19\nNode20\nNode21\n"));
+        assert(dluma_hud_visibility_backend_list_children("HUD.xui","Node1",0,page,&count,&total)==-1);
+        assert(dluma_hud_visibility_backend_list_children("HUD.xui","Node4",0,page,&count,&total)==1);
+        assert(!count && !total && !page[0]);
+    }
+    {
+        char text[DLUMA_HUD_TEXT_CAPACITY];
+        unsigned length = 0;
+        setup(4);
+        frame_ready = 1;
+        g_hud.installed = 1;
+        g_hud.get_text = fake_get_text;
+        fake_text_class = 1;
+        fake_text_object = 0x91C4F8U;
+        fake_text = (HudString){"&Title_1&", 9, 9};
+        assert(dluma_hud_visibility_backend_get_text("HUD.xui", "Node1", text, &length) == -2);
+        fake_host_kind = DLUMA_HOST_PLAYER_STANDALONE;
+        assert(dluma_hud_visibility_backend_get_text("HUD.xui", "Node1", text, &length) == 1);
+        assert(length == 9 && !strcmp(text, "&Title_1&"));
+        assert(dluma_hud_visibility_backend_get_text("HUD.xui", "Node2", text, &length) == -3);
+        assert(dluma_hud_visibility_backend_get_text("HUD.xui", "Absent", text, &length) == 0);
+        names[2] = names[1];
+        assert(dluma_hud_visibility_backend_get_text("HUD.xui", "Node1", text, &length) == -1);
+        names[2] = (HudString){"Node2", 5, 5};
+        fake_text = (HudString){"", 0, 0};
+        assert(dluma_hud_visibility_backend_get_text("HUD.xui", "Node1", text, &length) == 1);
+        assert(length == 0 && !text[0]);
+        fake_text = (HudString){"\xC3\xA9", 2, 2};
+        assert(dluma_hud_visibility_backend_get_text("HUD.xui", "Node1", text, &length) == 1);
+        assert(length == 2 && !strcmp(text, "\xC3\xA9"));
+        fake_text = (HudString){"\xFF", 1, 1};
+        assert(dluma_hud_visibility_backend_get_text("HUD.xui", "Node1", text, &length) == -3);
+        fake_text.size = DLUMA_HUD_TEXT_CAPACITY;
+        assert(dluma_hud_visibility_backend_get_text("HUD.xui", "Node1", text, &length) == -5);
+        assert(length == 2);
+        fake_text_class = 0;
+        fake_host_kind = DLUMA_HOST_UNKNOWN;
+    }
+#if !defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) || !DLUMA_PRIVATE_XUI_DIAGNOSTIC
+    setup(4);
+    frame_ready = 1;
+    g_hud.installed = 1;
+    g_hud.stop_timeline = test_stop_native;
+    g_hud.animation_playing = test_stop_playing;
+    g_hud.animation_tick = test_stop_tick;
+    fake_host_kind = DLUMA_HOST_PLAYER_STANDALONE;
+    fake_text_class = fake_timeline_class = 1;
+    fake_text_object = 0x9111F8U;
+    stop_fixture.generation = 3;
+    stop_fixture.tick = 17.5f;
+    stop_fixture.playing = 1;
+    assert(dluma_hud_visibility_backend_stop_animation("HUD.xui", "/Node1") == 1);
+    assert(stop_fixture.calls == 1 && stop_fixture.tick == 17.5f && !stop_fixture.playing);
+    assert(dluma_hud_visibility_backend_stop_animation("HUD.xui", "/Node1") == 1);
+    assert(stop_fixture.calls == 1);
+    assert(dluma_hud_visibility_backend_stop_animation("HUD.xui", "/Node2") == -3);
+    assert(dluma_hud_visibility_backend_stop_animation("HUD.xui", "/Absent") == 0);
+    stop_fixture.playing = 1;
+    stop_fixture.tick = -1.0f;
+    assert(dluma_hud_visibility_backend_stop_animation("HUD.xui", "/Node1") == -2);
+    assert(stop_fixture.calls == 1);
+    stop_fixture.tick = 19.0f;
+    stop_fixture.recreate_on_stop = 1;
+    assert(dluma_hud_visibility_backend_stop_animation("HUD.xui", "/Node1") == -4);
+    assert(stop_fixture.calls == 2 && stop_fixture.generation == 4);
+    memset(&stop_fixture, 0, sizeof(stop_fixture));
+    fake_text_class = fake_timeline_class = 0;
+    fake_host_kind = DLUMA_HOST_UNKNOWN;
+#endif
     setup(4); frame_ready=1; visibility_writes=0; g_hud.installed=1; g_hud.original=fake_visible_write;
     g_hud.level=(void*)0x1234; g_hud.tracked_count=1;
     g_hud.tracked[0].element=element(1); g_hud.tracked[0].object=element(1); g_hud.tracked[0].root=element(0);
@@ -488,7 +705,7 @@ int main(void)
     assert(!g_hud.resolver_gate.active && g_hud.reset_generation_exhausted);
     frame_ready=0;
     setup(9000);
-    assert(!add_node(element(0),element(0),"HUD.xui","",0));
+    assert(!add_node(element(0),element(0),0,"HUD.xui","",0));
     assert(child_reads<=8192 && name_reads<=8192);
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     {

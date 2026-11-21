@@ -26,7 +26,9 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 
 SCHEMA = "dluma.quest_phase_bindings.v1"
-GENERATED_BY = "dl-universal-loader"
+GENERATED_BY = "dluma"
+LEGACY_GENERATED_BY = "dl-universal-loader"
+LOADER_GENERATORS = (GENERATED_BY, LEGACY_GENERATED_BY)
 MAX_ARGUMENT_BYTES = 8 * 1024
 MAX_JSON_DEPTH = 8
 MAX_JSON_NODES = 256
@@ -237,8 +239,8 @@ def build_edf(aliases: Sequence[AliasDeclaration]) -> bytes:
         suffix = "name mod handler arguments wait" if builtin else "name arguments wait"
         authoring = f",{command} <<phase_name>> "
         if builtin:
-            authoring += "-mod=<<mod.id>> -handler=<<handler>> "
-        authoring += "-arguments=<<{}>> -wait=0"
+            authoring += "-mod=mod.id -handler=handler "
+        authoring += "-arguments={} -wait=0"
         lines.extend(
             [
                 f"# DLUMA authoring: {authoring}",
@@ -263,6 +265,68 @@ def _take_token(line: bytes, cursor: int, prefix: bytes) -> tuple[bytes, int]:
         raise QuestPhaseAuthoringError("unterminated <<...>> field")
     return line[cursor:end], end + 2
 
+
+
+def _take_named_identifier(line: bytes, cursor: int, prefix: bytes) -> tuple[bytes, int]:
+    while cursor < len(line) and line[cursor] in b" \t":
+        cursor += 1
+    if not line.startswith(prefix, cursor):
+        raise QuestPhaseAuthoringError(f"expected {prefix.decode('ascii')}")
+    cursor += len(prefix)
+    if line.startswith(b"<<", cursor):
+        return _take_token(line, cursor, b"<<")
+    end = cursor
+    while end < len(line) and line[end] not in b" \t":
+        end += 1
+    return line[cursor:end], end
+
+
+def _take_arguments(line: bytes, cursor: int) -> tuple[bytes, int]:
+    while cursor < len(line) and line[cursor] in b" \t":
+        cursor += 1
+    prefix = b"-arguments="
+    if not line.startswith(prefix, cursor):
+        raise QuestPhaseAuthoringError("expected -arguments=")
+    cursor += len(prefix)
+    wrapped = line.startswith(b"<<", cursor)
+    if wrapped:
+        cursor += 2
+    start = cursor
+    while cursor < len(line) and line[cursor] in b" \t":
+        cursor += 1
+    if cursor >= len(line) or line[cursor] != ord("{"):
+        raise QuestPhaseAuthoringError("arguments must have a JSON object root")
+    depth = 0
+    in_string = False
+    escaped = False
+    while cursor < len(line) and cursor - start <= MAX_ARGUMENT_BYTES:
+        char = line[cursor]
+        cursor += 1
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == ord("\\"):
+                escaped = True
+            elif char == ord('"'):
+                in_string = False
+        elif char == ord('"'):
+            in_string = True
+        elif char == ord("{"):
+            depth += 1
+        elif char == ord("}"):
+            depth -= 1
+            if depth == 0:
+                break
+    if depth != 0:
+        raise QuestPhaseAuthoringError("unterminated or oversized JSON arguments")
+    end = cursor
+    if wrapped:
+        while cursor < len(line) and line[cursor] in b" \t":
+            cursor += 1
+        if not line.startswith(b">>", cursor):
+            raise QuestPhaseAuthoringError("unterminated <<...>> arguments")
+        cursor += 2
+    return line[start:end], cursor
 
 def _validate_text_field(raw: bytes, label: str, maximum: int = 127) -> str:
     if not raw or len(raw) > maximum or b"\x00" in raw:
@@ -306,8 +370,8 @@ def parse_directives(
             phase_id = _validate_text_field(phase_raw, "phase name")
             alias = alias_map.get(command)
             if alias is None:
-                mod_raw, cursor = _take_token(stripped, cursor, b"-mod=<<")
-                handler_raw, cursor = _take_token(stripped, cursor, b"-handler=<<")
+                mod_raw, cursor = _take_named_identifier(stripped, cursor, b"-mod=")
+                handler_raw, cursor = _take_named_identifier(stripped, cursor, b"-handler=")
                 provider_mod = _validate_text_field(mod_raw, "provider mod")
                 handler_id = _validate_text_field(handler_raw, "handler ID")
                 runtime_kind = {"call-mod": "mod", "call-lua": "lua", "call-native": "native"}[command]
@@ -319,7 +383,7 @@ def parse_directives(
                 provider_mod = alias.provider_mod
                 handler_id = alias.handler_id
                 runtime_kind = alias.runtime_kind
-            arguments_raw, cursor = _take_token(stripped, cursor, b"-arguments=<<")
+            arguments_raw, cursor = _take_arguments(stripped, cursor)
             arguments, arguments_json = canonicalize_arguments(arguments_raw)
             while cursor < len(stripped) and stripped[cursor] in b" \t":
                 cursor += 1
@@ -688,7 +752,7 @@ def _is_loader_sidecar(path: Path) -> bool:
     return (
         isinstance(value, dict)
         and value.get("schema") == SCHEMA
-        and value.get("generated_by") == GENERATED_BY
+        and value.get("generated_by") in LOADER_GENERATORS
     )
 
 
@@ -717,6 +781,27 @@ def _atomic_publish(path: Path, data: bytes, project_root: Path) -> None:
             temporary.unlink()
 
 
+def _unextended_path(value: str) -> str:
+    """Normalize the Win32 extended prefix while retaining the recorded path."""
+    if os.name == "nt":
+        separator = '\\'
+        prefix = separator + separator + "?" + separator
+        if value[:8].lower() == prefix + "unc" + separator:
+            return separator + separator + value[8:]
+        if value.startswith(prefix):
+            return value[4:]
+    return value
+
+
+def _same_recorded_path(recorded: Any, actual: Path) -> bool:
+    if not isinstance(recorded, str):
+        return False
+    path = _unextended_path(recorded)
+    return Path(path).is_absolute() and os.path.normcase(path) == os.path.normcase(
+        _unextended_path(str(actual))
+    )
+
+
 def validate_sidecar(
     *, sidecar_path: Path, output_path: Path, project_root: Path
 ) -> dict[str, Any]:
@@ -741,7 +826,7 @@ def validate_sidecar(
         raise QuestPhaseAuthoringError(f"sidecar JSON is malformed: {exc}") from exc
     if not isinstance(document, dict):
         raise QuestPhaseAuthoringError("sidecar root must be an object")
-    if document.get("schema") != SCHEMA or document.get("generated_by") != GENERATED_BY:
+    if document.get("schema") != SCHEMA or document.get("generated_by") not in LOADER_GENERATORS:
         raise QuestPhaseAuthoringError("sidecar schema/ownership marker is invalid")
     source_record = document.get("source")
     output_record = document.get("output")
@@ -750,19 +835,23 @@ def validate_sidecar(
         raise QuestPhaseAuthoringError("sidecar source/output identity is missing")
     if not isinstance(bindings, list) or not bindings or len(bindings) > MAX_BINDINGS:
         raise QuestPhaseAuthoringError("sidecar must contain 1..256 bindings")
-    if output_record.get("path") != str(output.final_path):
+    if not _same_recorded_path(output_record.get("path"), output.final_path):
         raise QuestPhaseAuthoringError("sidecar output path identity changed")
-    if output_record.get("sha256") != output.sha256:
+    output_hash = output_record.get("sha256")
+    if not isinstance(output_hash, str) or output_hash.upper() != output.sha256:
         raise QuestPhaseAuthoringError("compiled XML hash does not match sidecar")
     source_value = source_record.get("path")
     if not isinstance(source_value, str):
         raise QuestPhaseAuthoringError("sidecar source path is invalid")
-    source_path = Path(source_value)
+    source_path = Path(_unextended_path(source_value))
     _reject_reparse_chain(root, source_path)
     source = _read_exact_file(source_path, MAX_SOURCE_BYTES)
-    if not _inside(root, source.final_path) or source_record.get("path") != str(source.final_path):
+    if not _inside(root, source.final_path) or not _same_recorded_path(
+        source_value, source.final_path
+    ):
         raise QuestPhaseAuthoringError("sidecar source path identity changed")
-    if source_record.get("sha256") != source.sha256:
+    source_hash = source_record.get("sha256")
+    if not isinstance(source_hash, str) or source_hash.upper() != source.sha256:
         raise QuestPhaseAuthoringError("quest source hash does not match sidecar")
     seen: set[tuple[str, str]] = set()
     required = {
@@ -828,7 +917,7 @@ def validate_sidecar(
                 rebuilt, ensure_ascii=False, allow_nan=False, separators=(",", ":")
             ).encode("utf-8")
         ).hexdigest().upper()
-        if claimed_hash != expected_hash:
+        if not isinstance(claimed_hash, str) or claimed_hash.upper() != expected_hash:
             raise QuestPhaseAuthoringError(f"bindings[{index}] hash is invalid")
         identity = (quest, phase)
         if identity in seen:

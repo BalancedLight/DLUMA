@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 
 namespace Dluma.QuestGraph.Core;
 
@@ -267,6 +268,9 @@ public static class QuestInspectorMutationService
 
         if (IsExplicitlyWrapped(value))
             return value;
+        if (field.NamedArgument?.Equals("arguments", StringComparison.OrdinalIgnoreCase) == true &&
+            IsJsonObject(value))
+            return value;
         var plain = UnwrapInput(value);
         if (preserveExistingWrapper)
         {
@@ -281,6 +285,19 @@ public static class QuestInspectorMutationService
         if (field.EditorKind == QuestParameterEditorKind.TextId)
             return plain.Any(char.IsWhiteSpace) ? "<<" + plain + ">>" : '&' + plain + '&';
         return plain.Any(char.IsWhiteSpace) ? "<<" + plain + ">>" : plain;
+    }
+
+    private static bool IsJsonObject(string value)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(value);
+            return json.RootElement.ValueKind == JsonValueKind.Object;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool IsExplicitlyWrapped(string value) =>

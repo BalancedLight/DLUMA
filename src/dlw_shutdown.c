@@ -1,6 +1,8 @@
 #include "dlw_common.h"
 #include "dlw_native_gameplay.h"
 #include "dlw_frontend_error.h"
+#include "game/dlw_media_service.h"
+#include "dlw_sensor_close_handoff.h"
 
 typedef void (__fastcall *DlumaExitGameFn)(void* game_interface);
 
@@ -13,6 +15,8 @@ typedef void (__fastcall *DlumaExitGameFn)(void* game_interface);
 #define DLUMA_CONTENT_FINALIZE_TIMEOUT_MS 4000UL
 #define DLUMA_ORDERLY_CLOSE_TOKEN_MAX_AGE_MS 5000ULL
 #define DLUMA_ORDERLY_CLOSE_TAG_MAGIC ((LPARAM)0x444C5743UL)
+#define DLUMA_SENSOR_CLOSE_TIMEOUT_MS 1500ULL
+#define DLUMA_SENSOR_CLOSE_POLL_MS 50U
 
 __declspec(dllimport) BOOL WINAPI PostMessageW(
     HWND hWnd, unsigned int Msg, WPARAM wParam, LPARAM lParam);
@@ -55,6 +59,32 @@ static volatile LONG g_dluma_orderly_close_requester_thread;
 static volatile LONGLONG g_dluma_orderly_close_generation;
 static volatile LONG g_dluma_orderly_close_token_lock;
 static DlumaOrderlyCloseToken g_dluma_orderly_close_token;
+/* The window owner alone writes the retained message and timer fields.  The
+ * serialized frame communicates only through this atomic state. */
+static volatile LONG g_dluma_sensor_close_state;
+static volatile LONG g_dluma_sensor_close_timer_installed;
+static HWND g_dluma_sensor_close_window;
+static DWORD g_dluma_sensor_close_owner;
+static UINT_PTR g_dluma_sensor_close_timer;
+static UINT g_dluma_sensor_close_message;
+static WPARAM g_dluma_sensor_close_wparam;
+static LPARAM g_dluma_sensor_close_lparam;
+static ULONGLONG g_dluma_sensor_close_started;
+static int g_dluma_sensor_close_replaying;
+static int g_dluma_sensor_close_alt_f4;
+static int g_dluma_sensor_close_internal_valid;
+static DlumaOrderlyCloseSnapshot g_dluma_sensor_close_internal;
+
+int dluma_shutdown_close_claim(void)
+{
+    return dluma_sensor_close_claim(&g_dluma_sensor_close_state);
+}
+
+void dluma_shutdown_close_frame_exited(int drained)
+{
+    /* Busy is retryable; a refusal is a completed attempt, never a drain. */
+    dluma_sensor_close_frame_exited(&g_dluma_sensor_close_state, drained);
+}
 
 static void __fastcall dluma_exit_game_hook(void* game_interface);
 
@@ -382,6 +412,9 @@ static void dluma_request_quiesce_impl(
     const char* reason, unsigned int observed_exit_owner_calls)
 {
     int content_finalized;
+    /* A natural exit invalidates any queued replay. Never turn an in-flight
+     * claim into a successful drain; the media owner retains that gate. */
+    dluma_atomic_exchange(&g_dluma_sensor_close_state, DLUMA_SENSOR_CLOSE_CANCELLED);
     if (dluma_atomic_compare_exchange(
             &g_dluma.lifecycle_state,
             DLUMA_LIFECYCLE_QUIESCING,
@@ -476,8 +509,118 @@ static LRESULT CALLBACK dluma_game_window_proc(
 {
     WNDPROC original;
     LRESULT result;
+    int replaying = 0;
+    int direct_internal = 0;
     dluma_atomic_increment(&g_dluma_window_active_calls);
     original = g_dluma_window_original;
+    if (g_dluma_sensor_close_replaying && window == g_dluma_sensor_close_window &&
+        GetCurrentThreadId() == g_dluma_sensor_close_owner &&
+        message == g_dluma_sensor_close_message &&
+        wparam == g_dluma_sensor_close_wparam && lparam == g_dluma_sensor_close_lparam) {
+        g_dluma_sensor_close_replaying = 0;
+        replaying = 1;
+    }
+    if (message == WM_TIMER && window == g_dluma_sensor_close_window &&
+        g_dluma_sensor_close_timer && wparam == g_dluma_sensor_close_timer) {
+        LONG state = dluma_atomic_compare_exchange(&g_dluma_sensor_close_state, 0, 0);
+        int replay = dluma_sensor_close_take(&g_dluma_sensor_close_state, state,
+            GetTickCount64() - g_dluma_sensor_close_started >= DLUMA_SENSOR_CLOSE_TIMEOUT_MS);
+        if (replay) {
+            UINT saved_message = g_dluma_sensor_close_message;
+            WPARAM saved_wparam = g_dluma_sensor_close_wparam;
+            LPARAM saved_lparam = g_dluma_sensor_close_lparam;
+            DWORD process_id = 0;
+            DWORD owner = GetWindowThreadProcessId(window, &process_id);
+            KillTimer(window, g_dluma_sensor_close_timer);
+            g_dluma_sensor_close_timer = 0;
+            dluma_atomic_exchange(&g_dluma_sensor_close_timer_installed, 0);
+            dluma_log_pair("INFO", "sensor_close_handoff",
+                state == DLUMA_SENSOR_CLOSE_FINISHED ? "acknowledged" :
+                state == DLUMA_SENSOR_CLOSE_REFUSED ? "refused" : "timed_out_unclaimed");
+            if (window == g_dluma_game_window && owner == GetCurrentThreadId() &&
+                owner == g_dluma_sensor_close_owner && process_id == GetCurrentProcessId() &&
+                !g_dluma.stop_requested && g_dluma.lifecycle_state == DLUMA_LIFECYCLE_RUNNING) {
+                g_dluma_sensor_close_replaying = 1;
+                (void)dluma_game_window_proc(window, saved_message, saved_wparam, saved_lparam);
+                g_dluma_sensor_close_replaying = 0;
+            }
+            g_dluma_sensor_close_internal_valid = 0;
+        } else if (state == DLUMA_SENSOR_CLOSE_CANCELLED) {
+            KillTimer(window, g_dluma_sensor_close_timer);
+            g_dluma_sensor_close_timer = 0;
+            dluma_atomic_exchange(&g_dluma_sensor_close_timer_installed, 0);
+            g_dluma_sensor_close_internal_valid = 0;
+        }
+        dluma_atomic_decrement(&g_dluma_window_active_calls);
+        return 0;
+    }
+    if ((message == WM_ENDSESSION && wparam) || message == WM_NCDESTROY) {
+        dluma_atomic_exchange(&g_dluma_sensor_close_state, DLUMA_SENSOR_CLOSE_CANCELLED);
+        if (g_dluma_sensor_close_window && g_dluma_sensor_close_timer) {
+            KillTimer(g_dluma_sensor_close_window, g_dluma_sensor_close_timer);
+            g_dluma_sensor_close_timer = 0;
+            dluma_atomic_exchange(&g_dluma_sensor_close_timer_installed, 0);
+        }
+        g_dluma_sensor_close_internal_valid = 0;
+    }
+    if (!replaying && window == g_dluma_game_window &&
+        !g_dluma.stop_requested &&
+        (message == WM_CLOSE || (message == WM_SYSCOMMAND &&
+                                  ((DWORD)wparam & 0xFFF0UL) == SC_CLOSE))) {
+        LONG state = dluma_atomic_compare_exchange(&g_dluma_sensor_close_state, 0, 0);
+        if (state == DLUMA_SENSOR_CLOSE_REQUESTED || state == DLUMA_SENSOR_CLOSE_CLAIMED ||
+            state == DLUMA_SENSOR_CLOSE_FINISHED || state == DLUMA_SENSOR_CLOSE_REFUSED) {
+            dluma_atomic_decrement(&g_dluma_window_active_calls);
+            return 0;
+        }
+        if (state == DLUMA_SENSOR_CLOSE_IDLE) {
+            UINT_PTR timer_id = (UINT_PTR)&g_dluma_sensor_close_state;
+            DWORD process_id = 0;
+            DWORD owner = GetWindowThreadProcessId(window, &process_id);
+            if (owner == GetCurrentThreadId() && process_id == GetCurrentProcessId()) {
+                int timer_created;
+                dluma_atomic_exchange(&g_dluma_sensor_close_timer_installed, 1);
+                timer_created = SetTimer(window, timer_id, DLUMA_SENSOR_CLOSE_POLL_MS, 0) != 0;
+                if (!timer_created) {
+                    dluma_atomic_exchange(&g_dluma_sensor_close_timer_installed, 0);
+                } else {
+                    g_dluma_sensor_close_window = window;
+                    g_dluma_sensor_close_owner = owner;
+                    g_dluma_sensor_close_timer = timer_id;
+                    g_dluma_sensor_close_message = message;
+                    g_dluma_sensor_close_wparam = wparam;
+                    g_dluma_sensor_close_lparam = lparam;
+                    g_dluma_sensor_close_started = GetTickCount64();
+                    g_dluma_sensor_close_alt_f4 = message == WM_SYSCOMMAND &&
+                        (GetAsyncKeyState(VK_MENU) & 0x8000) &&
+                        (GetAsyncKeyState(VK_F4) & 0x8000);
+                    g_dluma_sensor_close_internal_valid = 0;
+                    if (dluma_media_service_begin_sensor_close()) {
+                        if (message == WM_CLOSE && lparam == DLUMA_ORDERLY_CLOSE_TAG_MAGIC) {
+                            dluma_orderly_close_token_lock();
+                            g_dluma_sensor_close_internal_valid = dluma_orderly_close_token_consume(
+                                &g_dluma_orderly_close_token, (ULONGLONG)wparam,
+                                (unsigned long)GetCurrentThreadId(), GetTickCount64(),
+                                DLUMA_ORDERLY_CLOSE_TOKEN_MAX_AGE_MS) &&
+                                dluma_orderly_close_token_snapshot(&g_dluma_orderly_close_token,
+                                                                   &g_dluma_sensor_close_internal);
+                            dluma_orderly_close_token_unlock();
+                        }
+                        if (dluma_atomic_compare_exchange(&g_dluma_sensor_close_state,
+                                DLUMA_SENSOR_CLOSE_REQUESTED, DLUMA_SENSOR_CLOSE_IDLE) ==
+                                DLUMA_SENSOR_CLOSE_IDLE) {
+                            dluma_atomic_decrement(&g_dluma_window_active_calls);
+                            return 0;
+                        }
+                        direct_internal = g_dluma_sensor_close_internal_valid;
+                    }
+                    KillTimer(window, timer_id);
+                    g_dluma_sensor_close_timer = 0;
+                    dluma_atomic_exchange(&g_dluma_sensor_close_timer_installed, 0);
+                }
+            }
+        }
+    }
     if (message == DLUMA_FRONTEND_ERROR_PRESENT_MESSAGE) {
         dluma_frontend_error_present_on_owner(window);
         dluma_atomic_decrement(&g_dluma_window_active_calls);
@@ -580,7 +723,13 @@ static LRESULT CALLBACK dluma_game_window_proc(
         const ULONGLONG generation = (ULONGLONG)wparam;
         DlumaOrderlyCloseSnapshot internal = {0};
         int internal_consumed = 0;
-        if (lparam == DLUMA_ORDERLY_CLOSE_TAG_MAGIC &&
+        if ((replaying || direct_internal) && g_dluma_sensor_close_internal_valid &&
+            message == g_dluma_sensor_close_message &&
+            wparam == g_dluma_sensor_close_wparam && lparam == g_dluma_sensor_close_lparam) {
+            internal = g_dluma_sensor_close_internal;
+            internal_consumed = 1;
+            g_dluma_sensor_close_internal_valid = 0;
+        } else if (lparam == DLUMA_ORDERLY_CLOSE_TAG_MAGIC &&
             window == g_dluma_game_window) {
             dluma_orderly_close_token_lock();
             internal_consumed =
@@ -612,9 +761,10 @@ static LRESULT CALLBACK dluma_game_window_proc(
         }
     } else if (message == WM_SYSCOMMAND &&
                ((DWORD)wparam & 0xFFF0UL) == SC_CLOSE) {
-        const int alt_f4 =
-            (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 &&
-            (GetAsyncKeyState(VK_F4) & 0x8000) != 0;
+        const int alt_f4 = replaying
+            ? g_dluma_sensor_close_alt_f4
+            : (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 &&
+              (GetAsyncKeyState(VK_F4) & 0x8000) != 0;
         dluma_request_quiesce(
             alt_f4 ? "user_alt_f4" : "system_menu_close");
     } else if (message == WM_ENDSESSION && wparam) {
@@ -635,6 +785,21 @@ static void dluma_shutdown_restore_window_hook(void)
     if (!g_dluma_game_window || !g_dluma_window_original) {
         g_dluma_window_detached = 1;
         return;
+    }
+    /* A close handler may have observed IDLE just before another thread
+     * cancelled it. Keep our route until that handler has left and its
+     * owner-thread timer has been removed; never manipulate its HWND timer
+     * from the shutdown thread. */
+    if (GetWindowThreadProcessId(g_dluma_game_window, 0) != GetCurrentThreadId() &&
+        (dluma_atomic_compare_exchange(&g_dluma_sensor_close_timer_installed, 0, 0) ||
+         dluma_atomic_compare_exchange(&g_dluma_window_active_calls, 0, 0)))
+        return;
+    if (GetWindowThreadProcessId(g_dluma_game_window, 0) == GetCurrentThreadId() &&
+        dluma_atomic_compare_exchange(&g_dluma_sensor_close_timer_installed, 0, 0)) {
+        KillTimer(g_dluma_sensor_close_window, g_dluma_sensor_close_timer);
+        g_dluma_sensor_close_timer = 0;
+        g_dluma_sensor_close_internal_valid = 0;
+        dluma_atomic_exchange(&g_dluma_sensor_close_timer_installed, 0);
     }
     observed = (WNDPROC)GetWindowLongPtrW(
         g_dluma_game_window, GWLP_WNDPROC);

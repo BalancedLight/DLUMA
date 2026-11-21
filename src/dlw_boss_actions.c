@@ -110,6 +110,12 @@ static DlumaBossSchedulerRegistry g_dluma_boss_periodic_registry;
 static int dluma_boss_periodic_available(void);
 static DlumaBossInstruction* g_dluma_boss_periodic_starts[DLUMA_BOSS_REGISTRY_CAPACITY];
 static volatile LONG g_dluma_boss_periodic_lock;
+static volatile LONG g_dluma_boss_periodic_count;
+/* Accessed under the periodic lock. Keep active time monotonic across maps
+ * because the registry retains each slot's previous timestamp. */
+static uint64_t g_dluma_boss_active_ms;
+static uint64_t g_dluma_boss_frame_ms;
+static int g_dluma_boss_clock_running;
 typedef struct DlumaBossPendingAdmission {
     uint64_t owner, revision;
     unsigned int references, poisoned;
@@ -125,6 +131,27 @@ static void dluma_boss_periodic_enter(void)
     while (dluma_atomic_compare_exchange(&g_dluma_boss_periodic_lock, 1, 0) != 0) Sleep(0);
 }
 static void dluma_boss_periodic_leave(void) { dluma_atomic_exchange(&g_dluma_boss_periodic_lock, 0); }
+static void dluma_boss_clock_observe(uint64_t wall_ms, int running)
+{
+    dluma_boss_periodic_enter();
+    if (g_dluma_boss_periodic_count) {
+        if (running && g_dluma_boss_clock_running && wall_ms >= g_dluma_boss_frame_ms)
+            g_dluma_boss_active_ms += wall_ms - g_dluma_boss_frame_ms;
+        g_dluma_boss_frame_ms = wall_ms;
+        g_dluma_boss_clock_running = running;
+    }
+    dluma_boss_periodic_leave();
+}
+
+void dluma_boss_actions_clock_frame(void* game_subobject)
+{
+    int paused = 0;
+    int known;
+    if (!dluma_atomic_compare_exchange(&g_dluma_boss_periodic_count, 0, 0)) return;
+    known = dluma_engine_game_frame_pause_state(game_subobject, &paused);
+    dluma_boss_clock_observe(GetTickCount64(), known && !paused);
+}
+
 static void dluma_boss_periodic_note_stop_locked(uint64_t owner)
 {
     unsigned int i;
@@ -148,8 +175,11 @@ static int dluma_boss_periodic_read(const void* p, size_t n, void* unused)
 static void dluma_boss_periodic_retire_locked(DlumaBossInstruction* self)
 {
     unsigned int i;
-    if (self->periodic_owner && self->periodic_token)
+    if (self->periodic_owner && self->periodic_token) {
         (void)dluma_boss_registry_stop(&g_dluma_boss_periodic_registry, self->periodic_owner, self->periodic_token);
+        if (!dluma_atomic_decrement(&g_dluma_boss_periodic_count))
+            g_dluma_boss_clock_running = 0;
+    }
     self->periodic_owner = self->periodic_token = 0;
     for (i = 0; i < DLUMA_BOSS_REGISTRY_CAPACITY; ++i)
         if (g_dluma_boss_periodic_starts[i] == self) g_dluma_boss_periodic_starts[i] = 0;
@@ -427,6 +457,7 @@ static void dluma_boss_periodic_start(DlumaBossInstruction* self)
             now, delay, &token) == DLUMA_BS_OK) {
         self->periodic_owner = (uint64_t)(ULONG_PTR)owner;
         self->periodic_token = token;
+        dluma_atomic_increment(&g_dluma_boss_periodic_count);
         memcpy(self->periodic_start_phase, start_phase, sizeof(start_phase));
         for (i = 0; i < DLUMA_BOSS_REGISTRY_CAPACITY; ++i)
             if (g_dluma_boss_periodic_registry.slots[i].owner_key == self->periodic_owner &&
@@ -780,6 +811,9 @@ void dluma_boss_actions_on_map_generation_changed(unsigned int map_generation)
 {
 #if DLUMA_BOSS_PERIODIC_IMPLEMENTATION
     dluma_boss_periodic_enter();
+#if !defined(DLUMA_BOSS_LIFECYCLE_TEST)
+    dluma_atomic_exchange(&g_dluma_boss_periodic_effects_logged, 0);
+#endif
 #if !defined(DLUMA_BOSS_LIFECYCLE_TEST) && defined(DLUMA_PRIVATE_BOSS_PERIODIC_DIAGNOSTIC) && DLUMA_PRIVATE_BOSS_PERIODIC_DIAGNOSTIC
     dluma_atomic_exchange(&g_dluma_boss_periodic_diagnostic.generation, 0);
 #endif

@@ -253,6 +253,14 @@ internal unsafe struct NativeHudOpacityRequest
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeHudAnimationSpeedRequest
+{
+    internal uint StructSize, StructVersion;
+    internal NativeStringView Screen, Target;
+    internal float Speed;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeHudColorRequest
 {
     internal uint StructSize, StructVersion;
@@ -333,6 +341,64 @@ internal struct NativeNoRequest
 {
     internal uint StructSize;
     internal uint StructVersion;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeGameExportRequest
+{
+    internal uint StructSize, StructVersion, Module, ResultType;
+    internal NativeStringView ExportName, ArgumentTypes;
+    internal ulong Word0, Word1, Word2, Word3;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeGameExportResult
+{
+    internal uint StructSize, StructVersion;
+    internal NativeCall Call;
+    internal uint Outcome, Reason, FaultCode, Win32Error;
+    internal ulong Bits;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeXuiRegisteredDocumentResult
+{
+    internal uint StructSize, StructVersion;
+    internal NativeCall Call;
+    internal NativeStringBuffer ScriptName;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeXuiTextResult
+{
+    internal uint StructSize, StructVersion;
+    internal NativeCall Call;
+    internal NativeStringBuffer Text;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeXuiDocumentSourceResult
+{
+    internal uint StructSize, StructVersion;
+    internal NativeCall Call;
+    internal NativeStringBuffer Path;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeXuiChildrenRequest
+{
+    internal uint StructSize, StructVersion;
+    internal NativeStringView Screen, Target;
+    internal uint Offset;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeXuiChildrenResult
+{
+    internal uint StructSize, StructVersion;
+    internal NativeCall Call;
+    internal NativeStringBuffer Ids;
+    internal uint Count, Total;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -665,6 +731,47 @@ internal unsafe struct NativeCompanionOpenResult
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal struct NativeAppearanceListRequest
+{
+    internal uint StructSize, StructVersion, Offset, IncludeUnavailable;
+    internal ulong Revision;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeAppearanceListResult
+{
+    internal uint StructSize, StructVersion;
+    internal NativeCall Call;
+    internal NativeStringBuffer Rows;
+    internal ulong Revision;
+    internal uint NextOffset, HasMore, Reason;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeAppearanceStateResult
+{
+    internal uint StructSize, StructVersion;
+    internal NativeCall Call;
+    internal NativeStringBuffer State;
+    internal uint Reason;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeAppearanceSetRequest
+{
+    internal uint StructSize, StructVersion;
+    internal NativeStringView Character, Name;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeAppearanceSetResult
+{
+    internal uint StructSize, StructVersion;
+    internal NativeCall Call;
+    internal uint Changed, Reason;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeVehicleStateResult
 {
     internal uint StructSize;
@@ -804,6 +911,47 @@ internal struct NativeAudioMusicReleaseRequest
     internal uint StructVersion;
     internal ulong Token;
     internal uint ResumeDelayMs;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeMusicDefineTrackRequest
+{
+    internal uint StructSize, StructVersion;
+    internal NativeStringView Preset;
+    internal ulong BankToken;
+    internal NativeStringView Cue;
+    internal uint Phase, FadeInMs, FadeOutMs;
+    internal int LoopDelayMs, Repeats;
+    internal float Gain;
+    internal uint RandomStart;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeMusicSequenceCommandRequest
+{
+    internal uint StructSize, StructVersion;
+    internal NativeStringView Preset;
+    internal uint Command, Phase, FadeOutMs;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeMusicOneShotRequest
+{
+    internal uint StructSize, StructVersion;
+    internal ulong BankToken;
+    internal NativeStringView Cue;
+    internal uint TimeoutMs, FadeInMs;
+    internal float Gain;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeMusicSequenceStateResult
+{
+    internal uint StructSize, StructVersion;
+    internal NativeCall Call;
+    internal uint Phase, Playback;
+    internal ulong PositionMs;
+    internal uint Revision, ResumedBySeek, Failed;
 }
 
 internal static unsafe class NativeUtf8

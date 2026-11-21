@@ -182,7 +182,7 @@ def test_workshop_button_is_gameplay_only_and_strictly_constructed() -> None:
     helper = _read("src/dlw_discord_presence_helper.cpp")
     menu = source.split(
         "static void dluma_discord_build_menu_activity(", 1
-    )[1].split("static int dluma_discord_module_identity(", 1)[0]
+    )[1].split("static void dluma_discord_project_basename(", 1)[0]
     gameplay = source.split(
         "static unsigned int dluma_discord_build_gameplay_activity(", 1
     )[1].split("static unsigned int dluma_discord_context_hash(", 1)[0]
@@ -201,11 +201,13 @@ def test_workshop_button_is_gameplay_only_and_strictly_constructed() -> None:
 
 def test_pause_adapter_and_worker_fail_closed_contract() -> None:
     source = _read("src/dlw_discord_presence.c")
-    assert "DLUMA_DISCORD_GAMEDI_PAUSE_FLAGS_OFFSET 0x880U" in source
-    assert "DLUMA_DISCORD_GAMEDI_PAUSE_MASK 0x1U" in source
-    assert "dluma_engine_game_frame_dispatch_active_on_current_thread" in source
-    assert "game_frame_expected_primary_vtable" in source
-    assert "memcmp(" in source and "frame_prefix" in source
+    engine = _read("src/dlw_engine.c")
+    assert "dluma_engine_game_frame_pause_state(game_subobject, &paused)" in source
+    assert "DLUMA_ENGINE_GAMEDI_PAUSE_FLAGS_OFFSET 0x880U" in engine
+    assert "DLUMA_ENGINE_GAMEDI_PAUSE_MASK 0x1U" in engine
+    assert "dluma_engine_game_frame_dispatch_active_on_current_thread" in engine
+    assert "game_frame_expected_primary_vtable" in engine
+    assert "memcmp(" in engine and "frame_prefix" in engine
     assert "if (pause_known)" in source
     assert "dluma_discord_publish_to_worker(&observed)" in source
 
@@ -228,7 +230,7 @@ def test_context_timer_survives_presence_only_updates() -> None:
     assert 'DLUMA_ARRAY_COUNT(activity->large_image), "dl_menu"' in source
     assert '"DLUMA_Discord_LoaderVersionFormat"' in source
     assert '"DLUMA v{version}"' in source
-    assert "placeholder.value = DLUMA_VERSION" in source
+    assert "placeholder.value = DLUMA_DISPLAY_VERSION" in source
     assert "state->map_context != map_context" in core
     assert "state->level_identity != level_identity" in core
     assert "DLUMA_DISCORD_ACTIVITY_HAS_START_TIMESTAMP" in header

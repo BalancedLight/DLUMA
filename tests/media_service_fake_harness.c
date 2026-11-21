@@ -2,6 +2,21 @@
 #include <string.h>
 
 #include "../src/game/dlw_media_service.c"
+#include "../src/game/dlw_music_sequence.c"
+
+int dluma_music_sensor_reset(void) { return 1; }
+static int sensor_owner;
+int dluma_music_sensor_lifecycle_enter(void) { if (sensor_owner) return 0; sensor_owner = 1; return 1; }
+void dluma_music_sensor_lifecycle_reset(void) {}
+void dluma_music_sensor_lifecycle_leave(void) { sensor_owner = 0; }
+int dluma_music_sensor_begin_close(void) { return 1; }
+int dluma_music_sensor_drain_for_close(void) { return 1; }
+void dluma_music_sensor_tick(uint64_t now, int exclusive) { (void)now; (void)exclusive; }
+int dluma_music_sensor_has_sequence(void) { return 0; }
+int dluma_music_sensor_command(unsigned int command, unsigned int phase, unsigned int fade_ms)
+{ (void)command; (void)phase; (void)fade_ms; return 0; }
+void dluma_music_sensor_state(DlumaMusicSequenceStateResult* result) { (void)result; }
+int dluma_music_scr_native_stop(void) { return 1; }
 
 #define CHECK(value) do { if (!(value)) { \
     printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #value); return 0; \
@@ -16,6 +31,10 @@ static DlumaMediaToken g_next_wave = 1000U;
 static int g_stop_result = DLUMA_MEDIA_RESULT_SUCCESS;
 static int g_music_release_result = DLUMA_MEDIA_RESULT_SUCCESS;
 static int g_force_cleanup = 1;
+static int g_reenter_cleanup;
+static int g_reenter_result;
+static int g_cleanup_calls;
+static int g_reenter_level;
 static int g_vehicle_available = 1;
 static unsigned int g_stop_calls;
 static unsigned int g_music_release_calls;
@@ -24,6 +43,8 @@ static unsigned int g_archive_mount_calls;
 static unsigned int g_bank_open_calls;
 static int g_bank_open_result;
 static DlumaMediaToken g_bank_adapter_token;
+static int g_wave_playing;
+static uint64_t g_wave_start_position;
 
 int dluma_stricmp(const char* left, const char* right)
 {
@@ -134,12 +155,13 @@ int dluma_player_media_adapter_play(
     if (bank != 100U || strcmp(cue, "Main") != 0 ||
         request->route != DLUMA_MEDIA_ROUTE_MUSIC)
         return DLUMA_MEDIA_RESULT_INVALID;
+    g_wave_start_position = request->start_ms;
     *wave = ++g_next_wave; return DLUMA_MEDIA_RESULT_SUCCESS;
 }
 int dluma_player_media_adapter_wave_state(
     DlumaMediaToken wave, DlumaMediaCueState* state)
 {
-    (void)wave; state->playing = 1U; state->position_ms = 250U;
+    (void)wave; state->playing = g_wave_playing ? 1U : 0U; state->position_ms = 250U;
     state->duration_ms = 1000U; return DLUMA_MEDIA_RESULT_SUCCESS;
 }
 int dluma_player_media_adapter_seek(DlumaMediaToken wave, DlumaMediaToken position)
@@ -170,7 +192,14 @@ int dluma_player_media_adapter_music_release(DlumaMediaToken token)
 int dluma_player_media_adapter_music_release_after(
     DlumaMediaToken token, unsigned int delay)
 { (void)token; (void)delay; ++g_music_release_calls; return g_music_release_result; }
-int dluma_player_media_adapter_force_cleanup(void) { return g_force_cleanup; }
+int dluma_player_media_adapter_force_cleanup(void) {
+    ++g_cleanup_calls;
+    if (g_reenter_cleanup) {
+        g_reenter_cleanup = 0;
+        g_reenter_result = dluma_media_service_begin_transition(7U, &g_reenter_level);
+    }
+    return g_force_cleanup;
+}
 
 static DlumaStringView view(const char* text)
 {
@@ -231,6 +260,8 @@ static void reset_fixture(void)
     g_bank_open_result = DLUMA_MEDIA_RESULT_SUCCESS;
     g_bank_adapter_token = 100U;
     g_vehicle_available = 1;
+    g_wave_playing = 1;
+    g_wave_start_position = 0;
     g_map_generation = 0U;
     g_session_level = 0;
     dluma_media_service_start();
@@ -309,7 +340,7 @@ static int test_music_contention_and_revoke(void)
     CHECK(dluma_media_service_invoke(0, &first, 6010U, &request, &result) == DLUMA_STATUS_OK);
     token = result.token; CHECK(token != 0U);
     g_music_maintain_calls = 0U;
-    dluma_media_service_tick(0, 0.0f);
+    dluma_media_service_tick(0, 0, 0.0f);
     CHECK(g_music_maintain_calls == 1U);
     CHECK(dluma_media_service_invoke(0, &second, 6010U, &request, &result) == DLUMA_STATUS_LIMIT_EXCEEDED);
     memset(&state_request, 0, sizeof(state_request)); state_request.token = token;
@@ -318,7 +349,7 @@ static int test_music_contention_and_revoke(void)
     memset(&filter, 0, sizeof(filter)); filter.token = token; filter.wet_mix = 1.0f; filter.cutoff_hz = 20.0f;
     CHECK(dluma_media_service_invoke(0, &first, 6012U, &filter, &bool_result) == DLUMA_STATUS_UNAVAILABLE);
     CHECK(dluma_media_service_revoke_owner(first.owner_id, first.generation));
-    dluma_media_service_tick(0, 0.0f);
+    dluma_media_service_tick(0, 0, 0.0f);
     CHECK(g_music_maintain_calls == 1U);
     CHECK(g_music_release_calls == 1U);
     CHECK(dluma_media_service_invoke(0, &first, 6011U, &state_request, &state_result) == DLUMA_STATUS_STALE_HANDLE);
@@ -388,6 +419,35 @@ static int test_transition_drain_and_retry(void)
     uint64_t bank, wave;
     int outgoing_level, next_level;
     reset_fixture();
+    sensor_owner = 1;
+    g_dluma_media.token_generation = 1234;
+    g_dluma_media.waves[0].active = 1;
+    dluma_media_service_start();
+    CHECK(g_dluma_media.token_generation == 1234 && g_dluma_media.waves[0].active);
+    { int before = g_cleanup_calls;
+      CHECK(!dluma_media_service_quiesce_all());
+      CHECK(g_cleanup_calls == before);
+    }
+    sensor_owner = 0;
+    CHECK(dluma_media_service_quiesce_all());
+    reset_fixture();
+    sensor_owner = 1;
+    { int before = g_cleanup_calls;
+      CHECK(!dluma_media_service_begin_transition(7U, &outgoing_level));
+      CHECK(g_cleanup_calls == before);
+      CHECK(!dluma_media_service_all_drained());
+      CHECK(!open_bank(&first));
+    }
+    sensor_owner = 0;
+    CHECK(dluma_media_service_begin_transition(7U, &outgoing_level));
+    CHECK(dluma_media_service_all_drained());
+    reset_fixture();
+    g_reenter_level = 0; g_reenter_cleanup = 1; g_reenter_result = -1;
+    CHECK(!dluma_media_service_begin_transition(7U, &g_reenter_level));
+    CHECK(g_reenter_result == 0 && !sensor_owner && !dluma_media_service_all_drained());
+    CHECK(dluma_media_service_begin_transition(7U, &g_reenter_level));
+    CHECK(dluma_media_service_all_drained());
+    reset_fixture();
     bank = open_bank(&first);
     wave = play_cue(&first, bank);
     CHECK(bank && wave);
@@ -413,16 +473,67 @@ static int test_transition_drain_and_retry(void)
     CHECK(!open_bank(&first));
     g_map_generation = 8U;
     g_session_level = &outgoing_level;
-    dluma_media_service_tick(0, 0.0f);
+    dluma_media_service_tick(0, 0, 0.0f);
     CHECK(g_dluma_media.transitioning && !open_bank(&first));
     g_session_level = &next_level;
-    dluma_media_service_tick(0, 0.0f);
+    dluma_media_service_tick(0, 0, 0.0f);
     CHECK(!g_dluma_media.transitioning);
     CHECK(open_bank(&first));
     CHECK(dluma_media_service_begin_transition(8U, &next_level));
     CHECK(!open_bank(&first));
     dluma_media_service_frontend_ready();
     CHECK(open_bank(&first));
+    return 1;
+}
+
+static int test_sequence_end_to_end(void)
+{
+    DlumaModOwner first = owner(1U, 1U);
+    DlumaModOwner other = owner(2U, 1U);
+    DlumaMusicDefineTrackRequest track = {0};
+    DlumaMusicSequenceCommandRequest command = {0};
+    DlumaMusicOneShotRequest cue = {0};
+    DlumaMusicSequenceStateResult state = {0};
+    DlumaBoolResult result = {0};
+    uint64_t bank;
+    reset_fixture();
+    bank = open_bank(&first);
+    CHECK(bank);
+    track.preset = view("Battle");
+    track.bank_token = bank;
+    track.cue = view("Missing");
+    track.phase = DLUMA_MUSIC_MAIN;
+    track.repeats = -1;
+    track.gain = 1.0f;
+    CHECK(dluma_media_service_invoke(0, &first, 6014U, &track, &result) ==
+        DLUMA_STATUS_NOT_FOUND);
+    track.cue = view("Main");
+    CHECK(dluma_media_service_invoke(0, &other, 6014U, &track, &result) ==
+        DLUMA_STATUS_FOREIGN_HANDLE);
+    CHECK(dluma_media_service_invoke(0, &first, 6014U, &track, &result) == DLUMA_STATUS_OK);
+    command.command = 2;
+    command.preset = track.preset;
+    CHECK(dluma_media_service_invoke(0, &first, 6015U, &command, &result) == DLUMA_STATUS_OK);
+    CHECK(dluma_media_service_invoke(0, &other, 6015U, &command, &result) ==
+        DLUMA_STATUS_LIMIT_EXCEEDED);
+    dluma_media_service_tick(0, 0, 0.0f);
+    CHECK(dluma_media_service_invoke(0, &first, 6016U, 0, &state) == DLUMA_STATUS_OK);
+    CHECK(state.phase == DLUMA_MUSIC_MAIN && state.playback == DLUMA_MUSIC_PLAYING);
+    cue.bank_token = bank;
+    cue.cue = track.cue;
+    cue.timeout_ms = 10000;
+    cue.gain = 1.0f;
+    CHECK(dluma_media_service_invoke(0, &first, 6017U, &cue, &result) == DLUMA_STATUS_OK);
+    dluma_media_service_tick(0, 0, 0.0f);
+    g_wave_playing = 0;
+    dluma_media_service_tick(0, 0, 0.0f);
+    g_wave_playing = 1;
+    CHECK(g_wave_start_position == 250);
+    CHECK(dluma_media_service_invoke(0, &first, 6016U, 0, &state) == DLUMA_STATUS_OK);
+    CHECK(state.phase == DLUMA_MUSIC_MAIN && state.resumed_by_seek);
+    CHECK(dluma_media_service_revoke_owner(first.owner_id, first.generation));
+    CHECK(g_music_release_calls == 1 && dluma_media_service_all_drained());
+    CHECK(!dluma_media_service_archive_in_use(&g_archive));
     return 1;
 }
 
@@ -441,6 +552,8 @@ int main(void)
     ++passed; puts("[PASS] cached bank revalidation and retry");
     if (!test_transition_drain_and_retry()) return 1;
     ++passed; puts("[PASS] transition drain, gate, and retry");
+    if (!test_sequence_end_to_end()) return 1;
+    ++passed; puts("[PASS] music sequence API, contention, interruption, and owner drain");
     printf("media service fake cases passed: %u\n", passed);
     return 0;
 }

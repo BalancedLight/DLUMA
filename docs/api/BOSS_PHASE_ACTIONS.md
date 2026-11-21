@@ -33,11 +33,28 @@ The loader recognizes `DLUMAPeriodicChoiceStart` with three authored names
 (flashback template phase, chatter template phase, and chatter group), and
 `DLUMAPeriodicChoiceStop` with no arguments. Names are 1–127 ASCII letters,
 digits, underscores, hyphens, or periods; the two phase names must differ.
-Periodic choice execution is **not available in this build**: valid commands
-log that status and complete without starting a scheduler. Invalid commands
-are logged and also complete, so they do not block a phase transition. Do not
-use these commands in a scenario expecting an effect yet. The offline scheduler
-and template checks are not evidence of an enabled game integration.
+Periodic choice execution is supported only after successful cold installation
+on the exact Developer Tools Player profile below. Other hosts or mismatched
+native entry points report unavailable and complete without starting work.
+Invalid commands are logged and also complete, so they do not block a phase.
+
+Start chooses one stock flashback or one-shot chatter at random every 10–30
+seconds. It uses the two real template phases named by the script; those phases
+must follow Start and must never be transition targets or otherwise activated.
+The chatter template must use `UseChatter("Play", group)` with a `Random(1)`
+group. Keep the finale pool as a separate survival-based copy so editing it
+does not change the survival encounter. A simultaneous `RandomLoop` would run
+independently of this chooser and must not be used for the selected group.
+
+Use Stop before leaving the encounter. Start reset/destruction, scenario cleanup,
+map changes and loader shutdown retire pending and active schedules. Each due
+deadline is consumed before one attempt; there is no fallback effect or immediate
+retry after an uncertain call. The borrowed native instruction is not retained
+between callbacks. General SDK infection calls have a separate actor-lifetime
+requirement and remain unavailable; this boss support does not enable them.
+
+Offline tests establish dispatch and cleanup contracts. Audible/visible results
+and reload behavior require acceptance on the matching Player build and assets.
 
 ## Windows adapter
 

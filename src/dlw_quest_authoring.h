@@ -2,6 +2,7 @@
 #define DLUMA_QUEST_AUTHORING_H
 
 #include "dlw_common.h"
+#include "core/dlw_quest_phase.h"
 
 typedef enum DlumaQuestAuthoringPrepareResult {
     DLUMA_QUEST_AUTHORING_UNAVAILABLE = -1,
@@ -23,6 +24,11 @@ typedef struct DlumaQuestAuthoringOutput {
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+int dluma_quest_authoring_validation_line(
+    const char* line, unsigned int size,
+    const DlumaQuestPhaseAlias* aliases, unsigned int alias_count,
+    char* output, unsigned int capacity, unsigned int* output_size);
 
 DlumaQuestAuthoringPrepareResult dluma_quest_authoring_prepare(
     const char* source_path,

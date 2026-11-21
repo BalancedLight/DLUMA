@@ -4,6 +4,7 @@
 #include "dlw_path_security.h"
 #include "dlw_quest_phase_runtime.h"
 #include "game/dlw_mod_handler_service.h"
+#include "game/dlw_chapter_writer.h"
 
 #define DLUMA_QPP_GAMEDLL_TIMESTAMP 0x623397AAUL
 #define DLUMA_QPP_GAMEDLL_IMAGE_SIZE 0x02082000UL
@@ -59,6 +60,7 @@ typedef struct DlumaQuestPhasePlayerState {
     ULONGLONG reported_drops;
     unsigned int map_generation;
     char map_name[128];
+    WCHAR project_root[DLUMA_MAX_WPATH];
     DlumaQuestPhaseBindingSet bindings;
     DlumaQuestPhaseObservation queue[DLUMA_QUEST_PHASE_QUEUE_CAPACITY];
     unsigned int queue_head;
@@ -621,7 +623,8 @@ static const DlumaQuestPhaseBindingSnapshot* dluma_qpp_find_binding_locked(
     return 0;
 }
 
-static void dluma_qpp_capture_observation(void* phase_pointer)
+static int dluma_qpp_capture_observation(void* phase_pointer,
+                                         DlumaQuestPhaseObservation* deferred)
 {
     char quest_id[128];
     char phase_id[128];
@@ -636,20 +639,20 @@ static void dluma_qpp_capture_observation(void* phase_pointer)
     if (!dluma_qpp_validate_phase_object(
             (const BYTE*)phase_pointer, quest_id, phase_id,
             &phase_vtable_rva, &quest_vtable_rva))
-        return;
+        return 0;
     if (!dluma_qpp_try_lock()) {
         (void)_InterlockedIncrement64(&g_dluma_qpp.dropped_observations);
-        return;
+        return 0;
     }
     binding = dluma_qpp_find_binding_locked(quest_id, phase_id);
     if (!binding) {
         dluma_qpp_unlock();
-        return;
+        return 0;
     }
     if (g_dluma_qpp.queue_count >= DLUMA_QUEST_PHASE_QUEUE_CAPACITY) {
         (void)_InterlockedIncrement64(&g_dluma_qpp.dropped_observations);
         dluma_qpp_unlock();
-        return;
+        return 0;
     }
     index = (g_dluma_qpp.queue_head + g_dluma_qpp.queue_count) %
         DLUMA_QUEST_PHASE_QUEUE_CAPACITY;
@@ -691,19 +694,49 @@ static void dluma_qpp_capture_observation(void* phase_pointer)
     observation->event_value.local_peer = 1U;
     observation->phase_vtable_rva = phase_vtable_rva;
     observation->quest_vtable_rva = quest_vtable_rva;
+    if (binding->runtime_kind == DLUMA_QUEST_PHASE_RUNTIME_MOD &&
+        dluma_qpp_text_equal(binding->provider_mod, "dluma.chapters") &&
+        dluma_qpp_text_equal(binding->handler_id, "save")) {
+        *deferred = *observation;
+        memset(observation, 0, sizeof(*observation));
+        dluma_qpp_unlock();
+        return 1;
+    }
     ++g_dluma_qpp.queue_count;
     dluma_qpp_unlock();
+    return 0;
 }
 
 static void __fastcall dluma_qpp_on_enter_hook(void* phase)
 {
     DlumaQuestPhaseOnEnterFn original;
+    DlumaQuestPhaseObservation deferred;
+    int reached = 0;
     int tracked = dluma_qpp_callback_enter();
     dluma_atomic_increment(&g_dluma_qpp.callbacks_in_flight);
+    memset(&deferred, 0, sizeof(deferred));
     original = g_dluma_qpp.original_on_enter;
     if (!dluma_atomic_compare_exchange(&g_dluma_qpp.stopping, 0, 0))
-        dluma_qpp_capture_observation(phase);
+        reached = dluma_qpp_capture_observation(phase, &deferred);
     if (original) original(phase);
+    /* A loader-owned chapter may be published only after native OnEnter
+       returns, and only while the observed map generation is still active. */
+    if (original && reached && !dluma_atomic_compare_exchange(&g_dluma_qpp.stopping, 0, 0)) {
+        if (dluma_qpp_try_lock()) {
+            if (deferred.event_value.map_generation == g_dluma_qpp.map_generation &&
+                g_dluma_qpp.queue_count < DLUMA_QUEST_PHASE_QUEUE_CAPACITY) {
+                unsigned int index = (g_dluma_qpp.queue_head + g_dluma_qpp.queue_count) %
+                    DLUMA_QUEST_PHASE_QUEUE_CAPACITY;
+                g_dluma_qpp.queue[index] = deferred;
+                ++g_dluma_qpp.queue_count;
+            } else {
+                (void)_InterlockedIncrement64(&g_dluma_qpp.dropped_observations);
+            }
+            dluma_qpp_unlock();
+        } else {
+            (void)_InterlockedIncrement64(&g_dluma_qpp.dropped_observations);
+        }
+    }
     dluma_atomic_decrement(&g_dluma_qpp.callbacks_in_flight);
     dluma_qpp_callback_leave(tracked);
 }
@@ -751,12 +784,28 @@ int dluma_quest_phase_player_on_map_generation_changed(
         dluma_atomic_compare_exchange(&g_dluma_qpp.start_state, 0, 0) != 2 ||
         dluma_atomic_compare_exchange(&g_dluma_qpp.stopping, 0, 0))
         return 0;
+    dluma_chapter_writer_set_generation(map_generation);
     memset(&next, 0, sizeof(next));
     memset(&previous, 0, sizeof(previous));
     next.map_generation = map_generation;
     if (project_root && project_root[0] && map_name && map_name[0])
         loaded = dluma_quest_phase_load_project_bindings(
             project_root, map_generation, &next);
+    if (loaded) {
+        unsigned int index;
+        for (index = 0; index < next.binding_count; ++index) {
+            const DlumaQuestPhaseBindingSnapshot *binding = &next.bindings[index];
+            if (binding->runtime_kind == DLUMA_QUEST_PHASE_RUNTIME_MOD &&
+                dluma_qpp_text_equal(binding->provider_mod, "dluma.chapters") &&
+                dluma_qpp_text_equal(binding->handler_id, "save")) {
+                if (!dluma_chapter_writer_start())
+                    dluma_log_pair("WARN", "chapter_writer", "unavailable");
+                else
+                    dluma_chapter_writer_set_generation(map_generation);
+                break;
+            }
+        }
+    }
     if (!loaded) {
         /* Publish an empty generation before reporting failure so a malformed
          * or changed sidecar can never leave the previous map's bindings
@@ -768,6 +817,8 @@ int dluma_quest_phase_player_on_map_generation_changed(
     previous = g_dluma_qpp.bindings;
     g_dluma_qpp.bindings = next;
     g_dluma_qpp.map_generation = map_generation;
+    dluma_wstr_copy(g_dluma_qpp.project_root, DLUMA_ARRAY_COUNT(g_dluma_qpp.project_root),
+                    loaded && project_root ? project_root : L"");
     dluma_str_copy(g_dluma_qpp.map_name,
                  DLUMA_ARRAY_COUNT(g_dluma_qpp.map_name),
                  map_name ? map_name : "");
@@ -794,6 +845,20 @@ int dluma_quest_phase_player_on_map_generation_changed(
     return loaded;
 }
 
+void dluma_quest_phase_player_invalidate_map(void)
+{
+    dluma_chapter_writer_set_generation(0U);
+    if (dluma_atomic_compare_exchange(&g_dluma_qpp.start_state, 0, 0) != 2) return;
+    dluma_qpp_lock();
+    g_dluma_qpp.map_generation = 0U;
+    g_dluma_qpp.map_name[0] = 0;
+    g_dluma_qpp.project_root[0] = 0;
+    memset(g_dluma_qpp.queue, 0, sizeof(g_dluma_qpp.queue));
+    g_dluma_qpp.queue_head = 0U;
+    g_dluma_qpp.queue_count = 0U;
+    dluma_qpp_unlock();
+}
+
 void dluma_quest_phase_player_game_thread_pump(void)
 {
     unsigned int copied = 0;
@@ -818,6 +883,41 @@ void dluma_quest_phase_player_game_thread_pump(void)
         dluma_qpp_unlock();
         if (!have_event) break;
         observation.event_value.arguments_json = observation.arguments;
+        if (observation.event_value.map_generation == g_dluma_qpp.map_generation &&
+            observation.event_value.runtime_kind == DLUMA_QUEST_PHASE_RUNTIME_MOD &&
+            dluma_qpp_text_equal(observation.event_value.provider_mod, "dluma.chapters") &&
+            dluma_qpp_text_equal(observation.event_value.handler_id, "save")) {
+            DlumaChapterWriteEvent event;
+            if (dluma_mod_handler_service_route_is_registered("dluma.chapters", "save",
+                                                               observation.event_value.map_generation)) {
+                DlumaStatus status = dluma_mod_handler_service_dispatch(
+                    observation.event_value.provider_mod, observation.event_value.handler_id,
+                    observation.arguments, observation.event_value.map_generation, 2U, "",
+                    observation.event_value.quest_id, observation.event_value.phase_id);
+                if (status != DLUMA_STATUS_OK)
+                    dluma_log_u64("WARN", "quest_mod_handler_status", status);
+                ++copied;
+                continue;
+            }
+            memset(&event, 0, sizeof(event));
+            dluma_qpp_lock();
+            if (observation.event_value.map_generation == g_dluma_qpp.map_generation) {
+                event.generation = g_dluma_qpp.map_generation;
+                dluma_wstr_copy(event.project_root, DLUMA_ARRAY_COUNT(event.project_root), g_dluma_qpp.project_root);
+                dluma_str_copy(event.map, DLUMA_ARRAY_COUNT(event.map), g_dluma_qpp.map_name);
+            }
+            dluma_qpp_unlock();
+            dluma_str_copy(event.quest_id, DLUMA_ARRAY_COUNT(event.quest_id), observation.event_value.quest_id);
+            dluma_str_copy(event.phase_id, DLUMA_ARRAY_COUNT(event.phase_id), observation.event_value.phase_id);
+            dluma_str_copy(event.binding_hash, DLUMA_ARRAY_COUNT(event.binding_hash), observation.event_value.binding_hash);
+            memcpy(event.arguments, observation.arguments, observation.event_value.arguments_size + 1U);
+            event.arguments_size = observation.event_value.arguments_size;
+            if (!event.generation || !event.project_root[0] || !event.map[0] ||
+                !dluma_chapter_writer_submit(&event))
+                dluma_log_pair("WARN", "chapter_save", "reached_event_not_queued");
+            ++copied;
+            continue;
+        }
         if (observation.event_value.map_generation == g_dluma_qpp.map_generation &&
             observation.event_value.runtime_kind == DLUMA_QUEST_PHASE_RUNTIME_MOD) {
             DlumaStatus status = dluma_mod_handler_service_dispatch(
@@ -898,6 +998,10 @@ int dluma_quest_phase_player_stop(void)
     if (state == 3) return 1;
     if (state != 2) return state == 0 || state == -1;
     dluma_atomic_exchange(&g_dluma_qpp.stopping, 1);
+    if (!dluma_chapter_writer_stop()) {
+        dluma_log_pair("ERROR", "chapter_writer", "drain_failed_retained");
+        return 0;
+    }
     if (!dluma_qpp_detour_restore(&g_dluma_qpp.detour)) {
         dluma_log_pair(
             "ERROR", "quest_phase_on_enter_hook",

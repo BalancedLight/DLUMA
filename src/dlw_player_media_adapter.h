@@ -140,6 +140,14 @@ int dluma_player_media_adapter_play(
     DlumaMediaToken bank, const char* bank_entry,
     const DlumaMediaCuePlayRequest* request,
     DlumaMediaToken* wave_out);
+int dluma_player_media_adapter_music_sensor(
+    void** manager, const void** sensor, const void** preset,
+    char* name, unsigned int capacity, int* occupied);
+int dluma_player_media_adapter_probe_music_preset_cue(
+    void* manager, const char* cue_name, DlumaMediaToken* duration_ms);
+int dluma_player_media_adapter_play_music_preset_cue(
+    void* manager, const char* cue_name, const DlumaMediaCuePlayRequest* request,
+    DlumaMediaToken* wave_out);
 int dluma_player_media_adapter_wave_state(
     DlumaMediaToken wave, DlumaMediaCueState* state);
 int dluma_player_media_adapter_seek(

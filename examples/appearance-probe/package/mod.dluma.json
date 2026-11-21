@@ -1,0 +1,15 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.appearance-probe",
+  "name": "Appearance Probe",
+  "version": "1.0.0",
+  "description": "Disposable local appearance inspection and request probe.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "load_priority": 0,
+  "hosts": ["player"],
+  "access": ["player.read", "world.write", "quest.phase.handle"]
+}

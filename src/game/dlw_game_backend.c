@@ -1,5 +1,6 @@
 #include "dlw_game_backend.h"
 #include "dlw_player_service.h"
+#include "dlw_player_appearance.h"
 #include "dlw_media_service.h"
 #include "dlw_quest_phase_service.h"
 #include "dlw_hud_surface_service.h"
@@ -8,8 +9,10 @@
 #include "dlw_hud_asset_service.h"
 #include "dlw_xui_document_native.h"
 #include "dlw_texture_swap_native.h"
+#include "dlw_game_export_call.h"
 
 #include "../dlw_common.h"
+#include "../dlw_dual_host_runtime.h"
 #include "../dlw_lua54_api.h"
 #include "../dlw_lua_project_exit.h"
 #include "../dlw_native_gameplay.h"
@@ -21,6 +24,21 @@ static uint32_t dluma_game_backend_thread_id(void* user)
 {
     (void)user;
     return GetCurrentThreadId();
+}
+
+static int dluma_game_export_calls_enabled(void)
+{
+#if defined(DLUMA_PRIVATE_GAME_EXPORT_DIAGNOSTIC) && DLUMA_PRIVATE_GAME_EXPORT_DIAGNOSTIC
+    WCHAR value[4]={0};
+    const DlumaDualHostRuntimeSnapshot* host=dluma_dual_host_runtime_snapshot();
+    return g_dluma.config.developer_mode && !g_dluma.stop_requested &&
+        host && host->initialized && host->classification.exact_profile &&
+        !host->classification.forwarding_only &&
+        host->classification.kind==DLUMA_HOST_PLAYER_STANDALONE &&
+        GetEnvironmentVariableW(L"DLUMA_GAME_EXPORT_DIAGNOSTIC",value,4)==1 && value[0]==L'1';
+#else
+    return 0;
+#endif
 }
 
 static void dluma_game_backend_set_capability(
@@ -92,6 +110,7 @@ void dluma_game_backend_prepare_capabilities(
         DLUMA_LUA54_CAP_ACTION_CHAIN);
 #undef DLUMA_GAME_SET_CAP
     dluma_player_service_prepare_capabilities(registry);
+    dluma_player_appearance_prepare_capabilities(registry);
     dluma_media_service_prepare_capabilities(registry);
     dluma_quest_phase_service_prepare_capabilities(registry);
     dluma_hud_surface_prepare_capabilities(registry);
@@ -112,6 +131,11 @@ void dluma_game_backend_prepare_capabilities(
         dluma_game_backend_set_capability(registry,DLUMA_CAPABILITY_ACTIONS_INFECTION_FLASHBACK,
             infection_ready,infection_ready,infection_ready ? "ready" : "infection flashback unavailable");
     }
+    {
+        int enabled=dluma_game_export_calls_enabled();
+        dluma_game_backend_set_capability(registry,DLUMA_CAPABILITY_ACTIONS_GAME_EXPORTS,
+            enabled,enabled,enabled ? "experimental private Player scalar exports" : "private game export experiment disabled");
+    }
     dluma_game_backend_set_capability(
         registry, DLUMA_CAPABILITY_UI_OVERLAY, 0, 0, "planned");
     dluma_game_backend_set_capability(
@@ -127,6 +151,19 @@ void dluma_game_backend_prepare_capabilities(
         "host companion adapter unavailable");
 }
 
+void dluma_game_backend_prepare_frame_capabilities(
+    DlumaCapabilityRegistry* registry, DlumaGameCapabilitySample* sample)
+{
+    if (!sample->ready) {
+        dluma_game_backend_prepare_capabilities(registry);
+        sample->shared = *registry;
+        sample->ready = 1;
+    } else {
+        *registry = sample->shared;
+        dluma_media_service_track_registry(registry);
+    }
+}
+
 static int dluma_game_copy_view(
     char* output,
     uint32_t capacity,
@@ -139,6 +176,76 @@ static int dluma_game_copy_view(
         memcpy(output, value.data, (size_t)value.size);
     output[value.size] = 0;
     return 1;
+}
+
+static DlumaStatus dluma_game_call_export(const DlumaGameExportRequest* input,DlumaGameExportResult* output)
+{
+#if defined(DLUMA_PRIVATE_GAME_EXPORT_DIAGNOSTIC) && DLUMA_PRIVATE_GAME_EXPORT_DIAGNOSTIC
+    static volatile LONG active;
+    static unsigned logs;
+    DlumaGameExportCallContext context;
+    DlumaGameExportCallRequest call={0};
+    DlumaGameExportCallResult result={0};
+    uint64_t words[4]={input->word0,input->word1,input->word2,input->word3};
+    unsigned i;
+    int logged;
+    if(!dluma_game_export_calls_enabled()) return DLUMA_STATUS_UNAVAILABLE;
+    if(!dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine) ||
+       dluma_engine_game_frame_authority_status(&g_dluma.engine,GetTickCount64())!=
+           DLUMA_GAME_FRAME_AUTHORITY_STATUS_AUTHORITATIVE) return DLUMA_STATUS_WRONG_THREAD;
+    if(!input->export_name.size || input->export_name.size>=sizeof(call.export_name) ||
+       !dluma_is_readable(input->export_name.data,(SIZE_T)input->export_name.size) ||
+       input->argument_types.size>4 || (input->argument_types.size &&
+       !dluma_is_readable(input->argument_types.data,(SIZE_T)input->argument_types.size)))
+        return DLUMA_STATUS_INVALID_ARGUMENT;
+    for(i=0;i<input->export_name.size;++i) {
+        unsigned char ch=(unsigned char)input->export_name.data[i];
+        if(ch<33 || ch>126) return DLUMA_STATUS_INVALID_ARGUMENT;
+    }
+    if(!dluma_game_copy_view(call.export_name,sizeof(call.export_name),input->export_name))
+        return DLUMA_STATUS_INVALID_ARGUMENT;
+    call.module=input->module;
+    call.return_type=input->result_type;
+    call.argument_count=(uint32_t)input->argument_types.size;
+    for(i=0;i<call.argument_count;++i) {
+        char digit=input->argument_types.data[i];
+        if(digit<'1'||digit>'7') return DLUMA_STATUS_INVALID_ARGUMENT;
+        call.arguments[i].type=(uint32_t)(digit-'0');
+        call.arguments[i].value.u64=words[i];
+    }
+    context.game_module=(uintptr_t)g_dluma.engine.game_frame_module;
+    context.engine_module=(uintptr_t)g_dluma.engine.engine_module;
+    if(dluma_atomic_compare_exchange(&active,1,0)!=0) return DLUMA_STATUS_UNAVAILABLE;
+    logged=logs<128;
+    if(logged) {
+        ++logs;
+        dluma_log_pair("INFO","experimental_export_requested",call.export_name);
+        if(logs==128) dluma_log_line("INFO","Experimental export request logging reached its process limit.");
+    }
+    (void)dluma_game_export_call(&context,&call,&result);
+    output->outcome=result.outcome;
+    output->reason=result.reason;
+    output->fault_code=result.exception_code;
+    output->win32_error=result.win32_error;
+    output->bits=result.value.value.u64;
+    if(logged || result.outcome==DLUMA_GAME_EXPORT_CALL_UNCERTAIN) {
+        dluma_log_pair(result.outcome==DLUMA_GAME_EXPORT_CALL_RETURNED ? "INFO" : "WARN",
+            "experimental_export_result",result.outcome==DLUMA_GAME_EXPORT_CALL_RETURNED ?
+            "returned" : dluma_game_export_call_reason_name(result.reason));
+        if(result.exception_code) dluma_log_hex("WARN","experimental_export_exception",result.exception_code);
+    }
+    dluma_atomic_exchange(&active,0);
+    if(result.outcome==DLUMA_GAME_EXPORT_CALL_RETURNED) return DLUMA_STATUS_OK;
+    if(result.outcome==DLUMA_GAME_EXPORT_CALL_UNCERTAIN) return DLUMA_STATUS_INTERNAL_ERROR;
+    if(result.reason==DLUMA_GAME_EXPORT_REASON_EXPORT_MISSING) return DLUMA_STATUS_NOT_FOUND;
+    if(result.reason==DLUMA_GAME_EXPORT_REASON_INVALID_REQUEST ||
+       result.reason==DLUMA_GAME_EXPORT_REASON_UNSUPPORTED_SIGNATURE) return DLUMA_STATUS_INVALID_ARGUMENT;
+    return DLUMA_STATUS_UNAVAILABLE;
+#else
+    (void)input;
+    (void)output;
+    return DLUMA_STATUS_UNAVAILABLE;
+#endif
 }
 
 static DlumaStatus dluma_game_write_buffer(
@@ -163,17 +270,23 @@ static DlumaStatus dluma_game_legacy_status(
     if (succeeded) return DLUMA_STATUS_OK;
     if (!error || !error->code[0]) return DLUMA_STATUS_INTERNAL_ERROR;
     if (dluma_stricmp(error->code, "unsupported_capability") == 0 ||
-        dluma_stricmp(error->code, "not_ready") == 0)
+        dluma_stricmp(error->code, "not_ready") == 0 ||
+        dluma_stricmp(error->code, "world_index_not_ready") == 0)
         return DLUMA_STATUS_UNAVAILABLE;
     if (dluma_stricmp(error->code, "invalid_argument") == 0)
         return DLUMA_STATUS_INVALID_ARGUMENT;
     if (dluma_stricmp(error->code, "wrong_thread") == 0)
         return DLUMA_STATUS_WRONG_THREAD;
-    if (dluma_stricmp(error->code, "stale_handle") == 0)
+    if (dluma_stricmp(error->code, "stale_handle") == 0 ||
+        dluma_stricmp(error->code, "stale_object_handle") == 0 ||
+        dluma_stricmp(error->code, "unknown_object_handle") == 0 ||
+        dluma_stricmp(error->code, "stale_object") == 0 ||
+        dluma_stricmp(error->code, "stale_map_generation") == 0)
         return DLUMA_STATUS_STALE_HANDLE;
     if (dluma_stricmp(error->code, "foreign_handle") == 0)
         return DLUMA_STATUS_FOREIGN_HANDLE;
-    if (dluma_stricmp(error->code, "not_found") == 0)
+    if (dluma_stricmp(error->code, "not_found") == 0 ||
+        dluma_stricmp(error->code, "object_not_found") == 0)
         return DLUMA_STATUS_NOT_FOUND;
     if (dluma_stricmp(error->code, "limit_exceeded") == 0 ||
         dluma_stricmp(error->code, "quota_exceeded") == 0)
@@ -494,6 +607,8 @@ static DlumaStatus dluma_game_backend_invoke(
         if(status==DLUMA_PLAYER_INFECTION_NATIVE_FAILED) return DLUMA_STATUS_INTERNAL_ERROR;
         return DLUMA_STATUS_UNAVAILABLE;
     }
+    case 8003U:
+        return dluma_game_call_export((const DlumaGameExportRequest*)request,(DlumaGameExportResult*)result);
     case 14001U:
     case 14002U:
     case 14003U:
@@ -502,11 +617,19 @@ static DlumaStatus dluma_game_backend_invoke(
     case 14006U:
     case 14007U:
     case 14008U:
+    case 14016U:
+    case 14017U:
+    case 14018U:
+    case 14019U:
+    case 14021U:
+    case 14022U:
+    case 14023U:
         return dluma_hud_visibility_invoke(owner, operation_id, request, result);
     case 14009U:
     case 14010U:
     case 14011U:
     case 14012U:
+    case 14020U:
         return dluma_game_document_invoke(owner, operation_id, request, result);
     case 14013U:
     case 14014U:
@@ -604,6 +727,10 @@ static DlumaStatus dluma_game_backend_invoke(
         return dluma_media_service_invoke(
             (DlumaGameHostContext*)user, owner,
             operation_id, request, result);
+    case 3013U:
+    case 3014U:
+    case 3015U:
+        return dluma_player_appearance_invoke(owner, operation_id, request, result);
     case 4002U:
         return dluma_game_sensor_inside(
             owner,
@@ -641,6 +768,10 @@ static DlumaStatus dluma_game_backend_invoke(
     case 6011U:
     case 6012U:
     case 6013U:
+    case 6014U:
+    case 6015U:
+    case 6016U:
+    case 6017U:
         return dluma_media_service_invoke(
             (DlumaGameHostContext*)user, owner,
             operation_id, request, result);

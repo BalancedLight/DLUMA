@@ -1,0 +1,19 @@
+sub main()
+{
+    Phase("Prepare")
+    {
+        CallMod("probe.hud.asset-a", "document-controls", "{}");
+        PhaseTransition() { Conditions() { TimePassed(10.0); } Target("Message"); }
+    }
+    Phase("Message")
+    {
+        CallMod("probe.hud.asset-a", "random-message", "{}");
+        PhaseTransition() { Conditions() { TimePassed(6.0); } Target("Restore"); }
+    }
+    Phase("Restore")
+    {
+        CallMod("probe.hud.asset-a", "reset", "{}");
+        PhaseTransition() { Conditions() { TimePassed(10.0); } Target("End"); }
+    }
+    Phase("End") { Finish(); }
+}

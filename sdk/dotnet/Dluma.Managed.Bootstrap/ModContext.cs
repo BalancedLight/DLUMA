@@ -1001,6 +1001,84 @@ internal sealed unsafe class AudioApi(NativeModContext context) : IAudioApi
         return InvokeBool(6013, ref nativeRequest);
     }
 
+    public DlumaBoolResult MusicDefineTrack(DlumaMusicDefineTrackRequest request)
+    {
+        var active = context.RequireActive(6014);
+        if (!active.Succeeded) return new(active, false);
+        using var preset = new Utf8Lease(request.Preset);
+        using var cue = new Utf8Lease(request.Cue);
+        var native = new NativeMusicDefineTrackRequest
+        {
+            StructSize = (uint)sizeof(NativeMusicDefineTrackRequest),
+            StructVersion = NativeConstants.StructVersion,
+            Preset = preset.View,
+            BankToken = request.BankToken,
+            Cue = cue.View,
+            Phase = request.Phase,
+            FadeInMs = request.FadeInMs,
+            FadeOutMs = request.FadeOutMs,
+            LoopDelayMs = request.LoopDelayMs,
+            Repeats = request.Repeats,
+            Gain = request.Gain,
+            RandomStart = request.RandomStart ? 1u : 0u,
+        };
+        return InvokeBool(6014, ref native);
+    }
+
+    public DlumaBoolResult MusicCommand(DlumaMusicSequenceCommandRequest request)
+    {
+        var active = context.RequireActive(6015);
+        if (!active.Succeeded) return new(active, false);
+        using var preset = new Utf8Lease(request.Preset);
+        var native = new NativeMusicSequenceCommandRequest
+        {
+            StructSize = (uint)sizeof(NativeMusicSequenceCommandRequest),
+            StructVersion = NativeConstants.StructVersion,
+            Preset = preset.View,
+            Command = request.Command,
+            Phase = request.Phase,
+            FadeOutMs = request.FadeOutMs,
+        };
+        return InvokeBool(6015, ref native);
+    }
+
+    public DlumaMusicSequenceStateResult MusicSequenceState(DlumaNoRequest request)
+    {
+        var active = context.RequireActive(6016);
+        if (!active.Succeeded) return new(active, 0, 0, 0, 0, false, false);
+        var native = new NativeNoRequest
+        {
+            StructSize = (uint)sizeof(NativeNoRequest),
+            StructVersion = NativeConstants.StructVersion,
+        };
+        var result = new NativeMusicSequenceStateResult
+        {
+            StructSize = (uint)sizeof(NativeMusicSequenceStateResult),
+            StructVersion = NativeConstants.StructVersion,
+        };
+        var call = context.Bridge.Invoke(6016, ref native, ref result);
+        return new(call, result.Phase, result.Playback, result.PositionMs,
+            result.Revision, result.ResumedBySeek != 0, result.Failed != 0);
+    }
+
+    public DlumaBoolResult MusicOneShot(DlumaMusicOneShotRequest request)
+    {
+        var active = context.RequireActive(6017);
+        if (!active.Succeeded) return new(active, false);
+        using var cue = new Utf8Lease(request.Cue);
+        var native = new NativeMusicOneShotRequest
+        {
+            StructSize = (uint)sizeof(NativeMusicOneShotRequest),
+            StructVersion = NativeConstants.StructVersion,
+            BankToken = request.BankToken,
+            Cue = cue.View,
+            TimeoutMs = request.TimeoutMs,
+            FadeInMs = request.FadeInMs,
+            Gain = request.Gain,
+        };
+        return InvokeBool(6017, ref native);
+    }
+
     private DlumaBoolResult Filter(
         uint operationId,
         DlumaAudioFilterRequest request)
@@ -1090,6 +1168,27 @@ internal sealed unsafe class QuestsApi(NativeModContext context) : IQuestsApi
 
 internal sealed unsafe class ActionsApi(NativeModContext context) : IActionsApi
 {
+    public DlumaGameExportResult CallGameExport(DlumaGameExportRequest request)
+    {
+        var active = context.RequireActive(8003);
+        if (!active.Succeeded) return new(active, 0, 0, 0, 0, 0);
+        using var name = new Utf8Lease(request.ExportName);
+        using var arguments = new Utf8Lease(request.ArgumentTypes);
+        var input = new NativeGameExportRequest
+        {
+            StructSize = (uint)sizeof(NativeGameExportRequest), StructVersion = NativeConstants.StructVersion,
+            Module = request.Module, ResultType = request.ResultType,
+            ExportName = name.View, ArgumentTypes = arguments.View,
+            Word0 = request.Word0, Word1 = request.Word1, Word2 = request.Word2, Word3 = request.Word3,
+        };
+        var output = new NativeGameExportResult
+        {
+            StructSize = (uint)sizeof(NativeGameExportResult), StructVersion = NativeConstants.StructVersion,
+        };
+        var call = context.Bridge.Invoke(8003, ref input, ref output);
+        return new(call, output.Outcome, output.Reason, output.FaultCode, output.Win32Error, output.Bits);
+    }
+
     public DlumaBoolResult InfectionFlashback(DlumaNoRequest request)
     {
         var active = context.RequireActive(8002);
@@ -1363,6 +1462,55 @@ internal sealed unsafe class PlayerApi(NativeModContext context) : IPlayerApi
             nativeResult.SpeedMps,
             nativeResult.SpeedMph,
             nativeResult.LevelEpoch);
+    }
+
+    public DlumaAppearanceListResult ListAppearances(DlumaAppearanceListRequest request)
+    {
+        var active = context.RequireActive(3013);
+        if (!active.Succeeded) return new(active, string.Empty, 0, 0, false, 0);
+        byte* rows = stackalloc byte[65536];
+        var nativeRequest = new NativeAppearanceListRequest {
+            StructSize = (uint)sizeof(NativeAppearanceListRequest), StructVersion = NativeConstants.StructVersion,
+            Offset = request.Offset, IncludeUnavailable = request.IncludeUnavailable ? 1U : 0U, Revision = request.Revision };
+        var nativeResult = new NativeAppearanceListResult {
+            StructSize = (uint)sizeof(NativeAppearanceListResult), StructVersion = NativeConstants.StructVersion,
+            Rows = Buffer(rows, 65536) };
+        var call = context.Bridge.Invoke(3013, ref nativeRequest, ref nativeResult);
+        var text = call.Succeeded && nativeResult.Rows.Required is > 0 and <= 65536
+            ? System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(rows, checked((int)nativeResult.Rows.Required - 1))) : string.Empty;
+        return new(call, text, nativeResult.Revision, nativeResult.NextOffset, nativeResult.HasMore != 0, nativeResult.Reason);
+    }
+
+    public DlumaAppearanceStateResult GetAppearance(DlumaNoRequest request)
+    {
+        var active = context.RequireActive(3014);
+        if (!active.Succeeded) return new(active, string.Empty, 0);
+        byte* state = stackalloc byte[65536];
+        var nativeRequest = NoRequest();
+        var nativeResult = new NativeAppearanceStateResult {
+            StructSize = (uint)sizeof(NativeAppearanceStateResult), StructVersion = NativeConstants.StructVersion,
+            State = Buffer(state, 65536) };
+        var call = context.Bridge.Invoke(3014, ref nativeRequest, ref nativeResult);
+        var text = call.Succeeded && nativeResult.State.Required is > 0 and <= 65536
+            ? System.Text.Encoding.UTF8.GetString(new ReadOnlySpan<byte>(state, checked((int)nativeResult.State.Required - 1))) : string.Empty;
+        return new(call, text, nativeResult.Reason);
+    }
+
+    public DlumaAppearanceSetResult SetAppearance(DlumaAppearanceSetRequest request)
+    {
+        var active = context.RequireActive(3015);
+        if (!active.Succeeded) return new(active, false, 0);
+        ArgumentNullException.ThrowIfNull(request.Character);
+        ArgumentNullException.ThrowIfNull(request.Name);
+        using var character = new Utf8Lease(request.Character);
+        using var name = new Utf8Lease(request.Name);
+        var nativeRequest = new NativeAppearanceSetRequest {
+            StructSize = (uint)sizeof(NativeAppearanceSetRequest), StructVersion = NativeConstants.StructVersion,
+            Character = character.View, Name = name.View };
+        var nativeResult = new NativeAppearanceSetResult {
+            StructSize = (uint)sizeof(NativeAppearanceSetResult), StructVersion = NativeConstants.StructVersion };
+        var call = context.Bridge.Invoke(3015, ref nativeRequest, ref nativeResult);
+        return new(call, nativeResult.Changed != 0, nativeResult.Reason);
     }
 
     private DlumaVec3Result Vector(
@@ -1754,7 +1902,7 @@ internal static unsafe class ScalarInterop
         StructVersion = NativeConstants.StructVersion,
     };
 
-    private static DlumaValue FromNative(NativeScalar value) =>
+    internal static DlumaValue FromNative(NativeScalar value) =>
         value.Kind switch
         {
             0 => DlumaValue.None,

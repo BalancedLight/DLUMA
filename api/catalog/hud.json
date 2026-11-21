@@ -285,7 +285,7 @@
         "not_found",
         "limit_exceeded"
       ],
-      "documentation": "Submits an ASCII localization key to one IUIText element using its existing localization callback. Success confirms submission, not that the key was found or displayed. An internal error means the UI may have changed; do not automatically retry.",
+      "documentation": "Sets an ASCII localization key on an observed childless native text element in standalone Player. Success confirms the stored key on the same instance after its localization callback. A translation must exist in the active locale for the expected text to appear. An internal error means the UI may have changed; do not automatically retry.",
       "adapters": {
         "core": "dluma_game_hud_set_text_key",
         "lua": "dluma.hud.set_text_key",
@@ -327,7 +327,7 @@
         "not_found",
         "limit_exceeded"
       ],
-      "documentation": "Starts an authored named animation on one IUIElementTimeLine. The identifier must be printable ASCII and match the authored name. Success confirms engine acceptance, not visible playback. An internal error means the UI may have changed; do not automatically retry.",
+      "documentation": "Starts at an authored named frame on an observed standalone Player timeline. The experimental adapter supports childless generic groups, images, and rectangles with named frames defined locally or inherited from their XUI template. It resolves the same element generation again between jumping and playing. A failure after the jump can be uncertain and must not be retried automatically.",
       "adapters": {
         "core": "dluma_game_hud_start_animation",
         "lua": "dluma.hud.start_animation",
@@ -595,6 +595,140 @@
       "tests": [
         "api_catalog_contract"
       ]
+    },
+    {
+      "id": "hud.get_property",
+      "ordinal": 16,
+      "status": "gated",
+      "capability": "hud.visibility",
+      "access": ["ui.overlay"],
+      "scopes": ["global", "project", "map"],
+      "thread": "game",
+      "request": "DlumaHudNamedRequest",
+      "result": "DlumaScalarResult",
+      "limits": {"target_bytes": 383, "screen_bytes": 127, "tree_elements": 8192},
+      "errors": ["invalid_argument", "unsupported_capability", "wrong_thread", "not_found"],
+      "documentation": "Reads a copied scalar property from the live element resolved on the current game frame. Supports visible and, on the qualified Player profile, opacity, animation_playing, animation_time (native timeline tick), and animation_speed. A slash-separated target uses ancestry relative to the root; an ambiguous target is refused. Resolves again for every call and does not expose a native element pointer.",
+      "adapters": {
+        "core": "dluma_game_hud_get_property",
+        "lua": "dluma.hud.get_property",
+        "csharp": "IModContext.Hud.GetProperty",
+        "c": "DlumaHudV1.get_property",
+        "cpp": "context.hud().get_property"
+      },
+      "tests": ["hud_tree_backend", "api_catalog_contract"]
+    },
+    {
+      "id": "hud.get_vector_property",
+      "ordinal": 17,
+      "status": "gated",
+      "capability": "hud.visibility",
+      "access": ["ui.overlay"],
+      "scopes": ["global", "project", "map"],
+      "thread": "game",
+      "request": "DlumaHudNamedRequest",
+      "result": "DlumaVec3Result",
+      "limits": {"target_bytes": 383, "screen_bytes": 127},
+      "errors": ["invalid_argument", "unsupported_capability", "wrong_thread", "not_found"],
+      "documentation": "Copies position (relative x/y/z) or color (view r/g/b) from the resolved live XUI element on the qualified Player profile. Color requires a view element. The color getter does not return an alpha channel. No native pointer or retained receiver escapes the frame.",
+      "adapters": {"core": "dluma_game_hud_get_vector_property", "lua": "dluma.hud.get_vector_property", "csharp": "IModContext.Hud.GetVectorProperty", "c": "DlumaHudV1.get_vector_property", "cpp": "context.hud().get_vector_property"},
+      "tests": ["hud_tree_backend", "api_catalog_contract"]
+    },
+    {
+      "id": "hud.get_registered_document",
+      "ordinal": 18,
+      "status": "gated",
+      "capability": "hud.visibility",
+      "access": ["ui.overlay"],
+      "scopes": ["global", "project", "map"],
+      "thread": "game",
+      "request": "DlumaNamedRequest",
+      "result": "DlumaXuiRegisteredDocumentResult",
+      "limits": {"screen_bytes": 127, "document_bytes": 511},
+      "errors": ["invalid_argument", "unsupported_capability", "wrong_thread", "not_found", "insufficient_buffer"],
+      "documentation": "Copies the script name registered for a currently resolved XUI screen. Accepts screen names other than HUD when the existing live resolver can resolve them. This is a registration identity, not XML, a file handle or the active replacement token. Check document_status separately for a swap.",
+      "adapters": {"core": "dluma_game_hud_get_registered_document", "lua": "dluma.hud.get_registered_document", "csharp": "IModContext.Hud.GetRegisteredDocument", "c": "DlumaHudV1.get_registered_document", "cpp": "context.hud().get_registered_document"},
+      "tests": ["hud_tree_backend", "api_catalog_contract"]
+    },
+    {
+      "id": "hud.list_children",
+      "ordinal": 19,
+      "status": "gated",
+      "capability": "hud.visibility",
+      "access": ["ui.overlay"],
+      "scopes": ["global", "project", "map"],
+      "thread": "game",
+      "request": "DlumaXuiChildrenRequest",
+      "result": "DlumaXuiChildrenResult",
+      "limits": {"target_bytes": 383, "screen_bytes": 127, "page_elements": 16, "tree_elements": 8192},
+      "errors": ["invalid_argument", "unsupported_capability", "wrong_thread", "not_found", "insufficient_buffer"],
+      "documentation": "Lists direct named children of a unique live selector. The page includes repeated IDs; selectors for duplicate siblings are ambiguous. Unaddressable names and unnamed nodes are omitted. Each call resolves a fresh tree, so do not carry a page offset across a rebuild.",
+      "adapters": {"core": "dluma_game_hud_list_children", "lua": "dluma.hud.list_children", "csharp": "IModContext.Hud.ListChildren", "c": "DlumaHudV1.list_children", "cpp": "context.hud().list_children"},
+      "tests": ["hud_tree_backend", "api_catalog_contract"]
+    },
+    {
+      "id": "hud.document_source",
+      "ordinal": 20,
+      "status": "gated",
+      "capability": "hud.document",
+      "access": ["ui.overlay"],
+      "scopes": ["project", "map"],
+      "thread": "game",
+      "request": "DlumaTokenRequest",
+      "result": "DlumaXuiDocumentSourceResult",
+      "limits": {"path_bytes": 2047},
+      "errors": ["invalid_argument", "wrong_thread", "stale_handle", "unsupported_capability", "insufficient_buffer"],
+      "documentation": "Copies the project-relative source confirmed by the last native rebuild for this token. Successful rollback or restoration reports the original source. In-flight and uncertain rebuilds, preparation without application, foreign tokens, and departed maps yield an error.",
+      "adapters": {"core": "dluma_game_hud_document_source", "lua": "dluma.hud.document_source", "csharp": "IModContext.Hud.DocumentSource", "c": "DlumaHudV1.document_source", "cpp": "context.hud().document_source"},
+      "tests": ["xui_document_service", "api_catalog_contract"]
+    },
+    {
+      "id": "hud.get_text",
+      "ordinal": 21,
+      "status": "gated",
+      "capability": "hud.visibility",
+      "access": ["ui.overlay"],
+      "scopes": ["global", "project", "map"],
+      "thread": "game",
+      "request": "DlumaHudVisibilityRequest",
+      "result": "DlumaXuiTextResult",
+      "limits": {"target_bytes": 383, "screen_bytes": 127, "text_bytes": 4095},
+      "errors": ["invalid_argument", "unsupported_capability", "wrong_thread", "not_found", "insufficient_buffer", "limit_exceeded"],
+      "documentation": "Copies the stored text of a supported live text element on the qualified standalone Player profile. Localization markup is returned as stored; the API does not resolve a translation. Wrong classes and ambiguous paths are refused. The buffer requirement includes the terminating NUL.",
+      "adapters": {"core": "dluma_game_hud_get_text", "lua": "dluma.hud.get_text", "csharp": "IModContext.Hud.GetText", "c": "DlumaHudV1.get_text", "cpp": "context.hud().get_text"},
+      "tests": ["hud_tree_backend", "api_catalog_contract"]
+    },
+    {
+      "id": "hud.stop_animation",
+      "ordinal": 22,
+      "status": "gated",
+      "capability": "hud.animation",
+      "access": ["ui.overlay"],
+      "scopes": ["global", "project", "map"],
+      "thread": "game",
+      "request": "DlumaHudVisibilityRequest",
+      "result": "DlumaBoolResult",
+      "limits": {"target_bytes": 383, "screen_bytes": 127, "tree_elements": 8192},
+      "errors": ["invalid_argument", "access_denied", "unsupported_capability", "wrong_thread", "not_found", "internal_error"],
+      "documentation": "Stops the current timeline on a supported standalone Player leaf element at its present tick. Success confirms the same observed instance is stopped at that tick. An already stopped qualified receiver succeeds without a native stop call. A failed confirmation after native entry is uncertain.",
+      "adapters": {"core": "dluma_game_hud_stop_animation", "lua": "dluma.hud.stop_animation", "csharp": "IModContext.Hud.StopAnimation", "c": "DlumaHudV1.stop_animation", "cpp": "context.hud().stop_animation"},
+      "tests": ["hud_tree_backend", "api_catalog_contract"]
+    },
+    {
+      "id": "hud.set_animation_speed",
+      "ordinal": 23,
+      "status": "gated",
+      "capability": "hud.animation",
+      "access": ["ui.overlay"],
+      "scopes": ["global", "project", "map"],
+      "thread": "game",
+      "request": "DlumaHudAnimationSpeedRequest",
+      "result": "DlumaBoolResult",
+      "limits": {"target_bytes": 383, "screen_bytes": 127, "maximum_multiplier": 16},
+      "errors": ["invalid_argument", "access_denied", "unsupported_capability", "wrong_thread", "not_found", "internal_error"],
+      "documentation": "Sets and confirms a positive forward playback multiplier up to 16 on the resolved standalone Player XUI timeline. The change applies to the live instance. Use the animation_speed read first when you need to restore the previous rate.",
+      "adapters": {"core": "dluma_game_hud_set_animation_speed", "lua": "dluma.hud.set_animation_speed", "csharp": "IModContext.Hud.SetAnimationSpeed", "c": "DlumaHudV1.set_animation_speed", "cpp": "context.hud().set_animation_speed"},
+      "tests": ["hud_tree_backend", "api_catalog_contract"]
     }
   ]
 }

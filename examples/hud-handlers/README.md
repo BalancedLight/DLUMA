@@ -78,9 +78,7 @@ system. An animation or game update can change the position afterward. The
 operation is gated by the current game build and returns an error if the
 screen or element cannot be uniquely resolved.
 
-The optional [XUI effect handler](xui-effect.lua) demonstrates showing a
-panel, selecting a localization key, moving it, changing a view's color,
-starting its authored `Shake` animation, and fading the view with a timer.
+The [messages test project](../../test-projects/README.md) includes a runnable boss callback that selects a localization key for a custom HUD label and restores the normal HUD. The separate [XUI effect handler](xui-effect.lua) illustrates a compound effect for authoring. Its panel-level `Shake` targets a group with children. The current Player playback adapter requires a supported leaf, so the compound animation remains outside its runtime scope.
 Matching project-owned source inputs are included:
 [controls and Shake timeline](xui-effect-controls.xui) and
 [English text entries](xui-effect-texts.scr). Merge the `EffectPanel` group,
@@ -98,7 +96,8 @@ immediately; a later animation or game update may change them. Set the example's
 baseline position, color, and opacity to your own authored values. On completion
 or cancellation the example hides the panel, attempts to restore those values,
 and removes its visibility rule. A screen that has already retired cannot be
-restored, and the example cannot stop an authored animation already running.
+restored. The compound Shake uses a parent timeline. The `stop_animation`
+API is available for the supported leaf timelines described in the HUD API.
 Visibility reset alone does not restore position, color, or opacity.
 The text operation confirms submission, not that a key was found or displayed.
 Animation identifiers must be printable ASCII and match the authored name. The

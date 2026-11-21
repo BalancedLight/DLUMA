@@ -3,6 +3,7 @@
 #include "dlw_custom_main_menu_runtime.h"
 #include "dlw_frontend_level.h"
 #include "dlw_discord_presence.h"
+#include "dlw_boss_actions.h"
 #include "dlw_player_media_adapter.h"
 #include "dlw_path_security.h"
 #include "dlw_project_owner_identity.h"
@@ -17,6 +18,68 @@
 #include <intrin.h>
 
 #pragma intrinsic(_ReturnAddress)
+
+#define DLUMA_ENGINE_DEVTOOLS_GAMEDLL_TIMESTAMP 0x623397AAUL
+#define DLUMA_ENGINE_DEVTOOLS_GAMEDLL_IMAGE_SIZE 0x02082000UL
+#define DLUMA_ENGINE_GAMEDI_FRAME_SUBOBJECT_OFFSET 0x10U
+#define DLUMA_ENGINE_GAMEDI_PAUSE_FLAGS_OFFSET 0x880U
+#define DLUMA_ENGINE_GAMEDI_PAUSE_MASK 0x1U
+
+static int dluma_get_pe_identity(
+    HMODULE module, DWORD* timestamp, DWORD* image_size);
+
+int dluma_engine_game_frame_pause_state(
+    void* game_subobject, int* paused_out)
+{
+    static const BYTE frame_prefix[16] = {
+        0x48, 0x8B, 0xC4, 0x55, 0x57, 0x48, 0x8D, 0xA8,
+        0x18, 0xFF, 0xFF, 0xFF, 0x48, 0x81, 0xEC, 0xD8
+    };
+    DlumaEngineState* state = &g_dluma.engine;
+    BYTE* primary;
+    DWORD timestamp = 0;
+    DWORD image_size = 0;
+    DWORD flags;
+    if (paused_out) *paused_out = 0;
+    if (!paused_out || !game_subobject || !state->ready ||
+        (ULONG_PTR)game_subobject <
+            DLUMA_ENGINE_GAMEDI_FRAME_SUBOBJECT_OFFSET ||
+        !state->game_frame_hooked || state->game_frame_stopping ||
+        game_subobject != dluma_engine_game_frame_route_subobject(state) ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(state) ||
+        !dluma_engine_game_frame_hook_owned(state) ||
+        !dluma_get_pe_identity(
+            state->game_frame_module, &timestamp, &image_size) ||
+        timestamp != DLUMA_ENGINE_DEVTOOLS_GAMEDLL_TIMESTAMP ||
+        image_size != DLUMA_ENGINE_DEVTOOLS_GAMEDLL_IMAGE_SIZE ||
+        !state->game_frame_original ||
+        !dluma_is_readable(
+            state->game_frame_original, sizeof(frame_prefix)) ||
+        memcmp(
+            state->game_frame_original,
+            frame_prefix, sizeof(frame_prefix)) != 0 ||
+        !state->game_frame_vtable_slot ||
+        !state->game_frame_expected_primary_vtable ||
+        !state->game_frame_expected_subobject_vtable)
+        return 0;
+    primary = (BYTE*)game_subobject -
+        DLUMA_ENGINE_GAMEDI_FRAME_SUBOBJECT_OFFSET;
+    if (!dluma_is_readable(
+            primary,
+            DLUMA_ENGINE_GAMEDI_PAUSE_FLAGS_OFFSET + sizeof(DWORD)) ||
+        *(void**)primary != state->game_frame_expected_primary_vtable ||
+        *(void**)game_subobject !=
+            state->game_frame_expected_subobject_vtable)
+        return 0;
+    __try {
+        flags = *(const DWORD*)(
+            primary + DLUMA_ENGINE_GAMEDI_PAUSE_FLAGS_OFFSET);
+    } __except (1) {
+        return 0;
+    }
+    *paused_out = (flags & DLUMA_ENGINE_GAMEDI_PAUSE_MASK) != 0;
+    return 1;
+}
 
 static DlumaEngineState* g_dluma_engine_hook_state;
 /*
@@ -48,8 +111,6 @@ static volatile LONG g_dluma_game_frame_caller_last_generation;
 static volatile LONG g_dluma_game_frame_caller_gameplay_log_count;
 static ULONG_PTR __fastcall dluma_game_frame_hook(
     void* game_subobject, void* gesture_manager, float delta_seconds);
-static int dluma_get_pe_identity(
-    HMODULE module, DWORD* timestamp, DWORD* image_size);
 
 typedef WCHAR** (WINAPI *DlumaCommandLineToArgvFn)(const WCHAR*, int*);
 
@@ -661,6 +722,44 @@ const char* dluma_startup_b0_onframe_skip_reason_name(
     }
 }
 
+/* Read at most one validated memory region at a time. The level name is
+ * borrowed only for this call and protection is checked again on every call. */
+static int dluma_engine_copy_level_name(const char* source, char* dest, SIZE_T capacity)
+{
+    SIZE_T copied = 0;
+    if (!source || !dest || !capacity) return 0;
+    __try {
+        while (copied < capacity) {
+            MEMORY_BASIC_INFORMATION memory;
+            const BYTE* cursor;
+            SIZE_T offset, region_available, remaining, i;
+            DWORD protection;
+            if ((ULONG_PTR)source > ~(ULONG_PTR)0 - copied) return 0;
+            cursor = (const BYTE*)source + copied;
+            if (VirtualQuery(cursor, &memory, sizeof(memory)) != sizeof(memory) ||
+                memory.State != MEM_COMMIT ||
+                (memory.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
+            protection = memory.Protect & 0xffU;
+            if (protection != PAGE_READONLY && protection != PAGE_READWRITE &&
+                protection != PAGE_WRITECOPY && protection != PAGE_EXECUTE_READ &&
+                protection != PAGE_EXECUTE_READWRITE &&
+                protection != PAGE_EXECUTE_WRITECOPY) return 0;
+            offset = (SIZE_T)(cursor - (const BYTE*)memory.BaseAddress);
+            if (offset >= memory.RegionSize) return 0;
+            region_available = memory.RegionSize - offset;
+            remaining = capacity - copied;
+            if (region_available > remaining) region_available = remaining;
+            for (i = 0; i < region_available; ++i) {
+                dest[copied++] = (char)cursor[i];
+                if (!dest[copied - 1U]) return dest[0] != 0;
+            }
+        }
+    } __except (1) {
+        return 0;
+    }
+    return 0;
+}
+
 DlumaEngineLevelQueryResult dluma_engine_readonly_frontend_probe(
     DlumaEngineState* state, DlumaGameFrameFrontendProbe* probe_out)
 {
@@ -671,8 +770,6 @@ DlumaEngineLevelQueryResult dluma_engine_readonly_frontend_probe(
     const char* level_name = 0;
     char raw[DLUMA_GAME_FRAME_AUTHORITY_LEVEL_NAME_CAPACITY];
     char normalized[DLUMA_GAME_FRAME_AUTHORITY_LEVEL_NAME_CAPACITY];
-    unsigned int index;
-    int terminated = 0;
     DlumaEngineLevelQueryResult result =
         DLUMA_ENGINE_LEVEL_QUERY_INVALID;
     if (!probe_out)
@@ -739,22 +836,7 @@ DlumaEngineLevelQueryResult dluma_engine_readonly_frontend_probe(
                 (void*)level_vtable, sizeof(void*)))
             return result;
         level_name = state->get_level_name(level_interface);
-        if (!level_name ||
-            !dluma_is_readable(level_name, 1))
-            return result;
-        for (index = 0;
-             index < (unsigned int)sizeof(raw);
-             ++index) {
-            if (!dluma_is_readable(
-                    level_name + index, 1))
-                return result;
-            raw[index] = level_name[index];
-            if (!raw[index]) {
-                terminated = 1;
-                break;
-            }
-        }
-        if (!terminated || !raw[0])
+        if (!dluma_engine_copy_level_name(level_name, raw, sizeof(raw)))
             return result;
         dluma_normalize_map_name(
             raw, normalized,
@@ -799,6 +881,9 @@ static void dluma_engine_readonly_routed_probe(
     (void)dluma_engine_readonly_frontend_probe(state, probe);
     if (!state || !probe ||
         !state->game_frame_authority.game_frame_standalone_start_configured ||
+        /* The paired session/player observations qualify the standalone
+         * route at startup. Its identity is frozen after admission. */
+        state->game_frame_authority.game_frame_standalone_start_latched ||
         probe->frontend_identity_valid)
         return;
     if (probe->result == DLUMA_GAME_FRAME_LEVEL_QUERY_SUCCESS)
@@ -958,6 +1043,7 @@ static ULONG_PTR __fastcall dluma_game_frame_hook(
     void* caller_return = _ReturnAddress();
     int dispatch_allowed = 0;
     int structurally_valid_serialized = 0;
+    int close_claimed = 0, sensor_drained = 0;
 
     dluma_atomic_increment(&state->game_frame_active_calls);
     call_count =
@@ -1086,8 +1172,14 @@ static ULONG_PTR __fastcall dluma_game_frame_hook(
                     &state->
                         game_frame_loader_dispatch_active_thread_id,
                     current_thread, 0) == 0) {
+                dluma_boss_actions_clock_frame(game_subobject);
                 dluma_media_service_tick(
-                    game_subobject, delta_seconds);
+                    game_subobject,
+                    (void*)observation.pre_original_probe.level_pointer,
+                    delta_seconds);
+                close_claimed = dluma_shutdown_close_claim();
+                if (close_claimed)
+                    sensor_drained = dluma_media_service_drain_sensor_for_close();
                 dluma_hud_visibility_pump();
                 dluma_xui_document_service_pump();
                 dluma_texture_service_pump();
@@ -1178,6 +1270,10 @@ static ULONG_PTR __fastcall dluma_game_frame_hook(
     dluma_engine_leave_game_frame_callback(
         state, current_thread, &callback_gate);
     dluma_atomic_decrement(&state->game_frame_active_calls);
+    /* Replaying close can destroy frame-owned objects. Acknowledge only once
+     * both the stock call and the loader's serialized dispatch have left. */
+    if (close_claimed)
+        dluma_shutdown_close_frame_exited(sensor_drained);
     return result;
 }
 
@@ -1577,8 +1673,7 @@ static DlumaEngineLevelQueryResult dluma_engine_read_level_identity(
     char raw[DLUMA_MAX_MAP_NAME * 2];
     char normalized[DLUMA_MAX_MAP_NAME * 2];
     ULONG_PTR level_vtable = 0;
-    unsigned int i;
-    int terminated = 0;
+
     if (!map_out || map_cap == 0 || !level_out || !level_vtable_out)
         return DLUMA_ENGINE_LEVEL_QUERY_INVALID;
     map_out[0] = 0;
@@ -1595,19 +1690,7 @@ static DlumaEngineLevelQueryResult dluma_engine_read_level_identity(
         !dluma_is_readable((void*)level_vtable, sizeof(void*)))
         return DLUMA_ENGINE_LEVEL_QUERY_INVALID;
     level_name = state->get_level_name(level_interface);
-    if (!level_name || !dluma_is_readable(level_name, 1))
-        return DLUMA_ENGINE_LEVEL_QUERY_INVALID;
-
-    for (i = 0; i < DLUMA_ARRAY_COUNT(raw); ++i) {
-        if (!dluma_is_readable(level_name + i, 1))
-            return DLUMA_ENGINE_LEVEL_QUERY_INVALID;
-        raw[i] = level_name[i];
-        if (!raw[i]) {
-            terminated = 1;
-            break;
-        }
-    }
-    if (!terminated || !raw[0])
+    if (!dluma_engine_copy_level_name(level_name, raw, sizeof(raw)))
         return DLUMA_ENGINE_LEVEL_QUERY_INVALID;
     dluma_normalize_map_name(
         raw, normalized, DLUMA_ARRAY_COUNT(normalized));

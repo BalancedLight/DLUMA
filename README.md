@@ -2,7 +2,7 @@
 
 DLUMA is a mod loader and creator toolkit for Dying Light Player and Developer Tools on Windows. It adds a Mods menu, shared mod configuration, and a common API for Lua, C#, C, and C++ mods.
 
-Version **0.5.1** is an early release. Bugs, crashes, and unfinished features are expected. Dying Light and other installed mods can also affect your experience.
+Version **0.6.0pre** is a prerelease. Bugs, crashes, and unfinished features are expected. Dying Light and other installed mods can also affect your experience.
 
 ## Playing with DLUMA
 
@@ -40,6 +40,10 @@ DLUMA API 1.0 provides the same operations, types, capabilities, configuration, 
 | Lua | `local mod = dluma.mod()` |
 
 The native examples include a small starter mod and Third Person. They demonstrate complete source, build, and package layouts. See [the modding guide](docs/MODDING.md) for the package structure and approval process.
+
+For offline outfit authoring, [additive appearance composition](docs/APPEARANCE_PACK_COMPOSITION.md) combines selected contributions into a new baseline-derived script. This does not enable automatic runtime appearance-pack loading.
+
+The [player appearance API](docs/api/1.0/PLAYER_APPEARANCE.md) exposes the loaded outfit catalog, current selection, and stock outfit requests for supported Player builds.
 
 ## Build
 

@@ -20,7 +20,7 @@ extern void dluma_log_pair(const char *, const char *, const char *);
 #define SPLASH_TICK 1U
 #define SPLASH_ARGB 0x000E200BU
 
-extern const char *__cdecl DLUMA_GetVersion(void);
+extern const char *__cdecl dluma_get_display_version(void);
 extern const char *dluma_build_git_short(void);
 extern int dluma_editor_is_main_window(HWND window, DWORD expected_process_id);
 
@@ -339,7 +339,7 @@ typedef struct {
 static void build_label(WCHAR *label)
 {
     WCHAR version[64], revision[32];
-    const char *v=DLUMA_GetVersion(), *r=dluma_build_git_short();
+    const char *v=dluma_get_display_version(), *r=dluma_build_git_short();
     if (!v || !MultiByteToWideChar(CP_UTF8,0,v,-1,version,64)) lstrcpyW(version,L"?");
     if (!r || !MultiByteToWideChar(CP_UTF8,0,r,-1,revision,32)) lstrcpyW(revision,L"?");
     lstrcpyW(label,L"DLUMA "); lstrcatW(label,version);

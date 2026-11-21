@@ -4,7 +4,7 @@ typedef struct DlumaBossEffectBorrow {
     DlumaBossInstruction *start;
     uint64_t owner, token, epoch;
 } DlumaBossEffectBorrow;
-#if !defined(DLUMA_BOSS_LIFECYCLE_TEST) && defined(DLUMA_PRIVATE_BOSS_PERIODIC_DIAGNOSTIC) && DLUMA_PRIVATE_BOSS_PERIODIC_DIAGNOSTIC
+#if !defined(DLUMA_BOSS_LIFECYCLE_TEST)
 static void dluma_boss_periodic_diagnostic_effect(int flashback);
 #endif
 
@@ -49,7 +49,7 @@ static void dluma_boss_periodic_effect(void *child, void *context)
     if (!current) return;
     execute(child);
     /* Execute may retire our instruction. Do not inspect engine memory here. */
-#if !defined(DLUMA_BOSS_LIFECYCLE_TEST) && defined(DLUMA_PRIVATE_BOSS_PERIODIC_DIAGNOSTIC) && DLUMA_PRIVATE_BOSS_PERIODIC_DIAGNOSTIC
+#if !defined(DLUMA_BOSS_LIFECYCLE_TEST)
     dluma_boss_periodic_diagnostic_effect(execute ==
         (void (__fastcall *)(DlumaBossInstruction *))((BYTE *)g_dluma_boss.module + 0xA9ABD0U));
 #endif
@@ -105,7 +105,7 @@ static void dluma_boss_periodic_native_update(void *owner)
                 dluma_boss_periodic_enter(); dluma_boss_periodic_retire_locked(self); dluma_boss_periodic_leave();
             } else {
                 dluma_boss_periodic_enter();
-                current = dluma_boss_periodic_matches_locked(&borrow);
+                current = g_dluma_boss_clock_running && dluma_boss_periodic_matches_locked(&borrow);
                 if (current) current = dluma_boss_registry_tick(&g_dluma_boss_periodic_registry, borrow.owner,
                     borrow.token, now, choice_random, delay, &choice) == DLUMA_BS_OK;
                 dluma_boss_periodic_leave();
@@ -146,10 +146,19 @@ static void dluma_boss_periodic_retire_owner(void *owner)
 
 #if !defined(DLUMA_BOSS_LIFECYCLE_TEST)
 typedef LONG (WINAPI *DlumaBossRandom)(void *, BYTE *, unsigned long, unsigned long);
-/* Public availability remains an immutable source gate. The separately
- * compiled, consented diagnostic below exercises the same prepared route
- * without advertising a public periodic capability. */
-static const unsigned int g_dluma_boss_periodic_reviewed = 0;
+/* CBC7 normal receiver dispatch borrows its phase/children across stock Execute.
+ * Ordered phase/child destruction retires the pinned Start before either later
+ * template is freed. This does not qualify generic actor lookup or foreign-
+ * thread native calls. Exact cold installation and receiver readiness remain
+ * mandatory; the optional diagnostic context is not their substitute. */
+static const unsigned int g_dluma_boss_periodic_reviewed = 1;
+static volatile LONG g_dluma_boss_periodic_effects_logged;
+static void dluma_boss_periodic_diagnostic_effect(int flashback)
+{
+    /* Bounded return observations; these do not establish pixels or audio. */
+    if (dluma_atomic_increment(&g_dluma_boss_periodic_effects_logged) <= 8)
+        dluma_log_pair("INFO", "boss_periodic_effect_returned", flashback ? "flashback" : "chatter");
+}
 #if defined(DLUMA_PRIVATE_BOSS_PERIODIC_DIAGNOSTIC) && DLUMA_PRIVATE_BOSS_PERIODIC_DIAGNOSTIC
 /* Startup configuration is immutable after the qualified cold installer. Only
  * copied context facts are consulted on the receiver thread: no filesystem,
@@ -157,15 +166,9 @@ static const unsigned int g_dluma_boss_periodic_reviewed = 0;
 static struct {
     unsigned int configured;
     volatile LONG generation;
-    volatile LONG effects_logged;
     DlumaDirectoryIdentity project;
     char map[DLUMA_MAX_MAP_NAME];
 } g_dluma_boss_periodic_diagnostic;
-static void dluma_boss_periodic_diagnostic_effect(int flashback)
-{
-    if (dluma_atomic_increment(&g_dluma_boss_periodic_diagnostic.effects_logged) <= 8)
-        dluma_log_pair("INFO", "boss_periodic_effect_returned", flashback ? "flashback" : "chatter");
-}
 static int dluma_boss_periodic_diagnostic_configure(void)
 {
     WCHAR enabled[4], project[DLUMA_MAX_WPATH], map[DLUMA_MAX_MAP_NAME];
@@ -236,11 +239,12 @@ static int dluma_boss_periodic_host_sample(void *owner, uint64_t *now, uint32_t 
     int valid;
     if (!dluma_boss_periodic_available()) return 0;
     dluma_boss_periodic_enter();
+    *now = g_dluma_boss_active_ms;
     valid = g_dluma_boss_borrow.owner == owner && g_dluma_boss_borrow.thread == GetCurrentThreadId() &&
         g_dluma_boss_borrow.generation && g_dluma_boss_borrow.generation == (unsigned int)dluma_atomic_compare_exchange(&g_dluma_boss.map_generation, 0, 0);
     dluma_boss_periodic_leave();
     if (!valid || !g_dluma_boss_borrow.random || g_dluma_boss_borrow.random(0, (BYTE *)random, sizeof(random), 2U) < 0) return 0;
-    *now = GetTickCount64(); *delay = random[0] % 20001U; *choice = random[1] & 1U;
+    *delay = random[0] % 20001U; *choice = random[1] & 1U;
     *flash = (BYTE *)g_dluma_boss.module + 0x17C23A8U; *chatter = (BYTE *)g_dluma_boss.module + 0x17C2268U;
     *transition = (BYTE *)g_dluma_boss.module + 0x17C2D48U;
     return 1;
@@ -249,16 +253,17 @@ static int dluma_boss_periodic_host_sample(void *owner, uint64_t *now, uint32_t 
 static int dluma_boss_periodic_native_start(HMODULE module)
 {
     static const DWORD cells[3] = { 0x17C0DC0U, 0x17C0D68U, 0x17C1138U };
-    static const DWORD methods[6] = { 0xA8EE30U, 0xA8E0D0U, 0xA8E640U, 0xA91420U, 0xA9ABD0U, 0xAA0CF0U };
+    static const DWORD methods[7] = { 0xA8EE30U, 0xA8E0D0U, 0xA8E640U, 0xA91420U, 0xA9ABD0U, 0xAA0CF0U, 0xA90BC0U };
     static const DWORD child_tables[3] = { 0x17C23A8U, 0x17C2268U, 0x17C2D48U };
     static const DWORD child_execute[3] = { 0xA9ABD0U, 0xAA0CF0U, 0xA9C770U };
-    static const BYTE prefixes[6][24] = {
+    static const BYTE prefixes[7][24] = {
         {0x40,0x57,0x48,0x83,0xec,0x20,0x8b,0x51,0x40,0x48,0x8b,0xf9,0xff,0xca,0x75,0x6b,0x48,0x89,0x5c,0x24,0x30,0x48,0x89,0x74},
         {0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7c,0x24,0x20,0x41,0x54,0x48,0x83,0xec,0x20,0x45,0x33,0xe4,0x48,0x8b,0xf9,0x41,0x8b},
         {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7c,0x24,0x20,0x41,0x54,0x48,0x83},
         {0xc6,0x41,0x08,0x00,0xc3,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0xcc,0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83},
         {0x48,0x8b,0x05,0xb1,0xd3,0x26,0x01,0x48,0x8b,0x80,0x08,0x05,0x00,0x00,0x48,0x85,0xc0,0x74,0x2b,0x48,0x8b,0x80,0xb8,0x00},
-        {0x48,0x89,0x5c,0x24,0x18,0x48,0x89,0x6c,0x24,0x20,0x56,0x57,0x41,0x54,0x48,0x83,0xec,0x70,0x48,0x8b,0x41,0x18,0x48,0x8b}
+        {0x48,0x89,0x5c,0x24,0x18,0x48,0x89,0x6c,0x24,0x20,0x56,0x57,0x41,0x54,0x48,0x83,0xec,0x70,0x48,0x8b,0x41,0x18,0x48,0x8b},
+        {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7c,0x24,0x20,0x41,0x54,0x48,0x83}
     };
     DlumaBossReceiverBinding binding;
     DlumaBossReceiverCallbacks callbacks = { dluma_boss_periodic_native_begin, dluma_boss_periodic_native_update,
@@ -271,7 +276,7 @@ static int dluma_boss_periodic_native_start(HMODULE module)
         !dluma_get_module_path_checked(module, path, DLUMA_ARRAY_COUNT(path)) ||
         !dluma_sha256_file_hex(path, 512ULL * 1024ULL * 1024ULL, hash) ||
         dluma_stricmp(hash, "CBC7DD7923778936341CDFB755474A0C714079D910849DF16FFC5EC88A103B95")) return 0;
-    for (i = 0; i < 6; ++i)
+    for (i = 0; i < DLUMA_ARRAY_COUNT(methods); ++i)
         if (!dluma_boss_section(base, 0x2082000U, methods[i], 24U, 0x60000000U, 0x80000000U) ||
             memcmp(base + methods[i], prefixes[i], 24U)) return 0;
     for (i = 0; i < 3; ++i)
@@ -287,7 +292,7 @@ static int dluma_boss_periodic_native_start(HMODULE module)
     g_dluma_boss_borrow.random = bcrypt ? (DlumaBossRandom)GetProcAddress(bcrypt, "BCryptGenRandom") : 0;
     if (!g_dluma_boss_borrow.random) return 0;
     if (!dluma_boss_receiver_route_start(&binding, &callbacks)) return 0;
-    dluma_log_line("INFO", "Private periodic boss receiver ready; project/map consent required");
+    dluma_log_line("INFO", "Periodic boss receiver ready on the exact Player profile");
     return 1;
 }
 #else
@@ -307,7 +312,7 @@ void dluma_boss_actions_set_periodic_context(unsigned int generation, const WCHA
         dluma_validate_map_anchor_under_project(project, map, &actual);
     dluma_boss_periodic_enter();
     dluma_atomic_exchange(&g_dluma_boss_periodic_diagnostic.generation, 0);
-    dluma_atomic_exchange(&g_dluma_boss_periodic_diagnostic.effects_logged, 0);
+    dluma_atomic_exchange(&g_dluma_boss_periodic_effects_logged, 0);
     dluma_boss_periodic_retire_owner_locked(0);
     if (valid && generation == (unsigned int)dluma_atomic_compare_exchange(&g_dluma_boss.map_generation, 0, 0) &&
         !dluma_atomic_compare_exchange(&g_dluma_boss.stopping, 0, 0))

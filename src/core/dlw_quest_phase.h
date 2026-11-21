@@ -107,6 +107,16 @@ int dluma_quest_phase_build_compiler_line(
     unsigned int output_capacity,
     unsigned int* output_size);
 
+/* The stock Editor validator can check the named fields and wait, while
+ * DLUMA validates the authoring JSON before substituting a plain {} token. */
+int dluma_quest_phase_build_validation_line(
+    const char* command,
+    const DlumaQuestPhaseDirective* directive,
+    const char* wait_token,
+    char* output,
+    unsigned int output_capacity,
+    unsigned int* output_size);
+
 typedef struct DlumaQuestPhaseEvent {
     unsigned int struct_size;
     unsigned int map_generation;

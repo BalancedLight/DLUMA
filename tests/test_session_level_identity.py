@@ -7,6 +7,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_session_identity_rejects_invalid_and_changed_owners(tmp_path):
     engine = (ROOT / "src/dlw_engine.c").read_text(encoding="utf-8")
+    helper = engine[engine.index("static int dluma_engine_copy_level_name("):
+                    engine.index("DlumaEngineLevelQueryResult dluma_engine_readonly_frontend_probe(")]
     reader = engine[engine.index("static DlumaEngineLevelQueryResult dluma_engine_read_level_identity("):
                     engine.index("DlumaEngineLevelQueryResult dluma_engine_query_level_identity(")]
     startup = engine[engine.index("int dluma_engine_query_startup_session_level_identity("):
@@ -48,7 +50,7 @@ static int dluma_player_media_adapter_get_session_level(void** out) {
 static const char* get_name(void* p) {
     (void)p; if (throw_name) RaiseException(0xE0000001, 0, 0, 0); return map;
 }
-''' + reader + startup + session + r'''
+''' + helper + reader + startup + session + r'''
 #define CHECK(x) do { if (!(x)) { printf("FAIL %d: %s\n",__LINE__,#x); return 1; } } while(0)
 int main(void) {
     DlumaEngineState state = {1, get_name, 0}; char name[128];

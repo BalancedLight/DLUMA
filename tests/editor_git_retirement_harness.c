@@ -61,3 +61,5 @@ int main(void) {
     CHECK(releases == 1 && unbinds == 1 && dluma_editor_git_session_drained()); CHECK(close_other() == 1 && releases == 1);
     CloseHandle(gate); puts("PASS: detach, pending dispatch, worker and job retirement"); return 0;
 }
+
+

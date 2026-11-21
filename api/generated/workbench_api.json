@@ -74,6 +74,16 @@
       "description": "Copied local-player vehicle state is available for the running exact build."
     },
     {
+      "id": 24,
+      "name": "player.appearance",
+      "description": "Copied local-player appearances can be listed and inspected."
+    },
+    {
+      "id": 25,
+      "name": "player.appearance_write",
+      "description": "A local-player appearance can be selected."
+    },
+    {
       "id": 30,
       "name": "events.sensor",
       "description": "Named sensor state and edge events are available."
@@ -169,6 +179,11 @@
       "description": "Exact-build restorable stock-music filter control is available."
     },
     {
+      "id": 56,
+      "name": "audio.music_sequence",
+      "description": "DLUMA sequences and one-shots over owner-bound companion cues are available."
+    },
+    {
       "id": 60,
       "name": "quests.native",
       "description": "Validated native quest transitions are available."
@@ -197,6 +212,11 @@
       "id": 73,
       "name": "hud.flashback_textures",
       "description": "The authored flashback texture aliases can be replaced and restored."
+    },
+    {
+      "id": 74,
+      "name": "actions.game_exports",
+      "description": "Private experiment for calls to named game and engine scalar exports."
     },
     {
       "id": 80,
@@ -313,6 +333,240 @@
     }
   ],
   "types": [
+    {
+      "name": "DlumaAppearanceListRequest",
+      "documentation": "A paged appearance catalog request.",
+      "fields": [
+        {
+          "name": "offset",
+          "type": "u32"
+        },
+        {
+          "name": "include_unavailable",
+          "type": "bool"
+        },
+        {
+          "name": "revision",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "DlumaAppearanceListResult",
+      "documentation": "A JSON array page and its catalog revision and continuation. Reason values: 0 none, 1 not_ready, 2 malformed_key, 3 not_found, 4 wrong_character, 5 ambiguous, 6 locked, 7 unavailable_entry, 8 unsupported_session, 9 stale_catalog, 10 uncertain.",
+      "fields": [
+        {
+          "name": "rows",
+          "type": "string_buffer"
+        },
+        {
+          "name": "revision",
+          "type": "u64"
+        },
+        {
+          "name": "next_offset",
+          "type": "u32"
+        },
+        {
+          "name": "has_more",
+          "type": "bool"
+        },
+        {
+          "name": "reason",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaAppearanceStateResult",
+      "documentation": "A JSON object describing the current appearance. Reason values: 0 none, 1 not_ready, 2 malformed_key, 3 not_found, 4 wrong_character, 5 ambiguous, 6 locked, 7 unavailable_entry, 8 unsupported_session, 9 stale_catalog, 10 uncertain.",
+      "fields": [
+        {
+          "name": "state",
+          "type": "string_buffer"
+        },
+        {
+          "name": "reason",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaAppearanceSetRequest",
+      "documentation": "Selects an appearance by character and name.",
+      "fields": [
+        {
+          "name": "character",
+          "type": "string_view"
+        },
+        {
+          "name": "name",
+          "type": "string_view"
+        }
+      ]
+    },
+    {
+      "name": "DlumaAppearanceSetResult",
+      "documentation": "Reports whether the appearance changed and the outcome reason. Reason values: 0 none, 1 not_ready, 2 malformed_key, 3 not_found, 4 wrong_character, 5 ambiguous, 6 locked, 7 unavailable_entry, 8 unsupported_session, 9 stale_catalog, 10 uncertain.",
+      "fields": [
+        {
+          "name": "changed",
+          "type": "bool"
+        },
+        {
+          "name": "reason",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaHudAnimationSpeedRequest",
+      "documentation": "Selects a live XUI timeline and its forward playback multiplier.",
+      "fields": [
+        {
+          "name": "screen",
+          "type": "string_view"
+        },
+        {
+          "name": "target",
+          "type": "string_view"
+        },
+        {
+          "name": "speed",
+          "type": "f32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaXuiTextResult",
+      "documentation": "Returns the live text element's stored UTF-8 string in a caller-owned buffer.",
+      "fields": [
+        {
+          "name": "text",
+          "type": "string_buffer"
+        }
+      ]
+    },
+    {
+      "name": "DlumaXuiDocumentSourceResult",
+      "documentation": "The project-relative source of the last confirmed native rebuild for the caller's document transaction.",
+      "fields": [
+        {
+          "name": "path",
+          "type": "string_buffer"
+        }
+      ]
+    },
+    {
+      "name": "DlumaXuiChildrenRequest",
+      "documentation": "An ancestry selector and zero-based offset into its named direct children.",
+      "fields": [
+        {
+          "name": "screen",
+          "type": "string_view"
+        },
+        {
+          "name": "target",
+          "type": "string_view"
+        },
+        {
+          "name": "offset",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaXuiChildrenResult",
+      "documentation": "A page of newline-delimited child IDs, count in this page and total count from the same live traversal.",
+      "fields": [
+        {
+          "name": "ids",
+          "type": "string_buffer"
+        },
+        {
+          "name": "count",
+          "type": "u32"
+        },
+        {
+          "name": "total",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaXuiRegisteredDocumentResult",
+      "documentation": "Returns a copied XUI registration script name in a caller-owned UTF-8 buffer.",
+      "fields": [
+        {
+          "name": "script_name",
+          "type": "string_buffer"
+        }
+      ]
+    },
+    {
+      "name": "DlumaGameExportRequest",
+      "documentation": "Experimental game or engine export selected by exact name. Argument types are ASCII digits 1 to 7, and words carry the corresponding scalar bits in matching order.",
+      "fields": [
+        {
+          "name": "module",
+          "type": "u32"
+        },
+        {
+          "name": "result_type",
+          "type": "u32"
+        },
+        {
+          "name": "export_name",
+          "type": "string_view"
+        },
+        {
+          "name": "argument_types",
+          "type": "string_view"
+        },
+        {
+          "name": "word0",
+          "type": "u64"
+        },
+        {
+          "name": "word1",
+          "type": "u64"
+        },
+        {
+          "name": "word2",
+          "type": "u64"
+        },
+        {
+          "name": "word3",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "DlumaGameExportResult",
+      "documentation": "Returns copied scalar bits and an outcome (0 refused, 1 returned, 2 uncertain after native entry).",
+      "fields": [
+        {
+          "name": "outcome",
+          "type": "u32"
+        },
+        {
+          "name": "reason",
+          "type": "u32"
+        },
+        {
+          "name": "fault_code",
+          "type": "u32"
+        },
+        {
+          "name": "win32_error",
+          "type": "u32"
+        },
+        {
+          "name": "bits",
+          "type": "u64"
+        }
+      ]
+    },
     {
       "name": "DlumaNoRequest",
       "documentation": "A size-prefixed request with no payload.",
@@ -1386,6 +1640,130 @@
           "type": "u32"
         }
       ]
+    },
+    {
+      "name": "DlumaMusicDefineTrackRequest",
+      "documentation": "Defines a track in an owner-bound DLUMA preset.",
+      "fields": [
+        {
+          "name": "preset",
+          "type": "string_view"
+        },
+        {
+          "name": "bank_token",
+          "type": "u64"
+        },
+        {
+          "name": "cue",
+          "type": "string_view"
+        },
+        {
+          "name": "phase",
+          "type": "u32"
+        },
+        {
+          "name": "fade_in_ms",
+          "type": "u32"
+        },
+        {
+          "name": "fade_out_ms",
+          "type": "u32"
+        },
+        {
+          "name": "loop_delay_ms",
+          "type": "i32"
+        },
+        {
+          "name": "repeats",
+          "type": "i32"
+        },
+        {
+          "name": "gain",
+          "type": "f32"
+        },
+        {
+          "name": "random_start",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "DlumaMusicSequenceCommandRequest",
+      "documentation": "Controls an owner-bound DLUMA music sequence.",
+      "fields": [
+        {
+          "name": "preset",
+          "type": "string_view"
+        },
+        {
+          "name": "command",
+          "type": "u32"
+        },
+        {
+          "name": "phase",
+          "type": "u32"
+        },
+        {
+          "name": "fade_out_ms",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaMusicOneShotRequest",
+      "documentation": "Plays a companion music cue with a mandatory timeout.",
+      "fields": [
+        {
+          "name": "bank_token",
+          "type": "u64"
+        },
+        {
+          "name": "cue",
+          "type": "string_view"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "u32"
+        },
+        {
+          "name": "fade_in_ms",
+          "type": "u32"
+        },
+        {
+          "name": "gain",
+          "type": "f32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaMusicSequenceStateResult",
+      "documentation": "Reports playback and a revision for transition polling.",
+      "fields": [
+        {
+          "name": "phase",
+          "type": "u32"
+        },
+        {
+          "name": "playback",
+          "type": "u32"
+        },
+        {
+          "name": "position_ms",
+          "type": "u64"
+        },
+        {
+          "name": "revision",
+          "type": "u32"
+        },
+        {
+          "name": "resumed_by_seek",
+          "type": "bool"
+        },
+        {
+          "name": "failed",
+          "type": "bool"
+        }
+      ]
     }
   ],
   "domains": [
@@ -2297,6 +2675,120 @@
             "player_vehicle_exact_build_gate"
           ],
           "numeric_id": 3012
+        },
+        {
+          "id": "player.list_appearances",
+          "ordinal": 13,
+          "status": "gated",
+          "capability": "player.appearance",
+          "access": [
+            "player.read"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaAppearanceListRequest",
+          "result": "DlumaAppearanceListResult",
+          "limits": {},
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_ready",
+            "insufficient_buffer"
+          ],
+          "documentation": "Lists a page of copied appearance entries for the local player.",
+          "adapters": {
+            "core": "dluma_game_player_list_appearances",
+            "lua": "dluma.player.list_appearances",
+            "csharp": "IModContext.Player.ListAppearances",
+            "c": "DlumaPlayerV1.list_appearances",
+            "cpp": "context.player().list_appearances"
+          },
+          "tests": [
+            "player_list_appearances_contract"
+          ],
+          "numeric_id": 3013
+        },
+        {
+          "id": "player.get_appearance",
+          "ordinal": 14,
+          "status": "gated",
+          "capability": "player.appearance",
+          "access": [
+            "player.read"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaNoRequest",
+          "result": "DlumaAppearanceStateResult",
+          "limits": {},
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_ready",
+            "insufficient_buffer"
+          ],
+          "documentation": "Returns the copied current local-player appearance.",
+          "adapters": {
+            "core": "dluma_game_player_get_appearance",
+            "lua": "dluma.player.get_appearance",
+            "csharp": "IModContext.Player.GetAppearance",
+            "c": "DlumaPlayerV1.get_appearance",
+            "cpp": "context.player().get_appearance"
+          },
+          "tests": [
+            "player_get_appearance_contract"
+          ],
+          "numeric_id": 3014
+        },
+        {
+          "id": "player.set_appearance",
+          "ordinal": 15,
+          "status": "gated",
+          "capability": "player.appearance_write",
+          "access": [
+            "world.write"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaAppearanceSetRequest",
+          "result": "DlumaAppearanceSetResult",
+          "limits": {},
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_ready",
+            "insufficient_buffer"
+          ],
+          "documentation": "Selects an available local-player appearance by character and name.",
+          "adapters": {
+            "core": "dluma_game_player_set_appearance",
+            "lua": "dluma.player.set_appearance",
+            "csharp": "IModContext.Player.SetAppearance",
+            "c": "DlumaPlayerV1.set_appearance",
+            "cpp": "context.player().set_appearance"
+          },
+          "tests": [
+            "player_set_appearance_contract"
+          ],
+          "numeric_id": 3015
         }
       ]
     },
@@ -3295,6 +3787,166 @@
             "audio_music_restore_failure"
           ],
           "numeric_id": 6013
+        },
+        {
+          "id": "audio.music.define_track",
+          "ordinal": 14,
+          "managed_optional": true,
+          "status": "gated",
+          "capability": "audio.music_sequence",
+          "access": [
+            "audio.play"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaMusicDefineTrackRequest",
+          "result": "DlumaBoolResult",
+          "limits": {},
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "limit_exceeded",
+            "not_found",
+            "not_ready"
+          ],
+          "documentation": "Defines an INTRO (1), MAIN (2), or END (3) cue in a DLUMA preset.",
+          "adapters": {
+            "core": "dluma_media_music_define_track",
+            "lua": "dluma.audio.music.define_track",
+            "csharp": "IModContext.Audio.MusicDefineTrack",
+            "c": "DlumaAudioV1.music_define_track",
+            "cpp": "context.audio().music_define_track"
+          },
+          "tests": [
+            "music_sequence_lifecycle"
+          ],
+          "numeric_id": 6014
+        },
+        {
+          "id": "audio.music.command",
+          "ordinal": 15,
+          "managed_optional": true,
+          "status": "gated",
+          "capability": "audio.music_sequence",
+          "access": [
+            "audio.play"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaMusicSequenceCommandRequest",
+          "result": "DlumaBoolResult",
+          "limits": {},
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "limit_exceeded",
+            "not_found",
+            "not_ready"
+          ],
+          "documentation": "Starts (1), enters (2), leaves (3), changes phase (4), stops (5), or cancels only the one-shot (6).",
+          "adapters": {
+            "core": "dluma_media_music_command",
+            "lua": "dluma.audio.music.command",
+            "csharp": "IModContext.Audio.MusicCommand",
+            "c": "DlumaAudioV1.music_command",
+            "cpp": "context.audio().music_command"
+          },
+          "tests": [
+            "music_sequence_lifecycle"
+          ],
+          "numeric_id": 6015
+        },
+        {
+          "id": "audio.music.sequence_state",
+          "ordinal": 16,
+          "managed_optional": true,
+          "status": "gated",
+          "capability": "audio.music_sequence",
+          "access": [
+            "audio.play"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaNoRequest",
+          "result": "DlumaMusicSequenceStateResult",
+          "limits": {},
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "limit_exceeded",
+            "not_found",
+            "not_ready"
+          ],
+          "documentation": "Reports owner playback state for the game-frame polling backend.",
+          "adapters": {
+            "core": "dluma_media_music_sequence_state",
+            "lua": "dluma.audio.music.sequence_state",
+            "csharp": "IModContext.Audio.MusicSequenceState",
+            "c": "DlumaAudioV1.music_sequence_state",
+            "cpp": "context.audio().music_sequence_state"
+          },
+          "tests": [
+            "music_sequence_lifecycle"
+          ],
+          "numeric_id": 6016
+        },
+        {
+          "id": "audio.music.one_shot",
+          "ordinal": 17,
+          "managed_optional": true,
+          "status": "gated",
+          "capability": "audio.music_sequence",
+          "access": [
+            "audio.play"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaMusicOneShotRequest",
+          "result": "DlumaBoolResult",
+          "limits": {},
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "limit_exceeded",
+            "not_found",
+            "not_ready"
+          ],
+          "documentation": "Plays a single cue and restores interrupted music.",
+          "adapters": {
+            "core": "dluma_media_music_one_shot",
+            "lua": "dluma.audio.music.one_shot",
+            "csharp": "IModContext.Audio.MusicOneShot",
+            "c": "DlumaAudioV1.music_one_shot",
+            "cpp": "context.audio().music_one_shot"
+          },
+          "tests": [
+            "music_sequence_lifecycle"
+          ],
+          "numeric_id": 6017
         }
       ]
     },
@@ -3466,6 +4118,48 @@
             "api_catalog_contract"
           ],
           "numeric_id": 8002
+        },
+        {
+          "id": "actions.call_game_export",
+          "ordinal": 3,
+          "status": "gated",
+          "capability": "actions.game_exports",
+          "access": [
+            "world.write"
+          ],
+          "scopes": [
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaGameExportRequest",
+          "result": "DlumaGameExportResult",
+          "limits": {
+            "name_bytes": 511,
+            "scalar_arguments": 4
+          },
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "scope_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_found",
+            "internal_error"
+          ],
+          "documentation": "Experimental private Developer Mode call to a named game or engine export with a caller-declared Windows x64 scalar ABI. A return acknowledges native completion, and a fault after entry leaves effects uncertain. Object pointers, member functions and forwarded exports are outside this first pass.",
+          "adapters": {
+            "core": "dluma_game_actions_call_game_export",
+            "lua": "dluma.actions.call_game_export",
+            "csharp": "IModContext.Actions.CallGameExport",
+            "c": "DlumaActionsV1.call_game_export",
+            "cpp": "context.actions().call_game_export"
+          },
+          "tests": [
+            "api_catalog_contract",
+            "game_export_call"
+          ],
+          "numeric_id": 8003
         }
       ]
     },
@@ -4478,7 +5172,7 @@
             "not_found",
             "limit_exceeded"
           ],
-          "documentation": "Submits an ASCII localization key to one IUIText element using its existing localization callback. Success confirms submission, not that the key was found or displayed. An internal error means the UI may have changed; do not automatically retry.",
+          "documentation": "Sets an ASCII localization key on an observed childless native text element in standalone Player. Success confirms the stored key on the same instance after its localization callback. A translation must exist in the active locale for the expected text to appear. An internal error means the UI may have changed; do not automatically retry.",
           "adapters": {
             "core": "dluma_game_hud_set_text_key",
             "lua": "dluma.hud.set_text_key",
@@ -4521,7 +5215,7 @@
             "not_found",
             "limit_exceeded"
           ],
-          "documentation": "Starts an authored named animation on one IUIElementTimeLine. The identifier must be printable ASCII and match the authored name. Success confirms engine acceptance, not visible playback. An internal error means the UI may have changed; do not automatically retry.",
+          "documentation": "Starts at an authored named frame on an observed standalone Player timeline. The experimental adapter supports childless generic groups, images, and rectangles with named frames defined locally or inherited from their XUI template. It resolves the same element generation again between jumping and playing. A failure after the jump can be uncertain and must not be retried automatically.",
           "adapters": {
             "core": "dluma_game_hud_start_animation",
             "lua": "dluma.hud.start_animation",
@@ -4797,6 +5491,339 @@
             "api_catalog_contract"
           ],
           "numeric_id": 14015
+        },
+        {
+          "id": "hud.get_property",
+          "ordinal": 16,
+          "status": "gated",
+          "capability": "hud.visibility",
+          "access": [
+            "ui.overlay"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaHudNamedRequest",
+          "result": "DlumaScalarResult",
+          "limits": {
+            "target_bytes": 383,
+            "screen_bytes": 127,
+            "tree_elements": 8192
+          },
+          "errors": [
+            "invalid_argument",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_found"
+          ],
+          "documentation": "Reads a copied scalar property from the live element resolved on the current game frame. Supports visible and, on the qualified Player profile, opacity, animation_playing, animation_time (native timeline tick), and animation_speed. A slash-separated target uses ancestry relative to the root; an ambiguous target is refused. Resolves again for every call and does not expose a native element pointer.",
+          "adapters": {
+            "core": "dluma_game_hud_get_property",
+            "lua": "dluma.hud.get_property",
+            "csharp": "IModContext.Hud.GetProperty",
+            "c": "DlumaHudV1.get_property",
+            "cpp": "context.hud().get_property"
+          },
+          "tests": [
+            "hud_tree_backend",
+            "api_catalog_contract"
+          ],
+          "numeric_id": 14016
+        },
+        {
+          "id": "hud.get_vector_property",
+          "ordinal": 17,
+          "status": "gated",
+          "capability": "hud.visibility",
+          "access": [
+            "ui.overlay"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaHudNamedRequest",
+          "result": "DlumaVec3Result",
+          "limits": {
+            "target_bytes": 383,
+            "screen_bytes": 127
+          },
+          "errors": [
+            "invalid_argument",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_found"
+          ],
+          "documentation": "Copies position (relative x/y/z) or color (view r/g/b) from the resolved live XUI element on the qualified Player profile. Color requires a view element. The color getter does not return an alpha channel. No native pointer or retained receiver escapes the frame.",
+          "adapters": {
+            "core": "dluma_game_hud_get_vector_property",
+            "lua": "dluma.hud.get_vector_property",
+            "csharp": "IModContext.Hud.GetVectorProperty",
+            "c": "DlumaHudV1.get_vector_property",
+            "cpp": "context.hud().get_vector_property"
+          },
+          "tests": [
+            "hud_tree_backend",
+            "api_catalog_contract"
+          ],
+          "numeric_id": 14017
+        },
+        {
+          "id": "hud.get_registered_document",
+          "ordinal": 18,
+          "status": "gated",
+          "capability": "hud.visibility",
+          "access": [
+            "ui.overlay"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaNamedRequest",
+          "result": "DlumaXuiRegisteredDocumentResult",
+          "limits": {
+            "screen_bytes": 127,
+            "document_bytes": 511
+          },
+          "errors": [
+            "invalid_argument",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_found",
+            "insufficient_buffer"
+          ],
+          "documentation": "Copies the script name registered for a currently resolved XUI screen. Accepts screen names other than HUD when the existing live resolver can resolve them. This is a registration identity, not XML, a file handle or the active replacement token. Check document_status separately for a swap.",
+          "adapters": {
+            "core": "dluma_game_hud_get_registered_document",
+            "lua": "dluma.hud.get_registered_document",
+            "csharp": "IModContext.Hud.GetRegisteredDocument",
+            "c": "DlumaHudV1.get_registered_document",
+            "cpp": "context.hud().get_registered_document"
+          },
+          "tests": [
+            "hud_tree_backend",
+            "api_catalog_contract"
+          ],
+          "numeric_id": 14018
+        },
+        {
+          "id": "hud.list_children",
+          "ordinal": 19,
+          "status": "gated",
+          "capability": "hud.visibility",
+          "access": [
+            "ui.overlay"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaXuiChildrenRequest",
+          "result": "DlumaXuiChildrenResult",
+          "limits": {
+            "target_bytes": 383,
+            "screen_bytes": 127,
+            "page_elements": 16,
+            "tree_elements": 8192
+          },
+          "errors": [
+            "invalid_argument",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_found",
+            "insufficient_buffer"
+          ],
+          "documentation": "Lists direct named children of a unique live selector. The page includes repeated IDs; selectors for duplicate siblings are ambiguous. Unaddressable names and unnamed nodes are omitted. Each call resolves a fresh tree, so do not carry a page offset across a rebuild.",
+          "adapters": {
+            "core": "dluma_game_hud_list_children",
+            "lua": "dluma.hud.list_children",
+            "csharp": "IModContext.Hud.ListChildren",
+            "c": "DlumaHudV1.list_children",
+            "cpp": "context.hud().list_children"
+          },
+          "tests": [
+            "hud_tree_backend",
+            "api_catalog_contract"
+          ],
+          "numeric_id": 14019
+        },
+        {
+          "id": "hud.document_source",
+          "ordinal": 20,
+          "status": "gated",
+          "capability": "hud.document",
+          "access": [
+            "ui.overlay"
+          ],
+          "scopes": [
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaTokenRequest",
+          "result": "DlumaXuiDocumentSourceResult",
+          "limits": {
+            "path_bytes": 2047
+          },
+          "errors": [
+            "invalid_argument",
+            "wrong_thread",
+            "stale_handle",
+            "unsupported_capability",
+            "insufficient_buffer"
+          ],
+          "documentation": "Copies the project-relative source confirmed by the last native rebuild for this token. Successful rollback or restoration reports the original source. In-flight and uncertain rebuilds, preparation without application, foreign tokens, and departed maps yield an error.",
+          "adapters": {
+            "core": "dluma_game_hud_document_source",
+            "lua": "dluma.hud.document_source",
+            "csharp": "IModContext.Hud.DocumentSource",
+            "c": "DlumaHudV1.document_source",
+            "cpp": "context.hud().document_source"
+          },
+          "tests": [
+            "xui_document_service",
+            "api_catalog_contract"
+          ],
+          "numeric_id": 14020
+        },
+        {
+          "id": "hud.get_text",
+          "ordinal": 21,
+          "status": "gated",
+          "capability": "hud.visibility",
+          "access": [
+            "ui.overlay"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaHudVisibilityRequest",
+          "result": "DlumaXuiTextResult",
+          "limits": {
+            "target_bytes": 383,
+            "screen_bytes": 127,
+            "text_bytes": 4095
+          },
+          "errors": [
+            "invalid_argument",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_found",
+            "insufficient_buffer",
+            "limit_exceeded"
+          ],
+          "documentation": "Copies the stored text of a supported live text element on the qualified standalone Player profile. Localization markup is returned as stored; the API does not resolve a translation. Wrong classes and ambiguous paths are refused. The buffer requirement includes the terminating NUL.",
+          "adapters": {
+            "core": "dluma_game_hud_get_text",
+            "lua": "dluma.hud.get_text",
+            "csharp": "IModContext.Hud.GetText",
+            "c": "DlumaHudV1.get_text",
+            "cpp": "context.hud().get_text"
+          },
+          "tests": [
+            "hud_tree_backend",
+            "api_catalog_contract"
+          ],
+          "numeric_id": 14021
+        },
+        {
+          "id": "hud.stop_animation",
+          "ordinal": 22,
+          "status": "gated",
+          "capability": "hud.animation",
+          "access": [
+            "ui.overlay"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaHudVisibilityRequest",
+          "result": "DlumaBoolResult",
+          "limits": {
+            "target_bytes": 383,
+            "screen_bytes": 127,
+            "tree_elements": 8192
+          },
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_found",
+            "internal_error"
+          ],
+          "documentation": "Stops the current timeline on a supported standalone Player leaf element at its present tick. Success confirms the same observed instance is stopped at that tick. An already stopped qualified receiver succeeds without a native stop call. A failed confirmation after native entry is uncertain.",
+          "adapters": {
+            "core": "dluma_game_hud_stop_animation",
+            "lua": "dluma.hud.stop_animation",
+            "csharp": "IModContext.Hud.StopAnimation",
+            "c": "DlumaHudV1.stop_animation",
+            "cpp": "context.hud().stop_animation"
+          },
+          "tests": [
+            "hud_tree_backend",
+            "api_catalog_contract"
+          ],
+          "numeric_id": 14022
+        },
+        {
+          "id": "hud.set_animation_speed",
+          "ordinal": 23,
+          "status": "gated",
+          "capability": "hud.animation",
+          "access": [
+            "ui.overlay"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaHudAnimationSpeedRequest",
+          "result": "DlumaBoolResult",
+          "limits": {
+            "target_bytes": 383,
+            "screen_bytes": 127,
+            "maximum_multiplier": 16
+          },
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_found",
+            "internal_error"
+          ],
+          "documentation": "Sets and confirms a positive forward playback multiplier up to 16 on the resolved standalone Player XUI timeline. The change applies to the live instance. Use the animation_speed read first when you need to restore the previous rate.",
+          "adapters": {
+            "core": "dluma_game_hud_set_animation_speed",
+            "lua": "dluma.hud.set_animation_speed",
+            "csharp": "IModContext.Hud.SetAnimationSpeed",
+            "c": "DlumaHudV1.set_animation_speed",
+            "cpp": "context.hud().set_animation_speed"
+          },
+          "tests": [
+            "hud_tree_backend",
+            "api_catalog_contract"
+          ],
+          "numeric_id": 14023
         }
       ]
     },
@@ -4932,5 +5959,5 @@
       ]
     }
   ],
-  "catalog_sha256": "153F44193466F9658B78A8AAC9A70D96FEDBEF5622CC0A4F4B5747DA49050B01"
+  "catalog_sha256": "239CBF01DC5F0DE1B9BCA54CC47FCF5210EAE9C13DE048FE5EA78F3F24D01912"
 }

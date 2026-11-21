@@ -27,7 +27,9 @@ def coordinator_executable(tmp_path_factory) -> Path:
     return executable
 
 
-@pytest.mark.parametrize("scenario", [None, "capture-crash", "world-retry", "configuration"])
+@pytest.mark.parametrize(
+    "scenario", [None, "capture-crash", "world-retry", "configuration", "finish-crash"]
+)
 def test_character_transition_recovery(coordinator_executable: Path, scenario) -> None:
     command = [str(coordinator_executable)]
     if scenario:

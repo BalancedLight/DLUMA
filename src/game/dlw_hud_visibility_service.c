@@ -34,6 +34,13 @@ static int copy_name(char* out,unsigned capacity,DlumaStringView view)
     for(i=0;i<(size_t)view.size;i++) if((unsigned char)view.data[i]<32) return 0;
     memcpy(out,view.data,(size_t)view.size); out[view.size]=0; return 1;
 }
+static DlumaStatus read_status(int status)
+{
+    if(status==1) return DLUMA_STATUS_OK;
+    if(status==0) return DLUMA_STATUS_NOT_FOUND;
+    if(status==-1 || status==-3) return DLUMA_STATUS_INVALID_ARGUMENT;
+    return DLUMA_STATUS_UNAVAILABLE;
+}
 static unsigned expand(const char* target,const char** ids)
 {
     unsigned i,index=0;
@@ -88,9 +95,21 @@ DlumaStatus dluma_hud_visibility_invoke(DlumaModOwner* owner,uint32_t operation_
     const DlumaHudVisibilityRequest* r=(const DlumaHudVisibilityRequest*)request;
     char screen[DLUMA_HUD_SCREEN_CAPACITY],target[DLUMA_HUD_TARGET_CAPACITY];
     const char* ids[3]; unsigned count,i,j,free_count=0,owned=0; DlumaHudVisibilityRule candidate;
-    if(!owner || !request || !result || operation_id<14001U || operation_id>14008U) return DLUMA_STATUS_INVALID_ARGUMENT;
+    DlumaStringView screen_view,target_view;
+    if(!owner || !request || !result || operation_id<14001U ||
+       (operation_id>14008U && (operation_id<14016U || operation_id>14019U) &&
+        (operation_id<14021U || operation_id>14023U))) return DLUMA_STATUS_INVALID_ARGUMENT;
     if(!dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine)) return DLUMA_STATUS_WRONG_THREAD;
-    if(!copy_view(screen,sizeof(screen),r->screen,1) || !copy_view(target,sizeof(target),r->target,0)) return DLUMA_STATUS_INVALID_ARGUMENT;
+    if(operation_id==14018U) {
+        screen_view=((const DlumaNamedRequest*)request)->name;
+        target_view.data="screen"; target_view.size=6;
+    } else if(operation_id==14019U) {
+        const DlumaXuiChildrenRequest* page=(const DlumaXuiChildrenRequest*)request;
+        screen_view=page->screen; target_view=page->target;
+    } else {
+        screen_view=r->screen; target_view=r->target;
+    }
+    if(!copy_view(screen,sizeof(screen),screen_view,1) || !copy_view(target,sizeof(target),target_view,0)) return DLUMA_STATUS_INVALID_ARGUMENT;
     if(!screen[0]) dluma_str_copy(screen,sizeof(screen),"HUD.xui");
     else {
         size_t length=strlen(screen);
@@ -99,7 +118,120 @@ DlumaStatus dluma_hud_visibility_invoke(DlumaModOwner* owner,uint32_t operation_
             memcpy(screen+length,".xui",5);
         }
     }
-    if(strchr(screen,'/') || !dluma_strcmp(target,"/") || strstr(target,"//") || target[0]=='/' || target[strlen(target)-1]=='/') return DLUMA_STATUS_INVALID_ARGUMENT;
+    if(strchr(screen,'/') || strstr(target,"//") || target[strlen(target)-1]=='/') return DLUMA_STATUS_INVALID_ARGUMENT;
+    if (operation_id == 14022U) {
+        int status;
+        if (!dluma_hud_visibility_backend_initialize()) return DLUMA_STATUS_UNAVAILABLE;
+        status = dluma_hud_visibility_backend_stop_animation(screen, target);
+        ((DlumaBoolResult*)result)->value = status == 1;
+        return status == -4 ? DLUMA_STATUS_INTERNAL_ERROR : read_status(status);
+    }
+    if (operation_id == 14023U) {
+        const DlumaHudAnimationSpeedRequest* rate = (const DlumaHudAnimationSpeedRequest*)request;
+        int status;
+        if (!dluma_hud_visibility_backend_initialize()) return DLUMA_STATUS_UNAVAILABLE;
+        status = dluma_hud_visibility_backend_set_animation_speed(screen, target, rate->speed);
+        ((DlumaBoolResult*)result)->value = status == 1;
+        return status == -4 ? DLUMA_STATUS_INTERNAL_ERROR : read_status(status);
+    }
+    if (operation_id == 14021U) {
+        DlumaStringBuffer* out = &((DlumaXuiTextResult*)result)->text;
+        char text[DLUMA_HUD_TEXT_CAPACITY];
+        unsigned length;
+        int status;
+        out->required = 0;
+        if (!dluma_hud_visibility_backend_initialize()) return DLUMA_STATUS_UNAVAILABLE;
+        status = dluma_hud_visibility_backend_get_text(screen, target, text, &length);
+        if (status == -5) return DLUMA_STATUS_LIMIT_EXCEEDED;
+        if (status != 1) return read_status(status);
+        out->required = length + 1U;
+        if (!out->data || out->capacity < out->required) return DLUMA_STATUS_INSUFFICIENT_BUFFER;
+        __try { memcpy(out->data, text, length + 1U); }
+        __except(1) { return DLUMA_STATUS_INVALID_ARGUMENT; }
+        return DLUMA_STATUS_OK;
+    }
+    if(operation_id==14019U) {
+        const DlumaXuiChildrenRequest* page=(const DlumaXuiChildrenRequest*)request;
+        DlumaXuiChildrenResult* out=(DlumaXuiChildrenResult*)result;
+        char ids_page[DLUMA_HUD_CHILD_BUFFER]; size_t required; int status;
+        if(page->offset>8192U) return DLUMA_STATUS_INVALID_ARGUMENT;
+        if(!dluma_hud_visibility_backend_initialize()) return DLUMA_STATUS_UNAVAILABLE;
+        status=dluma_hud_visibility_backend_list_children(screen,target,page->offset,ids_page,&out->count,&out->total);
+        if(status!=1) return read_status(status);
+        required=strlen(ids_page)+1U;
+        out->ids.required=required;
+        if(!out->ids.data || out->ids.capacity<required) return DLUMA_STATUS_INSUFFICIENT_BUFFER;
+        __try { memcpy(out->ids.data,ids_page,required); }
+        __except(1) { return DLUMA_STATUS_INVALID_ARGUMENT; }
+        return DLUMA_STATUS_OK;
+    }
+    if(operation_id==14018U) {
+        DlumaStringBuffer* out=&((DlumaXuiRegisteredDocumentResult*)result)->script_name;
+        char script[512]; size_t required; int status;
+        if(!dluma_hud_visibility_backend_initialize()) return DLUMA_STATUS_UNAVAILABLE;
+        status=dluma_hud_visibility_backend_get_script(screen,script,sizeof(script));
+        if(status!=1) return read_status(status);
+        required=strlen(script)+1;
+        out->required=required;
+        if(!out->data || out->capacity<required) return DLUMA_STATUS_INSUFFICIENT_BUFFER;
+        __try { memcpy(out->data,script,required); }
+        __except(1) { return DLUMA_STATUS_INVALID_ARGUMENT; }
+        return DLUMA_STATUS_OK;
+    }
+    if(operation_id==14017U) {
+        const DlumaHudNamedRequest* property=(const DlumaHudNamedRequest*)request;
+        DlumaVec3Result* out=(DlumaVec3Result*)result;
+        char name[64]; float value[3]; int color,status;
+        if(!copy_name(name,sizeof(name),property->name)) return DLUMA_STATUS_INVALID_ARGUMENT;
+        color=!dluma_strcmp(name,"color");
+        if(!color && dluma_strcmp(name,"position")) return DLUMA_STATUS_UNAVAILABLE;
+        if(!dluma_hud_visibility_backend_initialize()) return DLUMA_STATUS_UNAVAILABLE;
+        status=dluma_hud_visibility_backend_get_vector(screen,target,color,value);
+        if(status!=1) return read_status(status);
+        out->value.x=value[0]; out->value.y=value[1]; out->value.z=value[2];
+        return DLUMA_STATUS_OK;
+    }
+    if(operation_id==14016U) {
+        const DlumaHudNamedRequest* property=(const DlumaHudNamedRequest*)request;
+        DlumaScalarResult* out=(DlumaScalarResult*)result;
+        char name[64]; unsigned visible; int status;
+        if(!copy_name(name,sizeof(name),property->name)) return DLUMA_STATUS_INVALID_ARGUMENT;
+        if(!dluma_hud_visibility_backend_initialize()) return DLUMA_STATUS_UNAVAILABLE;
+        if(!dluma_strcmp(name,"opacity")) {
+            float opacity;
+            status=dluma_hud_visibility_backend_get_opacity(screen,target,&opacity);
+            if(status!=1) return read_status(status);
+            memset(&out->value,0,sizeof(out->value));
+            out->value.kind=DLUMA_SCALAR_NUMBER;
+            out->value.number_value=opacity;
+            return DLUMA_STATUS_OK;
+        }
+        if(dluma_strcmp(name,"visible")) {
+            DlumaHudTimelineProperty timeline;
+            float value;
+            if(!dluma_strcmp(name,"animation_playing")) timeline=DLUMA_HUD_TIMELINE_PLAYING;
+            else if(!dluma_strcmp(name,"animation_time")) timeline=DLUMA_HUD_TIMELINE_TIME;
+            else if(!dluma_strcmp(name,"animation_speed")) timeline=DLUMA_HUD_TIMELINE_SPEED;
+            else return DLUMA_STATUS_UNAVAILABLE;
+            status=dluma_hud_visibility_backend_get_timeline(screen,target,timeline,&value);
+            if(status!=1) return read_status(status);
+            memset(&out->value,0,sizeof(out->value));
+            if(timeline==DLUMA_HUD_TIMELINE_PLAYING) {
+                out->value.kind=DLUMA_SCALAR_BOOLEAN;
+                out->value.integer_value=value!=0;
+            } else {
+                out->value.kind=DLUMA_SCALAR_NUMBER;
+                out->value.number_value=value;
+            }
+            return DLUMA_STATUS_OK;
+        }
+        status=dluma_hud_visibility_backend_get_visible(screen,target,&visible);
+        if(status!=1) return read_status(status);
+        memset(&out->value,0,sizeof(out->value));
+        out->value.kind=DLUMA_SCALAR_BOOLEAN;
+        out->value.integer_value=visible!=0;
+        return DLUMA_STATUS_OK;
+    }
     if(operation_id==14004U) {
         const DlumaHudPositionRequest* position_request=(const DlumaHudPositionRequest*)request;
         DlumaXuiElementPositionBackend backend={0,dluma_hud_visibility_backend_set_position};

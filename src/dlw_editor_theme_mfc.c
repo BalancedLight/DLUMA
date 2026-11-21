@@ -197,7 +197,7 @@ static COLORREF __fastcall themed_caption(void *self, void *dc, void *pane, int 
 static void __fastcall themed_highlight(void *self, void *dc, void *item, const RECT *rect, COLORREF *text)
 {
     MfcPalette *p=palette_acquire(self); HDC hdc=mfc_dc(dc);
-    if (p && hdc && rect && text && item) {
+    if (p && hdc && rect && text && item && cached_pane(*(void **)((BYTE *)item+120U))) {
         unsigned int role=(*(uint32_t *)((BYTE *)item+40U)&0x40000U) ? DLUMA_EDITOR_THEME_ROLE_DISABLED_TEXT : DLUMA_EDITOR_THEME_ROLE_SELECTION_TEXT;
         FillRect(hdc,rect,p->brushes[DLUMA_EDITOR_THEME_ROLE_SELECTION]); *text=mapped_text(p,*text,role);
     }
@@ -227,13 +227,19 @@ static COLORREF __fastcall themed_toolbar_text(void *self, void *button, int sta
 static COLORREF __fastcall themed_menu_text(void *self, void *button, int highlighted, int disabled)
 {
     MfcPalette *p=palette_acquire(self); COLORREF original=manager.menu_text(self,button,highlighted,disabled);
-    COLORREF result=mapped_text(p,original,disabled ? DLUMA_EDITOR_THEME_ROLE_DISABLED_TEXT : highlighted ? DLUMA_EDITOR_THEME_ROLE_SELECTION_TEXT : DLUMA_EDITOR_THEME_ROLE_TEXT);
+    COLORREF result=original;
+    /* Match the background ownership in themed_bar: native popup surfaces
+       must retain native text colors until their pane is themed. */
+    if (p && button && cached_pane(*(void **)((BYTE *)button+120U)))
+        result=mapped_text(p,original,disabled ? DLUMA_EDITOR_THEME_ROLE_DISABLED_TEXT : highlighted ? DLUMA_EDITOR_THEME_ROLE_SELECTION_TEXT : DLUMA_EDITOR_THEME_ROLE_TEXT);
     callback_end(p); return result;
 }
 static COLORREF __fastcall themed_highlighted_text(void *self, void *button)
 {
     MfcPalette *p=palette_acquire(self); COLORREF original=manager.highlighted_text(self,button);
-    COLORREF result=mapped_text(p,original,DLUMA_EDITOR_THEME_ROLE_SELECTION_TEXT);
+    COLORREF result=original;
+    if (p && button && cached_pane(*(void **)((BYTE *)button+120U)))
+        result=mapped_text(p,original,DLUMA_EDITOR_THEME_ROLE_SELECTION_TEXT);
     callback_end(p); return result;
 }
 static COLORREF __fastcall themed_status_text(void *self, void *bar, void *info)

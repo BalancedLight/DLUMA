@@ -18,6 +18,19 @@ typedef struct DlumaPlayerVitalsSnapshot {
 int dluma_player_actor_binding_vitals_ready(void);
 int dluma_player_actor_binding_read_vitals(DlumaPlayerVitalsSnapshot* snapshot);
 
+/* Internal borrow for a single authoritative Player callback. Call again to
+ * revalidate before native mutation or when reading back the result. */
+typedef struct DlumaPlayerActorFrame {
+    uintptr_t gamedll;
+    uint32_t gamedll_size;
+    void* player;
+    void* level;
+    uint64_t token;
+} DlumaPlayerActorFrame;
+
+int dluma_player_actor_binding_frame_ready(void);
+int dluma_player_actor_binding_current_frame(DlumaPlayerActorFrame* output);
+
 typedef enum DlumaPlayerInfectionRequestResult {
     DLUMA_PLAYER_INFECTION_NATIVE_FAILED = -2,
     DLUMA_PLAYER_INFECTION_CONTEXT_CHANGED = -1,

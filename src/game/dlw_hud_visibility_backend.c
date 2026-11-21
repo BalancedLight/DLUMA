@@ -3,13 +3,14 @@
 #include "../dlw_dual_host_runtime.h"
 #include "dlw_hud_visibility_backend.h"
 #include "dlw_hud_resolver_gate.h"
+#include "../fixes/custom_map_asset_isolation/NativeXuiObservation.h"
+#include "../fixes/custom_map_asset_isolation/NativeXuiReceiverBridge.h"
+#include <float.h>
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
 #include "dlw_xui_diagnostic_gate.h"
 #include "../dlw_project_owner_identity.h"
 #include "../dlw_lua_project_exit.h"
 #include "../bindings/dlw_player_actor_binding.h"
-#include "../fixes/custom_map_asset_isolation/NativeXuiObservation.h"
-#include "../fixes/custom_map_asset_isolation/NativeXuiReceiverBridge.h"
 #endif
 #include <intrin.h>
 #include <string.h>
@@ -33,10 +34,14 @@ typedef unsigned char (__fastcall *HudFromClass)(void*, const char*);
 typedef void (__fastcall *HudSetPosition)(void*, const float*);
 typedef void (__fastcall *HudSetOpacity)(void*, float);
 typedef void (__fastcall *HudSetColor)(void*, const float*);
+typedef float (__fastcall *HudGetFloat)(void*);
+typedef float* (__fastcall *HudGetVec3)(void*, float*);
 typedef void (__fastcall *HudSetText)(void*, const HudString*);
-typedef unsigned char (__fastcall *HudStartAnimation)(void*, const HudString*, unsigned char);
+typedef float (__fastcall *HudJumpFrame)(void*,const HudString*,float);
+typedef void (__fastcall *HudTimelineControl)(void*,float);
+typedef int (__fastcall *HudFrameCount)(void*,unsigned char);
 typedef struct HudNode {
-    void* element; void* object; void* root;
+    void* element; void* object; void* root; void* parent;
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     uint64_t diagnostic_instance_generation,diagnostic_load_serial;
 #endif
@@ -57,10 +62,6 @@ typedef struct HudTracked {
 #define HUD_NODE_PROBE_LIMIT 64U
 #define HUD_TRACK_LIMIT 128U
 #define HUD_DIAGNOSTIC_REGION_LIMIT 128U
-/* Current-frame lookup alone does not prove that game-owned elements survive
- * a concurrent map teardown. Keep new direct mutations gated until that
- * lifetime boundary is qualified for the selected host. */
-#define DLUMA_HUD_ELEMENT_LIFETIME_VERIFIED 0
 static struct {
     HMODULE engine; HMODULE checked_engine; BYTE* target; BYTE patch[16]; HudVisible original;
     HudScreen screen; HudLookup lookup; HudPointer owner, object;
@@ -68,7 +69,12 @@ static struct {
     HudIsVisible visible; HudFromClass from_class; HudPointer visual;
     HudSetPosition set_position;
     HudSetOpacity set_opacity; HudSetColor set_color;
-    HudSetText set_text; HudStartAnimation start_animation;
+    HudGetFloat get_opacity, animation_tick, animation_speed;
+    HudIsVisible animation_playing;
+    HudGetVec3 get_position, get_color;
+    HudSetText set_text; HudName get_text; HudJumpFrame jump_frame;
+    HudTimelineControl play_timeline, stop_timeline, set_animation_speed;
+    HudFrameCount named_frames;
     volatile LONG lock, stopping, active;
     DlumaHudResolverGate resolver_gate;
     uint64_t reset_generation;
@@ -346,8 +352,19 @@ int dluma_hud_visibility_backend_initialize(void)
         g_hud.set_position=(HudSetPosition)GetProcAddress(engine,"?SetRelativePos@IUIElement@@QEAAXAEBVvec3@@@Z");
         g_hud.set_opacity=(HudSetOpacity)GetProcAddress(engine,"?SetOpacity@IUIElement@@UEAAXM@Z");
         g_hud.set_color=(HudSetColor)GetProcAddress(engine,"?SetColor@IUIElementView@@QEAAXAEBVvec4@@@Z");
+        g_hud.get_opacity=(HudGetFloat)GetProcAddress(engine,"?GetOpacity@IUIElement@@UEBAMXZ");
+        g_hud.get_position=(HudGetVec3)GetProcAddress(engine,"?GetRelativePos@IUIElement@@QEBA?AVvec3@@XZ");
+        g_hud.get_color=(HudGetVec3)GetProcAddress(engine,"?GetColor@IUIElementView@@QEBA?AVvec3@@XZ");
         g_hud.set_text=(HudSetText)GetProcAddress(engine,"?SetText@IUIText@@UEAAXAEBV?$string_base@D@ttl@@@Z");
-        g_hud.start_animation=(HudStartAnimation)GetProcAddress(engine,"?StartAnimation@IUIElementTimeLine@@QEAA_NAEBV?$string_base@D@ttl@@_N@Z");
+        g_hud.get_text=(HudName)GetProcAddress(engine,"?GetText@IUIText@@UEAAAEBV?$string_base@D@ttl@@XZ");
+        g_hud.jump_frame=(HudJumpFrame)GetProcAddress(engine,"?JumpToNamedFrame@IUIElementTimeLine@@QEAAMAEBV?$string_base@D@ttl@@M@Z");
+        g_hud.play_timeline=(HudTimelineControl)GetProcAddress(engine,"?PlayAnimation@IUIElementTimeLine@@QEAAXM@Z");
+        g_hud.stop_timeline=(HudTimelineControl)GetProcAddress(engine,"?StopAnimation@IUIElementTimeLine@@QEAAXM@Z");
+        g_hud.set_animation_speed=(HudTimelineControl)GetProcAddress(engine,"?SetAnimationSpeed@IUIElementTimeLine@@QEAAXM@Z");
+        g_hud.named_frames=(HudFrameCount)GetProcAddress(engine,"?GetNamedFramesCount@IUIElementTimeLine@@QEAAH_N@Z");
+        g_hud.animation_playing=(HudIsVisible)GetProcAddress(engine,"?IsAnimationPlaying@IUIElementTimeLine@@QEAA_NXZ");
+        g_hud.animation_tick=(HudGetFloat)GetProcAddress(engine,"?GetTickCount@IUIElementTimeLine@@QEAAMXZ");
+        g_hud.animation_speed=(HudGetFloat)GetProcAddress(engine,"?GetAnimationSpeed@IUIElementTimeLine@@QEAAMXZ");
     }
     if(((uintptr_t)g_hud.target&15U) || !dluma_is_readable(g_hud.target,sizeof(g_visible_code)) ||
        memcmp(g_hud.target,g_visible_code,sizeof(g_visible_code))) return 0;
@@ -378,7 +395,7 @@ static int dluma_hud_diagnostic_traversal_object(void* object);
 static int dluma_hud_diagnostic_traversal_code(void);
 static int dluma_hud_diagnostic_traits(void* object,void* element);
 #endif
-static int add_node(void* element,void* root,const char* screen,const char* parent,unsigned depth)
+static int add_node(void* element,void* root,void* parent_element,const char* screen,const char* parent,unsigned depth)
 {
     HudNode* n; unsigned i,index,slot; int children,is_control;
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
@@ -399,7 +416,7 @@ static int add_node(void* element,void* root,const char* screen,const char* pare
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     if(g_hud.diagnostic_traversal) { n->diagnostic_instance_generation=observation.instance_generation; n->diagnostic_load_serial=observation.load_serial; }
 #endif
-    n->element=element; n->root=root; n->object=g_hud.object(element);
+    n->element=element; n->root=root; n->parent=parent_element; n->object=g_hud.object(element);
     g_hud.node_index[slot]=index+1U;
     if(!n->object || !string_copy(n->id,sizeof(n->id),g_hud.name(n->object))) return 0;
     dluma_str_copy(n->screen,sizeof(n->screen),screen);
@@ -424,7 +441,7 @@ static int add_node(void* element,void* root,const char* screen,const char* pare
     for(i=0;i<(unsigned)children;i++) {
         void* child=g_hud.child(element,(int)i);
         if(!child) continue;
-        if(!add_node(child,root,screen,n->path,depth+1)) return 0;
+        if(!add_node(child,root,element,screen,n->path,depth+1)) return 0;
     }
     /* Controls keep their authored visual outside the ordinary child list. */
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
@@ -443,7 +460,7 @@ static int add_node(void* element,void* root,const char* screen,const char* pare
         void* visual=g_hud.visual(element);
         if(visual) {
             unsigned visual_slot; int seen=dluma_hud_node_slot(visual,&visual_slot);
-            if(seen<0 || (!seen && !add_node(visual,root,screen,n->path,depth+1))) return 0;
+            if(seen<0 || (!seen && !add_node(visual,root,element,screen,n->path,depth+1))) return 0;
         }
     }
     return 1;
@@ -498,7 +515,7 @@ static int scan_screen(const char* name)
     if(g_hud.diagnostic_traversal) {
         int found=dluma_hud_diagnostic_find_screen(g_hud.level,name,&root);
         if(found!=1) return 0;
-        if(!add_node(root,root,name,"",0)) { dluma_hud_nodes_rollback(start); return 0; }
+        if(!add_node(root,root,0,name,"",0)) { dluma_hud_nodes_rollback(start); return 0; }
         return 1;
     }
 #endif
@@ -524,21 +541,74 @@ static int scan_screen(const char* name)
         memcpy(bare,name,b-4); bare[b-4]=0;
         if(dluma_stricmp(base,bare)) return 0;
     }
-    if(!add_node(root,root,name,"",0)) { dluma_hud_nodes_rollback(start); return 0; }
+    if(!add_node(root,root,0,name,"",0)) { dluma_hud_nodes_rollback(start); return 0; }
     return 1;
 }
+static int resolve_from_root(const char* screen, const char* path, HudNode** found)
+{
+    void* parent = 0;
+    unsigned i;
+    for (i = 0; i < g_hud.node_count; ++i) {
+        const HudNode* node = &g_hud.nodes[i];
+        if (node->element == node->root && !dluma_stricmp(node->screen, screen)) {
+            parent = node->element;
+            break;
+        }
+    }
+    while (parent && *path) {
+        const char* separator = strchr(path, '/');
+        size_t length = separator ? (size_t)(separator - path) : strlen(path);
+        HudNode* child = 0;
+        for (i = 0; i < g_hud.node_count; ++i) {
+            HudNode* node = &g_hud.nodes[i];
+            if (node->parent != parent || dluma_stricmp(node->screen, screen) ||
+                strlen(node->id) != length || memcmp(node->id, path, length)) continue;
+            if (child) return -1;
+            child = node;
+        }
+        if (!child) return 0;
+        if (!separator) { *found = child; return 1; }
+        parent = child->element;
+        path = separator + 1;
+    }
+    return 0;
+}
+
 static int resolve(const DlumaHudVisibilityRule* rule,HudNode** found)
 {
-    unsigned i,matches=0; int path=strchr(rule->target,'/')!=0;
+    const int rooted = rule->target[0] == '/';
+    const char* selector = rule->target + rooted;
+    const int select_screen = !rooted && !strcmp(selector, "screen");
+    unsigned i, matches = 0;
+    int path = strchr(selector, '/') != 0;
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     if(g_hud.diagnostic_traversal) path=1;
 #endif
     *found=0;
+    if (!selector[0]) return 0;
     if(!scan_screen(rule->screen)) return -2;
+    if (rooted) return resolve_from_root(rule->screen, selector, found);
     for(i=0;i<g_hud.node_count;i++) {
-        HudNode* n=&g_hud.nodes[i]; if(dluma_stricmp(n->screen,rule->screen)) continue;
-        if((!dluma_strcmp(rule->target,"screen") && n->element==n->root) ||
-           (dluma_strcmp(rule->target,"screen") && !dluma_strcmp(path?n->path:n->id,rule->target))) { *found=n; matches++; }
+        HudNode* n = &g_hud.nodes[i];
+        if (dluma_stricmp(n->screen, rule->screen)) continue;
+        if (select_screen ? n->element == n->root :
+            !dluma_strcmp(path ? n->path : n->id, selector)) {
+            *found = n;
+            ++matches;
+        }
+    }
+    if(path && matches==1) {
+        const char* segment=selector;
+        while((segment=strchr(segment,'/'))!=0) {
+            size_t length=(size_t)(segment-selector);
+            unsigned parents=0;
+            for(i=0;i<g_hud.node_count;i++) {
+                const HudNode* n=&g_hud.nodes[i];
+                if(!dluma_stricmp(n->screen,rule->screen) && strlen(n->path)==length &&
+                   !memcmp(n->path,selector,length) && ++parents>1U) return -1;
+            }
+            ++segment;
+        }
     }
     return matches==1?1:matches? -1:0;
 }
@@ -757,7 +827,8 @@ static int dluma_hud_visibility_backend_visit_impl(const char* screen,const char
             dluma_hud_resolver_leave(); return -2;
         }
         if(!target[0] || !dluma_strcmp(target,"screen")) { dluma_hud_resolver_leave(); return -2; }
-        dluma_str_copy(g_hud.diagnostic_target,sizeof(g_hud.diagnostic_target),target);
+        dluma_str_copy(g_hud.diagnostic_target,sizeof(g_hud.diagnostic_target),
+            target + (target[0] == '/'));
         g_hud.diagnostic_traversal=1;
     }
 #endif
@@ -827,6 +898,204 @@ static int dluma_hud_visibility_backend_visit_impl(const char* screen,const char
 int dluma_hud_visibility_backend_visit(const char* screen,const char* target,
     const char* required_class,DlumaHudElementVisitor visitor,void* user)
 { return dluma_hud_visibility_backend_visit_impl(screen,target,required_class,visitor,user,0); }
+
+typedef struct HudTextRead {
+    char* value;
+    unsigned length;
+    int status;
+} HudTextRead;
+
+static int dluma_hud_read_text(void* user, void* element)
+{
+    HudTextRead* read = (HudTextRead*)user;
+    const void* object = g_hud.object(element);
+    const HudString* stored;
+    unsigned length, i;
+
+    if (!dluma_hud_readable(object, sizeof(uintptr_t))) return 1;
+    /* Same exact CUIText controller as the existing text-key setter. */
+    if (*(const uintptr_t*)object != (uintptr_t)g_hud.engine + 0x91C4F8U) {
+        read->status = -3;
+        return 1;
+    }
+    stored = g_hud.get_text(element);
+    if (!dluma_hud_readable(stored, sizeof(*stored))) return 1;
+    length = stored->size;
+    if (length >= DLUMA_HUD_TEXT_CAPACITY) {
+        read->status = -5;
+        return 1;
+    }
+    if (length) {
+        if (!dluma_hud_readable(stored->data, length)) return 1;
+        memcpy(read->value, stored->data, length);
+        for (i = 0; i < length; ++i)
+            if (!read->value[i]) { read->status = -3; return 1; }
+        if (!MultiByteToWideChar(CP_UTF8, 0x00000008U /* MB_ERR_INVALID_CHARS */, read->value,
+                                 (int)length, 0, 0)) {
+            read->status = -3;
+            return 1;
+        }
+    }
+    read->value[length] = 0;
+    read->length = length;
+    read->status = 1;
+    return 1;
+}
+
+int dluma_hud_visibility_backend_get_text(const char* screen, const char* target,
+    char value[DLUMA_HUD_TEXT_CAPACITY], unsigned* length)
+{
+    HudTextRead read = {value, 0, -2};
+    int status;
+    if (!value || !length || !g_hud.get_text ||
+        dluma_dual_host_runtime_kind() != DLUMA_HOST_PLAYER_STANDALONE) return -2;
+    status = dluma_hud_visibility_backend_visit(screen, target, "IUIText",
+        dluma_hud_read_text, &read);
+    if (status == 1 && read.status == 1) *length = read.length;
+    return status == 1 ? read.status : status;
+}
+
+typedef struct HudChildren {
+    unsigned offset, count, total;
+    char* data;
+} HudChildren;
+static int dluma_hud_read_children(void* user,void* element)
+{
+    HudChildren* page=(HudChildren*)user;
+    char* dest=page->data;
+    unsigned i;
+    for(i=0;i<g_hud.node_count;++i) {
+        const HudNode* child=&g_hud.nodes[i];
+        const unsigned char* p=(const unsigned char*)child->id;
+        size_t length;
+        if(child->parent!=element || !p[0] || !strcmp(child->id,".") || !strcmp(child->id,"..")) continue;
+        while(*p>=0x20 && *p!=0x7f && *p!='/' && *p!='\\' && *p!=':') ++p;
+        if(*p) continue;
+        if(page->total++<page->offset || page->count==DLUMA_HUD_CHILD_PAGE) continue;
+        length=(size_t)(p-(const unsigned char*)child->id);
+        memcpy(dest,child->id,length); dest+=length;
+        *dest++='\n';
+        ++page->count;
+    }
+    *dest=0;
+    return 1;
+}
+int dluma_hud_visibility_backend_list_children(const char* screen,const char* target,
+    unsigned offset,char data[DLUMA_HUD_CHILD_BUFFER],unsigned* count,unsigned* total)
+{
+    HudChildren page={offset,0,0,data};
+    int status;
+    if(!data || !count || !total) return -2;
+    status=dluma_hud_visibility_backend_visit(screen,target,0,dluma_hud_read_children,&page);
+    if(status==1) { *count=page.count; *total=page.total; }
+    return status;
+}
+static int dluma_hud_read_visible(void* result,void* element)
+{
+    *(unsigned*)result=g_hud.visible(element)!=0;
+    return 1;
+}
+int dluma_hud_visibility_backend_get_visible(const char* screen,const char* target,unsigned* visible)
+{
+    unsigned value=0;
+    int status;
+    if(!visible) return -2;
+    status=dluma_hud_visibility_backend_visit(screen,target,0,dluma_hud_read_visible,&value);
+    if(status==1) *visible=value;
+    return status;
+}
+static int dluma_hud_read_opacity(void* result,void* element)
+{
+    const float value=g_hud.get_opacity(element);
+    if(!(value>=-FLT_MAX && value<=FLT_MAX)) return 0;
+    *(float*)result=value;
+    return 1;
+}
+int dluma_hud_visibility_backend_get_opacity(const char* screen,const char* target,float* opacity)
+{
+    float value=0;
+    int status;
+    if(!opacity || !g_hud.get_opacity) return -2;
+    status=dluma_hud_visibility_backend_visit(screen,target,0,dluma_hud_read_opacity,&value);
+    if(status==1) *opacity=value;
+    return status;
+}
+typedef struct HudTimelineRead { HudGetFloat number; HudIsVisible boolean; float value; } HudTimelineRead;
+static int dluma_hud_read_timeline(void* user,void* element)
+{
+    HudTimelineRead* read=(HudTimelineRead*)user;
+    read->value=read->number ? read->number(element) : (read->boolean(element)!=0 ? 1.0f : 0.0f);
+    return read->value>=-FLT_MAX && read->value<=FLT_MAX;
+}
+int dluma_hud_visibility_backend_get_timeline(const char* screen,const char* target,
+    DlumaHudTimelineProperty property,float* value)
+{
+    HudTimelineRead read={0}; int status;
+    /* A18 IUIElement inherits IUIElementTimeLine at offset zero. Its three
+     * readers are leaf calls on the borrowed interface; no receiver escapes. */
+    switch(property) {
+    case DLUMA_HUD_TIMELINE_PLAYING: read.boolean=g_hud.animation_playing; break;
+    case DLUMA_HUD_TIMELINE_TIME: read.number=g_hud.animation_tick; break;
+    case DLUMA_HUD_TIMELINE_SPEED: read.number=g_hud.animation_speed; break;
+    default: return -2;
+    }
+    if(!value || (!read.number && !read.boolean)) return -2;
+    status=dluma_hud_visibility_backend_visit(screen,target,"IUIElementTimeLine",dluma_hud_read_timeline,&read);
+    if(status==1) *value=read.value;
+    return status;
+}
+
+static int dluma_hud_write_animation_speed(void* user, void* element)
+{
+    const float speed = *(const float*)user;
+    /* The exact setter stores one float without dispatching a callback. The
+     * resolver lends the same timeline for the store and readback. */
+    g_hud.set_animation_speed(element, speed);
+    return g_hud.animation_speed(element) == speed;
+}
+
+int dluma_hud_visibility_backend_set_animation_speed(const char* screen,
+    const char* target, float speed)
+{
+    if (!(speed > 0.0f && speed <= 16.0f)) return -3;
+    if (dluma_dual_host_runtime_kind() != DLUMA_HOST_PLAYER_STANDALONE ||
+        !g_hud.set_animation_speed || !g_hud.animation_speed) return -2;
+    return dluma_hud_visibility_backend_visit(screen, target, "IUIElementTimeLine",
+        dluma_hud_write_animation_speed, &speed);
+}
+typedef struct HudVectorRead { HudGetVec3 getter; float value[3]; } HudVectorRead;
+static int dluma_hud_read_vector(void* user,void* element)
+{
+    HudVectorRead* read=(HudVectorRead*)user;
+    unsigned i;
+    /* The exact Player exports return the address of the caller's vec3. */
+    if(read->getter(element,read->value)!=read->value) return 0;
+    for(i=0;i<3;++i) if(!(read->value[i]>=-FLT_MAX && read->value[i]<=FLT_MAX)) return 0;
+    return 1;
+}
+int dluma_hud_visibility_backend_get_vector(const char* screen,const char* target,int color,float value[3])
+{
+    HudVectorRead read={color ? g_hud.get_color : g_hud.get_position,{0,0,0}};
+    int status;
+    if(!value || !read.getter) return -2;
+    status=dluma_hud_visibility_backend_visit(screen,target,color ? "IUIElementView" : 0,
+        dluma_hud_read_vector,&read);
+    if(status==1) memcpy(value,read.value,sizeof(read.value));
+    return status;
+}
+typedef struct HudScriptRead { char* value; unsigned capacity; } HudScriptRead;
+static int dluma_hud_read_script(void* user,void* element)
+{
+    HudScriptRead* read=(HudScriptRead*)user;
+    void* owner=g_hud.owner(element);
+    return owner && string_copy(read->value,read->capacity,g_hud.script(owner)) && read->value[0];
+}
+int dluma_hud_visibility_backend_get_script(const char* screen,char* value,unsigned capacity)
+{
+    HudScriptRead read={value,capacity};
+    if(!value || !capacity) return -2;
+    return dluma_hud_visibility_backend_visit(screen,"screen",0,dluma_hud_read_script,&read);
+}
 static int dluma_hud_position_visit(void* user,void* element)
 {
     g_hud.set_position(element,(const float*)user);
@@ -869,32 +1138,143 @@ int dluma_hud_visibility_backend_set_visual(void* unused,const char* screen,
 }
 int dluma_hud_visibility_backend_named_available(DlumaXuiNamedAction action)
 {
-    if(!DLUMA_HUD_ELEMENT_LIFETIME_VERIFIED || !g_hud.installed || g_hud.stopping) return 0;
-    return action==DLUMA_XUI_TEXT_KEY ? g_hud.set_text!=0 :
-           action==DLUMA_XUI_ANIMATION ? g_hud.start_animation!=0 : 0;
-}
-typedef struct HudNamedCall { DlumaXuiNamedAction action; HudString value; int accepted; } HudNamedCall;
-static int dluma_hud_named_visit(void* user,void* element)
-{
-    HudNamedCall* call=(HudNamedCall*)user;
-    if(call->action==DLUMA_XUI_TEXT_KEY) { g_hud.set_text(element,&call->value); call->accepted=1; }
-    else if(call->action==DLUMA_XUI_ANIMATION) call->accepted=g_hud.start_animation(element,&call->value,0)!=0;
-    else return 0;
-    return 1;
+    if(!g_hud.installed || g_hud.stopping) return 0;
+    if(action==DLUMA_XUI_ANIMATION)
+        return dluma_dual_host_runtime_kind()==DLUMA_HOST_PLAYER_STANDALONE &&
+               g_hud.jump_frame && g_hud.play_timeline && g_hud.named_frames;
+    if (action == DLUMA_XUI_ANIMATION_STOP)
+        return dluma_dual_host_runtime_kind() == DLUMA_HOST_PLAYER_STANDALONE &&
+               g_hud.stop_timeline && g_hud.animation_playing && g_hud.animation_tick;
+    return action==DLUMA_XUI_TEXT_KEY && dluma_dual_host_runtime_kind()==DLUMA_HOST_PLAYER_STANDALONE &&
+           g_hud.set_text && g_hud.get_text;
 }
 static int dluma_hud_named_result(int result,int accepted)
 { return result==1 && !accepted ? -4 : result; }
+typedef struct HudNamedMutation {
+    HudString name;
+    uint64_t generation,manager_generation,serial;
+    uintptr_t manager_key,level_key;
+    DlumaXuiNamedAction action;
+    int submitted, status;
+    float stop_tick;
+} HudNamedMutation;
+
+/* A18 JumpToNamedFrame uses the instance table if present, even when empty.
+ * Only a null table falls back to the definition on the template object. */
+static int dluma_hud_playback_frame_count(void* element,const void* object)
+{
+    const int local=g_hud.named_frames(element,1);
+    if(local!=0 || !dluma_hud_readable(object,536U))return local;
+    const unsigned char* instance=(const unsigned char*)object;
+    if(*(const void* const*)(instance+480U))return 0;
+    const unsigned char* prototype=*(const unsigned char* const*)(instance+528U);
+    if(!prototype || !dluma_hud_readable(prototype,480U))return 0;
+    const uintptr_t* methods=*(const uintptr_t* const*)prototype;
+    if(!dluma_hud_readable(methods,1056U) ||
+       methods[1048U/sizeof(uintptr_t)]!=(uintptr_t)g_hud.engine+0x610E60U)return 0;
+    const unsigned char* frames=*(const unsigned char* const*)(prototype+472U);
+    if(!frames || !dluma_hud_readable(frames,12U))return 0;
+    const unsigned count=*(const unsigned*)(frames+8U);
+    return count<=8192U ? (int)count : -1;
+}
+
+static int dluma_hud_playback_visit(void* user,void* element)
+{
+    HudNamedMutation* call=(HudNamedMutation*)user;
+    void* level=0; uintptr_t manager=0;
+    DlumaXuiReceiverObservation seen={0};
+    void* object=g_hud.object(element);
+    if(!dluma_hud_readable(object,sizeof(uintptr_t)) || !dluma_xui_native_frame(&level,&manager) ||
+       !dluma_xui_observe_borrowed_receiver(element,level,(void*)manager,call->generation,&seen) ||
+       !seen.exact_input || !seen.load_serial || !seen.instance_generation ||
+       seen.manager_generation!=dluma_xui_native_manager_generation(manager)) return 1;
+    const uintptr_t table=*(const uintptr_t*)object-(uintptr_t)g_hud.engine;
+    static unsigned reported;
+    const int text_key=call->action==DLUMA_XUI_TEXT_KEY;
+    const int stop = call->action == DLUMA_XUI_ANIMATION_STOP;
+    if(text_key && table!=0x91C4F8U){call->status=-3;return 1;}
+    if(!text_key && table!=0x9111F8U && table!=0x914E48U && table!=0x908938U){
+        if(!(reported&1U))dluma_log_hex("INFO","xui_animation_unsupported_class_rva",(unsigned)table);
+        reported|=1U;call->status=-3;return 1;
+    }
+    if(g_hud.count(element)!=0){
+        if(!(reported&2U))dluma_log_line("INFO","xui_named_action_requires_leaf");
+        reported|=2U;call->status=-3;return 1;
+    }
+    if(!text_key && !stop){
+        const int frames=dluma_hud_playback_frame_count(element,object);
+        if(frames<=0 || frames>8192){
+            if(!(reported&4U))dluma_log_hex("INFO","xui_animation_unavailable_frame_count",(unsigned)frames);
+            reported|=4U;call->status=-2;return 1;
+        }
+    }
+    if(!call->submitted){
+        if (stop) {
+            call->stop_tick = g_hud.animation_tick(element);
+            if (!(call->stop_tick >= 0 && call->stop_tick <= FLT_MAX)) return 1;
+        }
+        call->generation=seen.instance_generation;call->manager_generation=seen.manager_generation;call->serial=seen.load_serial;
+        call->manager_key=manager;call->level_key=(uintptr_t)level;
+        call->status=-4;
+        if(text_key){
+            g_hud.set_text(element,&call->name);
+        } else if (stop) {
+            /* Zero preserves the current tick. The native stop also updates
+             * property tracks, so keep it on the qualified leaf above. */
+            if (g_hud.animation_playing(element)) g_hud.stop_timeline(element, 0.0f);
+        }else{
+            const float time=g_hud.jump_frame(element,&call->name,0.0f);
+            if(!(time>=0 && time<=FLT_MAX))return 1;
+        }
+        call->submitted=1;call->status=1;
+    }else if(manager==call->manager_key && (uintptr_t)level==call->level_key &&
+             seen.manager_generation==call->manager_generation && seen.load_serial==call->serial &&
+             seen.instance_generation==call->generation){
+        if(text_key){
+            const HudString* stored=g_hud.get_text(element);
+            if(!dluma_hud_readable(stored,sizeof(*stored)) || stored->size!=call->name.size ||
+               !dluma_hud_readable(stored->data,stored->size) ||
+               memcmp(stored->data,call->name.data,stored->size))return 1;
+        } else if (stop) {
+            if (g_hud.animation_playing(element) ||
+                g_hud.animation_tick(element) != call->stop_tick) return 1;
+        }else{
+            g_hud.play_timeline(element,0.0f);
+        }
+        call->status=1;
+    }
+    return 1;
+}
+static int dluma_hud_apply_named_checked(const char* screen,const char* target,DlumaXuiNamedAction action,const char* name)
+{
+    HudNamedMutation call={0};
+    const char* required=action==DLUMA_XUI_TEXT_KEY ? "IUIText" : "IUIElementTimeLine";
+    call.action=action;
+    if (name) {
+        call.name.data=name;
+        call.name.size=(unsigned)strlen(name);
+        call.name.capacity=call.name.size;
+    }
+    call.status=-2;
+    int status=dluma_hud_visibility_backend_visit(screen,target,required,dluma_hud_playback_visit,&call);
+    if(status!=1 || call.status!=1)return status!=1?status:call.status;
+    /* Re-resolve after native work before reading back the key or stop, or
+     * starting playback after a jump. */
+    call.status=-4;
+    status=dluma_hud_visibility_backend_visit(screen,target,required,dluma_hud_playback_visit,&call);
+    return dluma_hud_named_result(1,status==1 && call.status==1);
+}
 int dluma_hud_visibility_backend_apply_named(void* unused,const char* screen,
     const char* target,DlumaXuiNamedAction action,const char* value)
 {
-    HudNamedCall call; int result; (void)unused;
-    if(!value || !dluma_hud_visibility_backend_named_available(action)) return -2;
-    memset(&call,0,sizeof(call)); call.action=action; call.value.data=value;
-    call.value.size=(unsigned)strlen(value); call.value.capacity=call.value.size;
-    result=dluma_hud_visibility_backend_visit(screen,target,
-        action==DLUMA_XUI_TEXT_KEY ? "IUIText" : "IUIElementTimeLine",dluma_hud_named_visit,&call);
-    /* False does not prove no side effects occurred after native entry. */
-    return dluma_hud_named_result(result,call.accepted);
+    (void)unused;
+    if(!value || !dluma_hud_visibility_backend_named_available(action))return -2;
+    return dluma_hud_apply_named_checked(screen,target,action,value);
+}
+int dluma_hud_visibility_backend_stop_animation(const char* screen, const char* target)
+{
+    if (!dluma_hud_visibility_backend_named_available(DLUMA_XUI_ANIMATION_STOP)) return -2;
+    return dluma_hud_apply_named_checked(screen, target, DLUMA_XUI_ANIMATION_STOP, 0);
 }
 static void dluma_hud_apply_impl(const DlumaHudVisibilityRule* rules,unsigned count)
 {

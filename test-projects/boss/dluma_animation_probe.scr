@@ -1,0 +1,27 @@
+sub main()
+{
+    Phase("Warmup") {
+        PhaseTransition() { Conditions() { TimePassed(8.0); } Target("Start"); }
+    }
+    Phase("Start") {
+        CallMod("probe.hud.asset-a", "animation", "{}");
+        PhaseTransition() { Conditions() { TimePassed(0.25); } Target("StopActive"); }
+    }
+    Phase("StopActive") {
+        CallMod("probe.hud.asset-a", "animation-stop", "{}");
+        PhaseTransition() { Conditions() { TimePassed(1.0); } Target("ObserveStopped"); }
+    }
+    Phase("ObserveStopped") {
+        CallMod("probe.hud.asset-a", "animation-status", "{}");
+        PhaseTransition() { Conditions() { TimePassed(0.5); } Target("Replay"); }
+    }
+    Phase("Replay") {
+        CallMod("probe.hud.asset-a", "animation", "{}");
+        PhaseTransition() { Conditions() { TimePassed(2.0); } Target("Observe"); }
+    }
+    Phase("Observe") {
+        CallMod("probe.hud.asset-a", "animation-status", "{}");
+        PhaseTransition() { Conditions() { TimePassed(1.0); } Target("End"); }
+    }
+    Phase("End") { Finish(); }
+}

@@ -14,6 +14,8 @@ int dluma_xui_document_service_begin(uint64_t owner,uint32_t gen,uint32_t map,co
 { assert(owner==9&&gen==7&&map==4&&root[0]==L'X'&&!strcmp(a,"hud/a.xui")&&!strcmp(b,"hud/b.xui")); ++doc_calls;*token=100;return 0; }
 int dluma_xui_document_service_status(uint64_t o,uint32_t g,uint32_t m,uint64_t t,DlumaXuiDocumentStatus* s)
 { assert(o==9&&g==7&&m==4&&t==100);s->token=t;s->state=4;s->reason=0;return 0; }
+int dluma_xui_document_service_source(uint64_t o,uint32_t g,uint32_t m,uint64_t t,char path[DLUMA_XUI_DOCUMENT_PATH_CAPACITY])
+{ assert(o==9&&g==7&&m==4&&t==100);memcpy(path,"hud/b.xui",10);return DLUMA_XUI_DOCUMENT_OK; }
 int dluma_xui_document_service_restore(uint64_t o,uint32_t g,uint32_t m,uint64_t t) { (void)o;(void)g;(void)m;return t==100?0:1; }
 int dluma_xui_document_service_cancel(uint64_t o,uint32_t g,uint32_t m,uint64_t t) { return dluma_xui_document_service_restore(o,g,m,t); }
 DlumaTextureSwapResult dluma_texture_service_begin(uint64_t o,uint32_t g,uint32_t m,const DlumaTextureSwapPair* p,unsigned n,uint64_t* t)
@@ -32,6 +34,14 @@ int main(void)
  doc.original_document=view("hud/a.xui");doc.replacement_document=view("hud/b.xui");
  assert(dluma_game_document_invoke(&owner,14009,&doc,&out)==DLUMA_STATUS_OK && out.token==100 && doc_calls==1);
  token.token=100;assert(dluma_game_document_invoke(&owner,14011,&token,&ds)==DLUMA_STATUS_OK && ds.token==100 && ds.state==4);
+ {
+    DlumaXuiDocumentSourceResult result={0};char path[10]="untouched";
+    result.path.data=path;result.path.capacity=9;
+    assert(dluma_game_document_invoke(&owner,14020,&token,&result)==DLUMA_STATUS_INSUFFICIENT_BUFFER);
+    assert(result.path.required==10 && !strcmp(path,"untouched"));
+    result.path.capacity=sizeof(path);
+    assert(dluma_game_document_invoke(&owner,14020,&token,&result)==DLUMA_STATUS_OK && !strcmp(path,"hud/b.xui"));
+ }
  assert(dluma_game_document_invoke(&owner,14010,&token,&boolean)==DLUMA_STATUS_OK && boolean.value==1);
  doc.original_document.data="a\0b";doc.original_document.size=3;
  assert(dluma_game_document_invoke(&owner,14009,&doc,&out)==DLUMA_STATUS_INVALID_ARGUMENT && doc_calls==1);

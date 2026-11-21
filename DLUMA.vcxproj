@@ -95,7 +95,7 @@
       <MapFileName>$(DlumaLoaderMapPath)</MapFileName>
       <DataExecutionPrevention>true</DataExecutionPrevention>
       <RandomizedBaseAddress>true</RandomizedBaseAddress>
-      <AdditionalOptions>/HIGHENTROPYVA /GUARD:CF /PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/INCLUDE:dluma_pause_xui_augment /HIGHENTROPYVA /GUARD:CF /PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
@@ -154,6 +154,7 @@
     <ClCompile Include="src\dlw_editor_presence.c" />
     <ClCompile Include="src\dlw_editor_presence_core.c" />
     <ClCompile Include="src\dlw_editor_host.c" />
+    <ClCompile Include="src\dlw_editor_respawn_export.c" />
     <ClCompile Include="src\dlw_editor_ui.c" />
     <ClCompile Include="src\dlw_editor_splash.c" />
     <ClCompile Include="src\dlw_editor_theme.c" />
@@ -235,6 +236,7 @@
     <ClCompile Include="src\core\dlw_mod_manifest.c" />
     <ClCompile Include="src\core\dlw_mod_package_runtime.c" />
     <ClCompile Include="src\core\dlw_quest_phase.c" />
+    <ClCompile Include="src\core\dlw_chapter_core.c" />
     <ClCompile Include="src\dlw_quest_phase_runtime.c" />
     <ClCompile Include="src\dlw_quest_phase_player.c" />
     <ClCompile Include="src\dlw_boss_actions.c" />
@@ -245,9 +247,19 @@
     <ClCompile Include="src\dlw_quest_editor.c" />
     <ClCompile Include="src\dlw_quest_authoring.c" />
     <ClCompile Include="src\core\dlw_mod_owner.c" />
+    <ClCompile Include="src\core\dlw_character_transition.c" />
+    <ClCompile Include="src\core\dlw_character_levels.c" />
     <ClCompile Include="src\core\dlw_runtime_tree.c" />
     <ClCompile Include="src\bindings\dlw_player_variables_binding.c" />
     <ClCompile Include="src\game\dlw_game_backend.c" />
+    <ClCompile Include="src\game\dlw_character_state_store.c" />
+    <ClCompile Include="src\game\dlw_checkpoint_store.c" />
+    <ClCompile Include="src\game\dlw_chapter_context.c" />
+    <ClCompile Include="src\game\dlw_chapter_writer.c" />
+    <ClCompile Include="src\game\dlw_game_export_call.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+    </ClCompile>
     <ClCompile Include="src\game\dlw_game_host_context.c" />
     <ClCompile Include="src\game\dlw_hud_surface_service.c" />
     <ClCompile Include="src\game\dlw_hud_visibility_service.c" />
@@ -281,6 +293,8 @@
     <ClCompile Include="src\game\dlw_mod_handler_service.c" />
     <ClCompile Include="src\game\dlw_ui_surface_backend.c" />
     <ClCompile Include="src\game\dlw_player_service.c" />
+    <ClCompile Include="src\game\dlw_player_appearance.c" />
+    <ClCompile Include="src\game\dlw_player_appearance_native.c" />
     <ClCompile Include="src\hosts\dlw_managed_host.c" />
     <ClCompile Include="src\dlw_native_mod_config.c" />
     <ClCompile Include="src\dlw_lua_runtime.c" />
@@ -290,6 +304,15 @@
     <ClCompile Include="src\core\dlw_engine_script_bootstrap.c" />
     <ClCompile Include="src\dlw_companion_archive.c" />
     <ClCompile Include="src\game\dlw_media_service.c" />
+    <ClCompile Include="src\game\dlw_music_sequence.c" />
+    <ClCompile Include="src\game\dlw_music_scr.c" />
+    <ClCompile Include="src\game\dlw_music_scr_native.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+      <ExceptionHandling>false</ExceptionHandling>
+      <RuntimeTypeInfo>false</RuntimeTypeInfo>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+    </ClCompile>
+    <ClCompile Include="src\game\dlw_music_sensor.c" />
     <ClCompile Include="src\game\dlw_quest_phase_service.c" />
     <ClCompile Include="src\dlw_native_gameplay.c" />
     <ClCompile Include="src\dlw_native_mods.c" />
@@ -310,6 +333,16 @@
     <ClCompile Include="src\dlw_frontend_error_core.c" />
     <ClCompile Include="src\dlw_orderly_close_core.c" />
     <ClCompile Include="src\dlw_ui.c" />
+    <ClCompile Include="src\dlw_pause_xui_preload.cpp">
+      <CompileAs>CompileAsCpp</CompileAs><ExceptionHandling>false</ExceptionHandling>
+      <RuntimeTypeInfo>false</RuntimeTypeInfo><LanguageStandard>stdcpp17</LanguageStandard>
+    </ClCompile>
+    <ClCompile Include="src\dlw_pause_xui.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+      <ExceptionHandling>false</ExceptionHandling>
+      <RuntimeTypeInfo>false</RuntimeTypeInfo>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+    </ClCompile>
     <ClCompile Include="src\dlw_util.c" />
     <ClCompile Include="src\dlw_workshop.c" />
     <ClCompile Include="src\dlw_workshop_menu.c" />
@@ -1088,6 +1121,8 @@
     <ClInclude Include="src\core\dlw_editor_missing_asset_probe_guard.h" />
     <ClInclude Include="src\core\dlw_editor_model_animation_guard.h" />
     <ClInclude Include="src\core\dlw_capability_registry.h" />
+    <ClInclude Include="src\core\dlw_character_transition.h" />
+    <ClInclude Include="src\core\dlw_character_levels.h" />
     <ClInclude Include="src\core\dlw_mod_owner.h" />
     <ClInclude Include="src\core\dlw_quest_phase.h" />
     <ClInclude Include="src\dlw_quest_phase_runtime.h" />
@@ -1115,6 +1150,10 @@
     <ClInclude Include="src\game\dlw_texture_swap_native.h" />
     <ClInclude Include="src\game\dlw_game_host_context.h" />
     <ClInclude Include="src\game\dlw_player_service.h" />
+    <ClInclude Include="src\game\dlw_character_state_store.h" />
+    <ClInclude Include="src\game\dlw_checkpoint_store.h" />
+    <ClInclude Include="src\game\dlw_player_appearance.h" />
+    <ClInclude Include="src\game\dlw_player_appearance_native.h" />
     <ClInclude Include="src\game\dlw_game_types.h" />
     <ClInclude Include="src\hosts\dlw_managed_host.h" />
     <ClInclude Include="src\generated\dluma_api_catalog.generated.h" />
@@ -1135,6 +1174,10 @@
     <ClInclude Include="src\dlw_player_media_adapter.h" />
     <ClInclude Include="src\dlw_companion_archive.h" />
     <ClInclude Include="src\game\dlw_media_service.h" />
+    <ClInclude Include="src\game\dlw_music_sequence.h" />
+    <ClInclude Include="src\game\dlw_music_scr.h" />
+    <ClInclude Include="src\game\dlw_music_scr_native.h" />
+    <ClInclude Include="src\game\dlw_music_sensor.h" />
     <ClInclude Include="src\dlw_native_gameplay.h" />
     <ClInclude Include="src\dlw_native_mods.h" />
     <ClInclude Include="src\dlw_quest_hud.h" />

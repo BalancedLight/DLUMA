@@ -20,6 +20,9 @@
 #include "dlw_editor_wiki.h"
 #include "dlw_editor_source_control_host.h"
 
+int dluma_editor_respawn_export_start(void);
+void dluma_editor_respawn_export_stop(void);
+
 #define DLUMA_EDITOR_CALLBACK_THREAD_CAPACITY 256U
 
 typedef struct DlumaEditorCallbackThread {
@@ -238,6 +241,8 @@ int dluma_editor_host_start(void)
         return 0;
     }
     dluma_load_config();
+    if (!dluma_editor_respawn_export_start())
+        dluma_log_line("WARN", "editor_respawn_export_fix_unavailable");
     ui_started = dluma_editor_ui_start();
     if (!ui_started)
         dluma_log_line("WARN", "Editor window service could not start.");
@@ -448,6 +453,7 @@ static DWORD WINAPI dluma_editor_host_shutdown_worker(LPVOID context)
     ULONGLONG started = GetTickCount64();
     int graph_stopped = 0, presence_stopped = 0, theme_stopped = 0, ui_stopped = 0, wiki_stopped = 0, git_stopped = 0;
     (void)context;
+    dluma_editor_respawn_export_stop();
     (void)dluma_editor_animation_refresh_watcher_stop();
     while (GetTickCount64() - started < 5000ULL) {
         if (!graph_stopped) graph_stopped = dluma_editor_quest_graph_bridge_stop();

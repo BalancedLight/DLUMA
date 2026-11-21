@@ -384,50 +384,9 @@ public static partial class PxslParser
         token.Equals("pre", StringComparison.OrdinalIgnoreCase) ||
         token.Equals("post", StringComparison.OrdinalIgnoreCase);
 
-    private static IReadOnlyList<string> Tokenize(string text)
-    {
-        var tokens = new List<string>();
-        var token = new StringBuilder();
-        var quoted = false;
-        var angleDepth = 0;
-        for (var index = 0; index < text.Length; ++index)
-        {
-            var character = text[index];
-            if (character == '"' && angleDepth == 0)
-            {
-                quoted = !quoted;
-                token.Append(character);
-                continue;
-            }
-            if (!quoted && index + 1 < text.Length && character == '<' && text[index + 1] == '<')
-            {
-                angleDepth++;
-                token.Append("<<");
-                index++;
-                continue;
-            }
-            if (!quoted && angleDepth > 0 && index + 1 < text.Length && character == '>' && text[index + 1] == '>')
-            {
-                angleDepth--;
-                token.Append(">>");
-                index++;
-                continue;
-            }
-            if (!quoted && angleDepth == 0 && char.IsWhiteSpace(character))
-            {
-                if (token.Length > 0)
-                {
-                    tokens.Add(token.ToString());
-                    token.Clear();
-                }
-                continue;
-            }
-            token.Append(character);
-        }
-        if (token.Length > 0)
-            tokens.Add(token.ToString());
-        return tokens;
-    }
+    private static IReadOnlyList<string> Tokenize(string text) =>
+        PxslSourceTokenizer.Tokenize(text, new PxslTextSpan(0, 0, 1, 1), Encoding.UTF8)
+            .Select(token => token.Text).ToArray();
 
     private static DecodedLines DecodeLines(
         string text,

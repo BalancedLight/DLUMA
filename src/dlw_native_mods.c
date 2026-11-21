@@ -2562,6 +2562,28 @@ static int dluma_native_mod_handler_sink(void* user, const DlumaModHandlerEventV
     return status == DLUMA_STATUS_OK;
 }
 
+/* Only SDK accesses with corresponding project/map switches are filtered.
+ * Native modules can execute arbitrary code outside the SDK. */
+static DWORD dluma_native_access_policy_bit(unsigned int access_id)
+{
+    switch (access_id) {
+    case DLUMA_ACCESS_GAME_READ: return DLUMA_LOCAL_LUA_POLICY_GAME_READ;
+    case DLUMA_ACCESS_PLAYER_READ: return DLUMA_LOCAL_LUA_POLICY_PLAYER_READ;
+    case DLUMA_ACCESS_WORLD_QUERY: return DLUMA_LOCAL_LUA_POLICY_WORLD_QUERY;
+    case DLUMA_ACCESS_WORLD_WRITE: return DLUMA_LOCAL_LUA_POLICY_WORLD_WRITE;
+    case DLUMA_ACCESS_EVENTS_SENSOR: return DLUMA_LOCAL_LUA_POLICY_EVENTS_SENSOR;
+    case DLUMA_ACCESS_EVENTS_INTERACT: return DLUMA_LOCAL_LUA_POLICY_EVENTS_INTERACT;
+    case DLUMA_ACCESS_EVENTS_ENEMY_KILLED: return DLUMA_LOCAL_LUA_POLICY_EVENTS_ENEMY_KILLED;
+    case DLUMA_ACCESS_UI_OVERLAY: return DLUMA_LOCAL_LUA_POLICY_UI_OVERLAY;
+    case DLUMA_ACCESS_AUDIO_PLAY: return DLUMA_LOCAL_LUA_POLICY_AUDIO_PLAY;
+    case DLUMA_ACCESS_QUEST_WRITE: return DLUMA_LOCAL_LUA_POLICY_QUEST_WRITE;
+    case DLUMA_ACCESS_STORAGE_MOD: return DLUMA_LOCAL_LUA_POLICY_STORAGE_MOD;
+    case DLUMA_ACCESS_QUEST_PHASE_HANDLE: return DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_HANDLE;
+    case DLUMA_ACCESS_QUEST_PHASE_OBSERVE: return DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_OBSERVE;
+    default: return 0;
+    }
+}
+
 static int dluma_native_api_initialize_entry(
     DlumaNativeModEntry* entry,
     DWORD lifecycle_epoch,
@@ -2571,6 +2593,8 @@ static int dluma_native_api_initialize_entry(
     DlumaModOwnerDefinition definition;
     DlumaGameHostContextDefinition host_definition;
     const DlumaModManifest* manifest;
+    uint32_t allowed_access[DLUMA_MOD_MANIFEST_MAX_ACCESS];
+    unsigned int i, allowed_count = 0;
     if (!entry || !callbacks || !entry->package.valid ||
         entry->package.manifest.language !=
             DLUMA_MOD_LANGUAGE_NATIVE)
@@ -2589,8 +2613,14 @@ static int dluma_native_api_initialize_entry(
     definition.stable_id.data = entry->snapshot.id;
     definition.stable_id.size =
         (uint64_t)strlen(entry->snapshot.id);
-    definition.access_ids = manifest->access_ids;
-    definition.access_count = manifest->access_count;
+    for (i = 0; i < manifest->access_count; ++i) {
+        DWORD bit = dluma_native_access_policy_bit(manifest->access_ids[i]);
+        if (manifest->scope == DLUMA_SCOPE_GLOBAL || !bit ||
+            (g_dluma.config.lua_local_permission_policy & bit))
+            allowed_access[allowed_count++] = manifest->access_ids[i];
+    }
+    definition.access_ids = allowed_access;
+    definition.access_count = allowed_count;
     definition.max_handles = 256U;
     definition.max_subscriptions = 128U;
     definition.max_timers = 128U;
@@ -3895,6 +3925,38 @@ void dluma_native_mods_resume_frontend_after_exit(void)
     dluma_atomic_exchange(&g_dluma_native_map_exit_frozen,0);
 }
 
+int dluma_native_project_permission_preflight(
+    const WCHAR* project_root, const char* map_name,
+    DWORD* disabled_policy_bits)
+{
+    unsigned int i, j;
+    DWORD disabled = 0;
+    if (!disabled_policy_bits) return 0;
+    *disabled_policy_bits = 0;
+    if (!project_root || !project_root[0])
+        return 0;
+    if (dluma_atomic_compare_exchange(&g_dluma_native_mods.lock, 1, 0))
+        return 0;
+    for (i = 0; i < g_dluma_native_mods.count; ++i) {
+        const DlumaNativeModEntry* entry = &g_dluma_native_mods.entries[i];
+        const DlumaModManifest* manifest = &entry->package.manifest;
+        if (!entry->package.valid || !entry->snapshot.post_init_succeeded ||
+            entry->lifecycle_phase != DLUMA_NATIVE_PHASE_READY ||
+            dluma_wstricmp(entry->project_root, project_root) != 0 ||
+            (manifest->scope != DLUMA_SCOPE_PROJECT &&
+             manifest->scope != DLUMA_SCOPE_MAP) ||
+            (manifest->scope == DLUMA_SCOPE_MAP && map_name && map_name[0] &&
+             dluma_stricmp(manifest->map, map_name) != 0))
+            continue;
+        for (j = 0; j < manifest->access_count; ++j)
+            disabled |= dluma_native_access_policy_bit(manifest->access_ids[j]) &
+                ~g_dluma.config.lua_local_permission_policy;
+    }
+    dluma_native_unlock();
+    *disabled_policy_bits = disabled;
+    return 1;
+}
+
 void dluma_native_mods_activate_scope(
     const WCHAR* project_root,
     const char* project_name,
@@ -4312,7 +4374,7 @@ static void dluma_native_finish_pending_cleanup(
     dluma_native_unlock();
 }
 
-void dluma_native_mods_prepare_game_frame(void)
+void dluma_native_mods_prepare_game_frame(DlumaGameCapabilitySample* sample)
 {
     if(g_dluma_native_map_exit_frozen)return;
     unsigned int index;
@@ -4329,7 +4391,7 @@ void dluma_native_mods_prepare_game_frame(void)
         /* Scope callbacks precede event dispatch. Rebind before either can
          * call the API, and refresh adapters that became ready after load. */
         entry->api_owner.game_thread_id = GetCurrentThreadId();
-        dluma_game_backend_prepare_capabilities(&entry->api_capabilities);
+        dluma_game_backend_prepare_frame_capabilities(&entry->api_capabilities, sample);
         dluma_game_host_context_prepare_capabilities(
             &entry->api_host, &entry->api_capabilities);
     }
@@ -4555,9 +4617,12 @@ void dluma_native_mods_shutdown_chain(HMODULE original_gamedll,
             dluma_native_scope_string(active_map);
         if (loader_callbacks_drained && api) {
             __try {
-                if (post_init_succeeded && scope_active)
+                if (post_init_succeeded && scope_active) {
                     callbacks.scope_deactivated(api, &activation);
+                    dluma_log_pair("INFO", "native_scope_deactivation_returned", id);
+                }
                 callbacks.shutdown(api, DLUMA_STOP_SHUTDOWN);
+                dluma_log_pair("INFO", "native_shutdown_returned", id);
             }
             __except(1) { raised = 1; }
             dluma_mod_owner_begin_revoke(api_owner);
@@ -4565,6 +4630,8 @@ void dluma_native_mods_shutdown_chain(HMODULE original_gamedll,
                 &g_dluma_native_mods.entries[index].api_host);
             dluma_mod_owner_finish_revoke(api_owner);
             owner_drained = 1;
+        } else {
+            dluma_log_pair("WARN", "native_shutdown_withheld", id);
         }
         dluma_native_lock();
         if (index < g_dluma_native_mods.count &&

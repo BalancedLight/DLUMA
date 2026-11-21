@@ -114,6 +114,15 @@ static int dluma_mhs_resolve(const char* mod_id, const char* handler_id,
     return dluma_quest_phase_service_resolve_named(mod_id, handler_id, map_generation,
         owner_id, owner_generation, registration_token);
 }
+int dluma_mod_handler_service_route_is_registered(const char *mod_id,
+    const char *handler_id, uint32_t map_generation)
+{
+    uint64_t owner_id, token;
+    uint32_t owner_generation;
+    if (!mod_id || !handler_id || !map_generation) return 0;
+    return dluma_mhs_resolve(mod_id, handler_id, map_generation,
+                             &owner_id, &owner_generation, &token);
+}
 static int dluma_mhs_copy_context(char* output, unsigned int capacity, const char* value)
 {
     unsigned int index = 0;

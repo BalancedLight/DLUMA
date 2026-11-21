@@ -35,11 +35,6 @@ typedef char DlumaDiscordUiVisibilityBitsMustMatch[
 #define DLUMA_DISCORD_RETRY_MAX_MS 30000ULL
 #define DLUMA_DISCORD_WORKER_WAIT_MS 25U
 #define DLUMA_DISCORD_SHUTDOWN_TIMEOUT_MS 4000U
-#define DLUMA_DISCORD_DEVTOOLS_GAMEDLL_TIMESTAMP 0x623397AAUL
-#define DLUMA_DISCORD_DEVTOOLS_GAMEDLL_IMAGE_SIZE 0x02082000UL
-#define DLUMA_DISCORD_GAMEDI_FRAME_SUBOBJECT_OFFSET 0x10U
-#define DLUMA_DISCORD_GAMEDI_PAUSE_FLAGS_OFFSET 0x880U
-#define DLUMA_DISCORD_GAMEDI_PAUSE_MASK 0x1U
 #define DLUMA_DISCORD_IMAGE_FILE_MACHINE_AMD64 0x8664U
 #define DLUMA_DISCORD_IMAGE_FILE_DLL 0x2000U
 
@@ -93,6 +88,7 @@ typedef struct DlumaDiscordController {
     ULONGLONG next_retry_ms;
     ULONGLONG retry_delay_ms;
     ULONGLONG observed_callback_sequence;
+    ULONGLONG last_observation_ms;
     unsigned int host_kind;
     DlumaDiscordActivityV1 last_published;
     unsigned char last_published_valid;
@@ -209,7 +205,7 @@ static void dluma_discord_format_version(
     char format[DLUMA_DISCORD_ACTIVITY_TEXT_CAPACITY];
     format[0] = 0;
     placeholder.token = "{version}";
-    placeholder.value = DLUMA_VERSION;
+    placeholder.value = DLUMA_DISPLAY_VERSION;
     dluma_discord_localized(
         format_key, format_fallback,
         format, DLUMA_ARRAY_COUNT(format));
@@ -843,77 +839,6 @@ static void dluma_discord_build_menu_activity(
         activity->large_text, DLUMA_ARRAY_COUNT(activity->large_text));
 }
 
-static int dluma_discord_module_identity(
-    HMODULE module, DWORD* timestamp_out, DWORD* size_out)
-{
-    const BYTE* base = (const BYTE*)module;
-    DWORD nt;
-    if (!module || !dluma_is_readable(base, 0x100U) ||
-        base[0] != 'M' || base[1] != 'Z')
-        return 0;
-    nt = *(const DWORD*)(base + 0x3CU);
-    if (nt > 0x10000000UL ||
-        !dluma_is_readable(base + nt, 0x100U) ||
-        *(const DWORD*)(base + nt) != 0x00004550UL)
-        return 0;
-    if (timestamp_out) *timestamp_out = *(const DWORD*)(base + nt + 8U);
-    if (size_out) *size_out = *(const DWORD*)(base + nt + 24U + 56U);
-    return 1;
-}
-
-static int dluma_discord_pause_state(
-    void* game_subobject, int* paused_out)
-{
-    static const BYTE frame_prefix[16] = {
-        0x48, 0x8B, 0xC4, 0x55, 0x57, 0x48, 0x8D, 0xA8,
-        0x18, 0xFF, 0xFF, 0xFF, 0x48, 0x81, 0xEC, 0xD8
-    };
-    DlumaEngineState* state = &g_dluma.engine;
-    BYTE* primary;
-    DWORD timestamp = 0;
-    DWORD image_size = 0;
-    DWORD flags;
-    if (paused_out) *paused_out = 0;
-    if (!paused_out || !game_subobject || !state->ready ||
-        (ULONG_PTR)game_subobject <
-            DLUMA_DISCORD_GAMEDI_FRAME_SUBOBJECT_OFFSET ||
-        !state->game_frame_hooked || state->game_frame_stopping ||
-        game_subobject != dluma_engine_game_frame_route_subobject(state) ||
-        !dluma_engine_game_frame_dispatch_active_on_current_thread(state) ||
-        !dluma_engine_game_frame_hook_owned(state) ||
-        !dluma_discord_module_identity(
-            state->game_frame_module, &timestamp, &image_size) ||
-        timestamp != DLUMA_DISCORD_DEVTOOLS_GAMEDLL_TIMESTAMP ||
-        image_size != DLUMA_DISCORD_DEVTOOLS_GAMEDLL_IMAGE_SIZE ||
-        !state->game_frame_original ||
-        !dluma_is_readable(
-            state->game_frame_original, sizeof(frame_prefix)) ||
-        memcmp(
-            state->game_frame_original,
-            frame_prefix, sizeof(frame_prefix)) != 0 ||
-        !state->game_frame_vtable_slot ||
-        !state->game_frame_expected_primary_vtable ||
-        !state->game_frame_expected_subobject_vtable)
-        return 0;
-    primary = (BYTE*)game_subobject -
-        DLUMA_DISCORD_GAMEDI_FRAME_SUBOBJECT_OFFSET;
-    if (!dluma_is_readable(
-            primary,
-            DLUMA_DISCORD_GAMEDI_PAUSE_FLAGS_OFFSET + sizeof(DWORD)) ||
-        *(void**)primary != state->game_frame_expected_primary_vtable ||
-        *(void**)game_subobject !=
-            state->game_frame_expected_subobject_vtable)
-        return 0;
-    __try {
-        flags = *(const DWORD*)(
-            primary + DLUMA_DISCORD_GAMEDI_PAUSE_FLAGS_OFFSET);
-    } __except (1) {
-        return 0;
-    }
-    *paused_out = (flags & DLUMA_DISCORD_GAMEDI_PAUSE_MASK) != 0;
-    return 1;
-}
-
 static void dluma_discord_project_basename(
     const WCHAR* path, char* output, unsigned int capacity)
 {
@@ -1132,7 +1057,7 @@ static unsigned int dluma_discord_build_gameplay_activity(
         activity->state, DLUMA_ARRAY_COUNT(activity->state),
         snapshot->secondary_text);
 
-    pause_known = dluma_discord_pause_state(game_subobject, &paused);
+    pause_known = dluma_engine_game_frame_pause_state(game_subobject, &paused);
     if (pause_known) {
         snapshot->flags |= DLUMA_PRESENCE_PAUSE_KNOWN;
         if (paused) snapshot->flags |= DLUMA_PRESENCE_PAUSED;
@@ -1335,11 +1260,15 @@ void dluma_discord_presence_game_thread_tick(
     if (!dluma_discord_presence_is_enabled() &&
         !dluma_steam_presence_is_enabled())
         return;
+    now_ms = GetTickCount64();
+    if (g_dluma_discord.last_observation_ms &&
+        now_ms - g_dluma_discord.last_observation_ms < 100U)
+        return;
+    g_dluma_discord.last_observation_ms = now_ms;
     memset(&level, 0, sizeof(level));
     memset(&session_level, 0, sizeof(session_level));
     memset(&observed, 0, sizeof(observed));
     memset(&observed_snapshot, 0, sizeof(observed_snapshot));
-    now_ms = GetTickCount64();
     active_level_positive =
         dluma_read_game_thread_level_snapshot(&level) &&
         level.query_succeeded && level.level_interface &&

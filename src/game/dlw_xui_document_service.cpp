@@ -69,7 +69,7 @@ DWORD WINAPI Prepare(void* value)
 {
  auto* work=static_cast<Work*>(value);DlumaXuiDocumentBackend prepared={};HANDLE root=INVALID_HANDLE_VALUE;
  DlumaXuiDocumentOps ops={work,AcquireProject,dluma_xui_document_source_compatible,dluma_xui_document_source_release,
-  dluma_xui_document_native_current,dluma_xui_document_native_snapshot,dluma_xui_document_native_rebuild};
+  dluma_xui_document_native_current,dluma_xui_document_native_snapshot,dluma_xui_document_native_rebuild,dluma_xui_document_native_prepare_restore,dluma_xui_document_native_verify};
  dluma_xui_document_initialize(&prepared,&ops);
  if(ProjectRoot(work,&root))(void)dluma_xui_document_prepare(&prepared,work->identity,work->original,work->replacement);
  else {prepared.identity=work->identity;prepared.state=DLUMA_XUI_DOCUMENT_FAILED;prepared.error=DLUMA_XUI_DOCUMENT_SOURCE_FAILED;}
@@ -98,7 +98,10 @@ extern "C" int dluma_xui_document_service_begin(uint64_t owner,uint32_t generati
  if(!work){ReleaseSRWLockExclusive(&g_lock);return DLUMA_XUI_DOCUMENT_SOURCE_FAILED;}
  work->identity={owner,++g_next_token,generation,map};CopyWide(work->project,project);CopyText(work->original,original);CopyText(work->replacement,replacement);
  if(!dluma_xui_document_native_bind(&work->identity)){HeapFree(GetProcessHeap(),0,work);ReleaseSRWLockExclusive(&g_lock);return DLUMA_XUI_DOCUMENT_UNAVAILABLE;}
- g_backend={};g_backend.identity=work->identity;g_backend.state=DLUMA_XUI_DOCUMENT_PREPARING;g_restore=g_cancel=false;g_destroyed_map=0;
+ // Until preparation succeeds, no native HUD mutation has occurred. Keep the
+ // original-valid invariant even if thread creation fails and owner cleanup
+ // arrives before another request; recovery must not call absent worker ops.
+ dluma_xui_document_initialize(&g_backend,nullptr);g_backend.identity=work->identity;g_backend.state=DLUMA_XUI_DOCUMENT_PREPARING;g_restore=g_cancel=false;g_destroyed_map=0;
  g_worker=CreateThread(nullptr,0,Prepare,work,0,nullptr);
  if(!g_worker){g_backend.state=DLUMA_XUI_DOCUMENT_FAILED;g_backend.error=DLUMA_XUI_DOCUMENT_SOURCE_FAILED;HeapFree(GetProcessHeap(),0,work);ReleaseSRWLockExclusive(&g_lock);return DLUMA_XUI_DOCUMENT_SOURCE_FAILED;}
  *token=g_backend.identity.token;ReleaseSRWLockExclusive(&g_lock);return DLUMA_XUI_DOCUMENT_OK;
@@ -110,6 +113,23 @@ extern "C" int dluma_xui_document_service_status(uint64_t owner,uint32_t generat
  if(!status)return DLUMA_XUI_DOCUMENT_INVALID;*status={};AcquireSRWLockShared(&g_lock);
  if(!Match(owner,generation,map,token)){ReleaseSRWLockShared(&g_lock);return DLUMA_XUI_DOCUMENT_INVALID;}
  *status={token,static_cast<uint32_t>(g_backend.state),static_cast<uint32_t>(g_backend.error)};ReleaseSRWLockShared(&g_lock);return DLUMA_XUI_DOCUMENT_OK;
+}
+extern "C" int dluma_xui_document_service_source(uint64_t owner,uint32_t generation,uint32_t map,
+    uint64_t token,char path[DLUMA_XUI_DOCUMENT_PATH_CAPACITY])
+{
+    if(!path) return DLUMA_XUI_DOCUMENT_INVALID;
+    path[0]=0;
+    AcquireSRWLockShared(&g_lock);
+    int result=DLUMA_XUI_DOCUMENT_OK;
+    if(!Match(owner,generation,map,token)) result=DLUMA_XUI_DOCUMENT_INVALID;
+    else if(g_destroyed_map==map || g_stopping) result=DLUMA_XUI_DOCUMENT_SCOPE_LOST;
+    else if(g_backend.entered || g_backend.state==DLUMA_XUI_DOCUMENT_RECOVERY_REQUIRED ||
+            g_backend.confirmed_source==DLUMA_XUI_SOURCE_UNKNOWN)
+        result=DLUMA_XUI_DOCUMENT_UNAVAILABLE;
+    else CopyText(path,g_backend.confirmed_source==DLUMA_XUI_SOURCE_ORIGINAL ?
+                       g_backend.original_name : g_backend.replacement_name);
+    ReleaseSRWLockShared(&g_lock);
+    return result;
 }
 extern "C" int dluma_xui_document_service_restore(uint64_t owner,uint32_t generation,uint32_t map,uint64_t token)
 {
@@ -129,13 +149,17 @@ extern "C" void dluma_xui_document_service_pump(void)
  // lock across them; such callbacks only append cancellation/restoration intent.
  if(!TryAcquireSRWLockExclusive(&g_lock))return;CloseWorker();
  if(g_worker||g_backend.entered||g_backend.state==DLUMA_XUI_DOCUMENT_PREPARING){ReleaseSRWLockExclusive(&g_lock);return;}
- DlumaXuiDocumentBackend operation=g_backend;bool restore=g_restore||(g_stopping&&operation.state!=DLUMA_XUI_DOCUMENT_RECOVERY_REQUIRED),cancel=g_cancel;
- bool execute=restore||cancel||operation.state==DLUMA_XUI_DOCUMENT_READY||operation.state==DLUMA_XUI_DOCUMENT_RELEASE_PENDING;
- bool needs_native=!operation.original_valid;
- if(!execute||(needs_native&&!dluma_xui_document_native_current(nullptr,&operation.identity))){ReleaseSRWLockExclusive(&g_lock);return;}
+ bool restore=g_restore||(g_stopping&&g_backend.state!=DLUMA_XUI_DOCUMENT_RECOVERY_REQUIRED),cancel=g_cancel;
+ bool execute=g_backend.verification_frames||restore||cancel||g_backend.state==DLUMA_XUI_DOCUMENT_READY||g_backend.state==DLUMA_XUI_DOCUMENT_RELEASE_PENDING;
+ bool needs_native=!g_backend.original_valid;
+ if(!execute||(needs_native&&!dluma_xui_document_native_current(nullptr,&g_backend.identity))){ReleaseSRWLockExclusive(&g_lock);return;}
+ DlumaXuiDocumentBackend operation=g_backend;
  if(restore)g_restore=false;if(cancel)g_cancel=false;
  g_backend.entered=1;g_backend.state=restore?DLUMA_XUI_DOCUMENT_RESTORING:cancel?g_backend.state:DLUMA_XUI_DOCUMENT_APPLYING;ReleaseSRWLockExclusive(&g_lock);
- if(restore)(void)dluma_xui_document_restore(&operation,operation.identity);
+ if(operation.verification_frames){
+     if(restore||cancel)operation.restore_requested=1;
+     (void)dluma_xui_document_verify(&operation);
+ } else if(restore)(void)dluma_xui_document_restore(&operation,operation.identity);
  else if(cancel)(void)dluma_xui_document_cancel(&operation,operation.identity);
  else if(operation.state==DLUMA_XUI_DOCUMENT_READY)(void)dluma_xui_document_apply(&operation);
  else (void)dluma_xui_document_release(&operation);

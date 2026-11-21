@@ -225,6 +225,7 @@ def test_on_frame_requires_positive_read_only_evidence_before_dispatch():
         "dluma_engine_query_startup_session_level_identity("
     )
     assert frontend_probe < standalone_gate < standalone_probe
+    assert "game_frame_standalone_start_latched" in probe[standalone_gate:standalone_probe]
     assert "game_frame_standalone_start_configured" in probe[
         standalone_gate:standalone_probe
     ]

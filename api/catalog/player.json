@@ -457,6 +457,117 @@
         "player_vehicle_state_contract",
         "player_vehicle_exact_build_gate"
       ]
+    },
+    {
+      "id": "player.list_appearances",
+      "ordinal": 13,
+      "status": "gated",
+      "capability": "player.appearance",
+      "access": [
+        "player.read"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaAppearanceListRequest",
+      "result": "DlumaAppearanceListResult",
+      "limits": {},
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "not_ready",
+        "insufficient_buffer"
+      ],
+      "documentation": "Lists a page of copied appearance entries for the local player.",
+      "adapters": {
+        "core": "dluma_game_player_list_appearances",
+        "lua": "dluma.player.list_appearances",
+        "csharp": "IModContext.Player.ListAppearances",
+        "c": "DlumaPlayerV1.list_appearances",
+        "cpp": "context.player().list_appearances"
+      },
+      "tests": [
+        "player_list_appearances_contract"
+      ]
+    },
+    {
+      "id": "player.get_appearance",
+      "ordinal": 14,
+      "status": "gated",
+      "capability": "player.appearance",
+      "access": [
+        "player.read"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaNoRequest",
+      "result": "DlumaAppearanceStateResult",
+      "limits": {},
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "not_ready",
+        "insufficient_buffer"
+      ],
+      "documentation": "Returns the copied current local-player appearance.",
+      "adapters": {
+        "core": "dluma_game_player_get_appearance",
+        "lua": "dluma.player.get_appearance",
+        "csharp": "IModContext.Player.GetAppearance",
+        "c": "DlumaPlayerV1.get_appearance",
+        "cpp": "context.player().get_appearance"
+      },
+      "tests": [
+        "player_get_appearance_contract"
+      ]
+    },
+    {
+      "id": "player.set_appearance",
+      "ordinal": 15,
+      "status": "gated",
+      "capability": "player.appearance_write",
+      "access": [
+        "world.write"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaAppearanceSetRequest",
+      "result": "DlumaAppearanceSetResult",
+      "limits": {},
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "not_ready",
+        "insufficient_buffer"
+      ],
+      "documentation": "Selects an available local-player appearance by character and name.",
+      "adapters": {
+        "core": "dluma_game_player_set_appearance",
+        "lua": "dluma.player.set_appearance",
+        "csharp": "IModContext.Player.SetAppearance",
+        "c": "DlumaPlayerV1.set_appearance",
+        "cpp": "context.player().set_appearance"
+      },
+      "tests": [
+        "player_set_appearance_contract"
+      ]
     }
   ]
 }

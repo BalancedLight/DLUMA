@@ -100,6 +100,11 @@ poll = function()
         local counts = current.kind == "textures" and
             (" ready=" .. tostring(ready_count) .. " assets=" .. tostring(asset_count)) or ""
         log(current.kind .. " state=" .. s.state .. " reason=" .. s.reason .. counts)
+        if current.kind == "document" and dluma.hud.document_source and (s.state == 4 or s.state == 6 or s.state == 7 or s.state == 8) then
+            local path, source_error = dluma.hud.document_source(current.token)
+            current.confirmed_source = path
+            log("document source=" .. tostring(path) .. " code=" .. tostring(source_error and source_error.code))
+        end
         current.last_state, current.last_reason = s.state, s.reason
         current.last_ready_count, current.last_asset_count = ready_count, asset_count
     end
@@ -108,12 +113,15 @@ poll = function()
     if done then
         local next_variant = current.next_variant
         local kind = current.kind
+        local confirmed = current.confirmed_source
         dluma.timer.cancel(current.timer); current = nil
         if next_variant then
             log("red restored; requesting green document")
             begin("document", next_variant)
         else
-            if kind == "document" then log("restoration confirmed; normal HUD")
+            if kind == "document" and dluma.hud.document_source and not confirmed then
+                log("document request cleared; no native rebuild confirmed")
+            elseif kind == "document" then log("restoration confirmed; normal HUD")
             else log("restoration confirmed; original flashback textures") end
         end
     elseif failed then
@@ -154,21 +162,124 @@ begin = function(kind, variant)
     if not token then log(kind .. " request failed: " .. tostring(err and err.code)); return end
     current = {kind=kind, token=token, ticks=0, variant=variant, next_variant=variant == "red" and "green" or nil}
     current.timer = dluma.timer.every(0.25, poll)
-    if not current.timer then log("status timer unavailable; requesting restore"); restore() end
+    if not current.timer then
+        current.next_variant = nil
+        log("status timer unavailable; requesting restore")
+        restore()
+    end
 end
 assert(mod:handle("document", function() log("run=document"); begin("document") end))
+local function objective_separator()
+    return dluma.xui.element("HUD.xui", "StackObjectives/HudTrackQuest/G_ContentSeparator")
+end
+assert(mod:handle("animation", function()
+    local node = assert(objective_separator())
+    local ok, err = node:play_animation("ShowHud")
+    log("authored ShowHud accepted=" .. tostring(ok) .. " code=" .. tostring(err and err.code))
+    if ok then log("authored starting tick=" .. tostring(node:get("animation_time"))) end
+end))
+assert(mod:handle("animation-stop", function()
+    local node = assert(objective_separator())
+    local before = node:get("animation_time")
+    local playing = node:get("animation_playing")
+    local stopped, err = node:stop_animation()
+    local after = node:get("animation_time")
+    log("authored stop accepted=" .. tostring(stopped) ..
+        " before=" .. tostring(before) .. " after=" .. tostring(after) ..
+        " was_playing=" .. tostring(playing) .. " playing=" .. tostring(node:get("animation_playing")) ..
+        " code=" .. tostring(err and err.code))
+    if stopped then
+        local repeated, repeat_error = node:stop_animation()
+        log("authored repeated stop accepted=" .. tostring(repeated) ..
+            " code=" .. tostring(repeat_error and repeat_error.code))
+    end
+end))
+assert(mod:handle("animation-status", function()
+    local node = assert(objective_separator())
+    local tick, err = node:get("animation_time")
+    log("authored later tick=" .. tostring(tick) .. " playing=" .. tostring(node:get("animation_playing")) .. " code=" .. tostring(err and err.code))
+end))
+local animation_speed_baseline
+local function restore_animation_speed()
+    if not animation_speed_baseline then return end
+    local node = assert(objective_separator())
+    local ok, err = node:set("animation_speed", animation_speed_baseline)
+    if report("animation speed restore", ok, err) then
+        log("animation speed restored=" .. tostring(node:get("animation_speed")))
+        animation_speed_baseline = nil
+    end
+end
+assert(mod:handle("animation-speed-slow", function()
+    if animation_speed_baseline then return end
+    local node = assert(objective_separator())
+    local original = node:get("animation_speed")
+    if type(original) ~= "number" or not (original > 0 and original <= 16) then
+        log("animation speed baseline unavailable")
+        return
+    end
+    if not report("animation speed play", node:play_animation("ShowHud")) then return end
+    animation_speed_baseline = original
+    if not report("animation speed set", node:set("animation_speed", 0.25)) then
+        restore_animation_speed()
+        return
+    end
+    log("animation speed slow start=" .. tostring(node:get("animation_time")) ..
+        " rate=" .. tostring(node:get("animation_speed")) .. " baseline=" .. tostring(original))
+end))
+assert(mod:handle("animation-speed-normal", function()
+    if animation_speed_baseline then return end
+    local node = assert(objective_separator())
+    if not report("animation speed replay", node:play_animation("ShowHud")) then return end
+    log("animation speed normal start=" .. tostring(node:get("animation_time")) ..
+        " rate=" .. tostring(node:get("animation_speed")))
+end))
+assert(mod:handle("animation-speed-sample", function()
+    local node = assert(objective_separator())
+    local mode = animation_speed_baseline and "slow" or "normal"
+    log("animation speed " .. mode .. " sample=" .. tostring(node:get("animation_time")) ..
+        " rate=" .. tostring(node:get("animation_speed")))
+    report("animation speed sample stop", node:stop_animation())
+    restore_animation_speed()
+end))
 assert(mod:handle("document-missing", function() log("run=document-missing"); begin("document", "missing") end))
 assert(mod:handle("textures-missing", function() log("run=textures-missing"); begin("textures", "missing") end))
 assert(mod:handle("document-controls", function() log("run=document-controls"); begin("document", "controls") end))
+local message_keys = {"Time_remaining", "Hud_ForceKill"}
+assert(mod:handle("random-message", function()
+    if not current or current.variant ~= "controls" or current.restoring then return end
+    local status = dluma.hud.document_status(current.token)
+    if not status or status.state ~= 4 then
+        log("message HUD is not ready")
+        restore()
+        return
+    end
+    local key = message_keys[math.random(#message_keys)]
+    local root = assert(dluma.xui.element("HUD.xui", "screen"))
+    local panel = assert(root:child("EffectPanel"))
+    local label = assert(panel:child("Label"))
+    local before, read_error = label:get("text")
+    if not report("message text before", before ~= nil, read_error) then restore(); return end
+    local ok, err = label:set("text_key", key)
+    if not report("message text", ok, err) then restore(); return end
+    local after, after_error = label:get("text")
+    if not report("message text after", after ~= nil, after_error) then restore(); return end
+    if after ~= "&" .. key .. "&" then
+        log("message text differs from stored key")
+        restore()
+        return
+    end
+    log("message text before=" .. before .. " after=" .. after)
+    log("message key confirmed=" .. key)
+end))
 assert(mod:handle("textures", function() log("run=textures"); begin("textures") end))
 assert(mod:handle("controls", function() log("run=controls"); effects(true) end))
-assert(mod:handle("reset", function() log("reset"); if current then current.next_variant = nil end; effects(false, true); restore() end))
+assert(mod:handle("reset", function() log("reset"); if current then current.next_variant = nil end; effects(false, true); restore(); restore_animation_speed() end))
 mod:on_config_changed(function(_, change)
     if change.key == "effects" then effects(change.value, true)
     elseif change.key == "document" or change.key == "textures" then
         if change.value then begin(change.key) elseif current and current.kind == change.key then current.next_variant = nil; restore() end
     end
 end)
-mod:on_map_unload(function() effects(false); if current then current.next_variant = nil; restore() end end)
-mod:on_unload(function() effects(false); if current then current.next_variant = nil; restore() end end)
+mod:on_map_unload(function() effects(false); if current then current.next_variant = nil; restore() end; restore_animation_speed() end)
+mod:on_unload(function() effects(false); if current then current.next_variant = nil; restore() end; restore_animation_speed() end)
 return mod

@@ -26,6 +26,10 @@ public enum DlumaCapabilityId : uint
     PlayerVitals = 22,
     /// <summary>Copied local-player vehicle state is available for the running exact build.</summary>
     PlayerVehicle = 23,
+    /// <summary>Copied local-player appearances can be listed and inspected.</summary>
+    PlayerAppearance = 24,
+    /// <summary>A local-player appearance can be selected.</summary>
+    PlayerAppearanceWrite = 25,
     /// <summary>Named sensor state and edge events are available.</summary>
     EventsSensor = 30,
     /// <summary>Validated interaction observations are available.</summary>
@@ -64,6 +68,8 @@ public enum DlumaCapabilityId : uint
     AudioMusicExclusive = 54,
     /// <summary>Exact-build restorable stock-music filter control is available.</summary>
     AudioMusicFilter = 55,
+    /// <summary>DLUMA sequences and one-shots over owner-bound companion cues are available.</summary>
+    AudioMusicSequence = 56,
     /// <summary>Validated native quest transitions are available.</summary>
     QuestsNative = 60,
     /// <summary>Manifest-declared custom quest phase providers and observers can receive copied local phase-entry events.</summary>
@@ -76,6 +82,8 @@ public enum DlumaCapabilityId : uint
     ActionsInfectionFlashback = 72,
     /// <summary>The authored flashback texture aliases can be replaced and restored.</summary>
     HudFlashbackTextures = 73,
+    /// <summary>Private experiment for calls to named game and engine scalar exports.</summary>
+    ActionsGameExports = 74,
     /// <summary>Typed manifest-declared mod configuration is available.</summary>
     ConfigurationMod = 80,
     /// <summary>Owner-isolated persistent scalar storage is available.</summary>
@@ -96,6 +104,105 @@ public enum DlumaOperationStatus
     /// <summary>The operation is removed.</summary>
     Removed,
 }
+
+/// <summary>A paged appearance catalog request.</summary>
+public readonly record struct DlumaAppearanceListRequest(
+    uint Offset,
+    bool IncludeUnavailable,
+    ulong Revision
+);
+
+/// <summary>A JSON array page and its catalog revision and continuation. Reason values: 0 none, 1 not_ready, 2 malformed_key, 3 not_found, 4 wrong_character, 5 ambiguous, 6 locked, 7 unavailable_entry, 8 unsupported_session, 9 stale_catalog, 10 uncertain.</summary>
+public readonly record struct DlumaAppearanceListResult(
+    DlumaCallResult Call,
+    string Rows,
+    ulong Revision,
+    uint NextOffset,
+    bool HasMore,
+    uint Reason
+);
+
+/// <summary>A JSON object describing the current appearance. Reason values: 0 none, 1 not_ready, 2 malformed_key, 3 not_found, 4 wrong_character, 5 ambiguous, 6 locked, 7 unavailable_entry, 8 unsupported_session, 9 stale_catalog, 10 uncertain.</summary>
+public readonly record struct DlumaAppearanceStateResult(
+    DlumaCallResult Call,
+    string State,
+    uint Reason
+);
+
+/// <summary>Selects an appearance by character and name.</summary>
+public readonly record struct DlumaAppearanceSetRequest(
+    string Character,
+    string Name
+);
+
+/// <summary>Reports whether the appearance changed and the outcome reason. Reason values: 0 none, 1 not_ready, 2 malformed_key, 3 not_found, 4 wrong_character, 5 ambiguous, 6 locked, 7 unavailable_entry, 8 unsupported_session, 9 stale_catalog, 10 uncertain.</summary>
+public readonly record struct DlumaAppearanceSetResult(
+    DlumaCallResult Call,
+    bool Changed,
+    uint Reason
+);
+
+/// <summary>Selects a live XUI timeline and its forward playback multiplier.</summary>
+public readonly record struct DlumaHudAnimationSpeedRequest(
+    string Screen,
+    string Target,
+    float Speed
+);
+
+/// <summary>Returns the live text element's stored UTF-8 string in a caller-owned buffer.</summary>
+public readonly record struct DlumaXuiTextResult(
+    DlumaCallResult Call,
+    string Text
+);
+
+/// <summary>The project-relative source of the last confirmed native rebuild for the caller's document transaction.</summary>
+public readonly record struct DlumaXuiDocumentSourceResult(
+    DlumaCallResult Call,
+    string Path
+);
+
+/// <summary>An ancestry selector and zero-based offset into its named direct children.</summary>
+public readonly record struct DlumaXuiChildrenRequest(
+    string Screen,
+    string Target,
+    uint Offset
+);
+
+/// <summary>A page of newline-delimited child IDs, count in this page and total count from the same live traversal.</summary>
+public readonly record struct DlumaXuiChildrenResult(
+    DlumaCallResult Call,
+    string Ids,
+    uint Count,
+    uint Total
+);
+
+/// <summary>Returns a copied XUI registration script name in a caller-owned UTF-8 buffer.</summary>
+public readonly record struct DlumaXuiRegisteredDocumentResult(
+    DlumaCallResult Call,
+    string ScriptName
+);
+
+/// <summary>Experimental game or engine export selected by exact name. Argument types are ASCII digits 1 to 7, and words carry the corresponding scalar bits in matching order.</summary>
+public readonly record struct DlumaGameExportRequest(
+    uint Module,
+    uint ResultType,
+    string ExportName,
+    string ArgumentTypes,
+    ulong Word0,
+    ulong Word1,
+    ulong Word2,
+    ulong Word3
+);
+
+/// <summary>Returns copied scalar bits and an outcome (0 refused, 1 returned, 2 uncertain after native entry).</summary>
+public readonly record struct DlumaGameExportResult(
+    DlumaCallResult Call,
+    uint Outcome,
+    uint Reason,
+    uint FaultCode,
+    uint Win32Error,
+    ulong Bits
+);
 
 /// <summary>A size-prefixed request with no payload.</summary>
 public readonly record struct DlumaNoRequest;
@@ -548,6 +655,48 @@ public readonly record struct DlumaHudFlashbackTextureRequest(
     uint Count
 );
 
+/// <summary>Defines a track in an owner-bound DLUMA preset.</summary>
+public readonly record struct DlumaMusicDefineTrackRequest(
+    string Preset,
+    ulong BankToken,
+    string Cue,
+    uint Phase,
+    uint FadeInMs,
+    uint FadeOutMs,
+    int LoopDelayMs,
+    int Repeats,
+    float Gain,
+    bool RandomStart
+);
+
+/// <summary>Controls an owner-bound DLUMA music sequence.</summary>
+public readonly record struct DlumaMusicSequenceCommandRequest(
+    string Preset,
+    uint Command,
+    uint Phase,
+    uint FadeOutMs
+);
+
+/// <summary>Plays a companion music cue with a mandatory timeout.</summary>
+public readonly record struct DlumaMusicOneShotRequest(
+    ulong BankToken,
+    string Cue,
+    uint TimeoutMs,
+    uint FadeInMs,
+    float Gain
+);
+
+/// <summary>Reports playback and a revision for transition polling.</summary>
+public readonly record struct DlumaMusicSequenceStateResult(
+    DlumaCallResult Call,
+    uint Phase,
+    uint Playback,
+    ulong PositionMs,
+    uint Revision,
+    bool ResumedBySeek,
+    bool Failed
+);
+
 /// <summary>Managed facade for dluma.core.v1.</summary>
 public interface ICoreApi
 {
@@ -609,6 +758,12 @@ public interface IPlayerApi
     DlumaBoolResult VariableReset(DlumaPlayerVariableRequest request);
     /// <summary>Returns copied local-player vehicle state without exposing an engine pointer.</summary>
     DlumaVehicleStateResult VehicleState(DlumaNoRequest request);
+    /// <summary>Lists a page of copied appearance entries for the local player.</summary>
+    DlumaAppearanceListResult ListAppearances(DlumaAppearanceListRequest request);
+    /// <summary>Returns the copied current local-player appearance.</summary>
+    DlumaAppearanceStateResult GetAppearance(DlumaNoRequest request);
+    /// <summary>Selects an available local-player appearance by character and name.</summary>
+    DlumaAppearanceSetResult SetAppearance(DlumaAppearanceSetRequest request);
 }
 
 /// <summary>Managed facade for dluma.events.v1.</summary>
@@ -680,6 +835,18 @@ public interface IAudioApi
     DlumaBoolResult MusicSetFilter(DlumaAudioFilterRequest request);
     /// <summary>Restores and releases an exclusive stock-music lease with bounded delayed resume.</summary>
     DlumaBoolResult MusicRelease(DlumaAudioMusicReleaseRequest request);
+    /// <summary>Defines an INTRO (1), MAIN (2), or END (3) cue in a DLUMA preset.</summary>
+    DlumaBoolResult MusicDefineTrack(DlumaMusicDefineTrackRequest request) =>
+        new(DlumaCallResult.Fail(DlumaStatus.Unavailable, new DlumaError("unsupported_capability", "This implementation does not provide the operation.")), default);
+    /// <summary>Starts (1), enters (2), leaves (3), changes phase (4), stops (5), or cancels only the one-shot (6).</summary>
+    DlumaBoolResult MusicCommand(DlumaMusicSequenceCommandRequest request) =>
+        new(DlumaCallResult.Fail(DlumaStatus.Unavailable, new DlumaError("unsupported_capability", "This implementation does not provide the operation.")), default);
+    /// <summary>Reports owner playback state for the game-frame polling backend.</summary>
+    DlumaMusicSequenceStateResult MusicSequenceState(DlumaNoRequest request) =>
+        new(DlumaCallResult.Fail(DlumaStatus.Unavailable, new DlumaError("unsupported_capability", "This implementation does not provide the operation.")), default, default, default, default, default, default);
+    /// <summary>Plays a single cue and restores interrupted music.</summary>
+    DlumaBoolResult MusicOneShot(DlumaMusicOneShotRequest request) =>
+        new(DlumaCallResult.Fail(DlumaStatus.Unavailable, new DlumaError("unsupported_capability", "This implementation does not provide the operation.")), default);
 }
 
 /// <summary>Managed facade for dluma.quests.v1.</summary>
@@ -698,6 +865,8 @@ public interface IActionsApi
     DlumaBoolResult ChainRun(DlumaNamedRequest request);
     /// <summary>Requests one stock infection flashback for the current local player. Success acknowledges the request, not a rendered image. A failure after the native call may be uncertain; do not automatically retry or immediately request another effect.</summary>
     DlumaBoolResult InfectionFlashback(DlumaNoRequest request);
+    /// <summary>Experimental private Developer Mode call to a named game or engine export with a caller-declared Windows x64 scalar ABI. A return acknowledges native completion, and a fault after entry leaves effects uncertain. Object pointers, member functions and forwarded exports are outside this first pass.</summary>
+    DlumaGameExportResult CallGameExport(DlumaGameExportRequest request);
 }
 
 /// <summary>Managed facade for dluma.configuration.v1.</summary>
@@ -775,9 +944,9 @@ public interface IHudApi
     DlumaBoolResult SetOpacity(DlumaHudOpacityRequest request);
     /// <summary>Immediately sets RGBA color on one uniquely selected authored IUIElementView. Other element types are rejected. Later game or animation updates can change the value. An internal error means the UI may have changed; do not automatically retry.</summary>
     DlumaBoolResult SetColor(DlumaHudColorRequest request);
-    /// <summary>Submits an ASCII localization key to one IUIText element using its existing localization callback. Success confirms submission, not that the key was found or displayed. An internal error means the UI may have changed; do not automatically retry.</summary>
+    /// <summary>Sets an ASCII localization key on an observed childless native text element in standalone Player. Success confirms the stored key on the same instance after its localization callback. A translation must exist in the active locale for the expected text to appear. An internal error means the UI may have changed; do not automatically retry.</summary>
     DlumaBoolResult SetTextKey(DlumaHudNamedRequest request);
-    /// <summary>Starts an authored named animation on one IUIElementTimeLine. The identifier must be printable ASCII and match the authored name. Success confirms engine acceptance, not visible playback. An internal error means the UI may have changed; do not automatically retry.</summary>
+    /// <summary>Starts at an authored named frame on an observed standalone Player timeline. The experimental adapter supports childless generic groups, images, and rectangles with named frames defined locally or inherited from their XUI template. It resolves the same element generation again between jumping and playing. A failure after the jump can be uncertain and must not be retried automatically.</summary>
     DlumaBoolResult StartAnimation(DlumaHudNamedRequest request);
     /// <summary>Requests an exclusive HUD document swap. Both files are project-relative data paths. Acceptance returns an owner-bound token; query its status to learn whether the swap was applied.</summary>
     DlumaTokenResult SwapDocument(DlumaHudDocumentSwapRequest request);
@@ -793,6 +962,22 @@ public interface IHudApi
     DlumaHudFlashbackTextureStatusResult FlashbackTextureStatus(DlumaTokenRequest request);
     /// <summary>Requests restoration of an owner-bound flashback texture request. Acknowledgment is not restoration; query status for the outcome.</summary>
     DlumaBoolResult RestoreFlashbackTextures(DlumaTokenRequest request);
+    /// <summary>Reads a copied scalar property from the live element resolved on the current game frame. Supports visible and, on the qualified Player profile, opacity, animation_playing, animation_time (native timeline tick), and animation_speed. A slash-separated target uses ancestry relative to the root; an ambiguous target is refused. Resolves again for every call and does not expose a native element pointer.</summary>
+    DlumaScalarResult GetProperty(DlumaHudNamedRequest request);
+    /// <summary>Copies position (relative x/y/z) or color (view r/g/b) from the resolved live XUI element on the qualified Player profile. Color requires a view element. The color getter does not return an alpha channel. No native pointer or retained receiver escapes the frame.</summary>
+    DlumaVec3Result GetVectorProperty(DlumaHudNamedRequest request);
+    /// <summary>Copies the script name registered for a currently resolved XUI screen. Accepts screen names other than HUD when the existing live resolver can resolve them. This is a registration identity, not XML, a file handle or the active replacement token. Check document_status separately for a swap.</summary>
+    DlumaXuiRegisteredDocumentResult GetRegisteredDocument(DlumaNamedRequest request);
+    /// <summary>Lists direct named children of a unique live selector. The page includes repeated IDs; selectors for duplicate siblings are ambiguous. Unaddressable names and unnamed nodes are omitted. Each call resolves a fresh tree, so do not carry a page offset across a rebuild.</summary>
+    DlumaXuiChildrenResult ListChildren(DlumaXuiChildrenRequest request);
+    /// <summary>Copies the project-relative source confirmed by the last native rebuild for this token. Successful rollback or restoration reports the original source. In-flight and uncertain rebuilds, preparation without application, foreign tokens, and departed maps yield an error.</summary>
+    DlumaXuiDocumentSourceResult DocumentSource(DlumaTokenRequest request);
+    /// <summary>Copies the stored text of a supported live text element on the qualified standalone Player profile. Localization markup is returned as stored; the API does not resolve a translation. Wrong classes and ambiguous paths are refused. The buffer requirement includes the terminating NUL.</summary>
+    DlumaXuiTextResult GetText(DlumaHudVisibilityRequest request);
+    /// <summary>Stops the current timeline on a supported standalone Player leaf element at its present tick. Success confirms the same observed instance is stopped at that tick. An already stopped qualified receiver succeeds without a native stop call. A failed confirmation after native entry is uncertain.</summary>
+    DlumaBoolResult StopAnimation(DlumaHudVisibilityRequest request);
+    /// <summary>Sets and confirms a positive forward playback multiplier up to 16 on the resolved standalone Player XUI timeline. The change applies to the live instance. Use the animation_speed read first when you need to restore the previous rate.</summary>
+    DlumaBoolResult SetAnimationSpeed(DlumaHudAnimationSpeedRequest request);
 }
 
 /// <summary>Managed facade for dluma.mod_handlers.v1.</summary>
@@ -876,7 +1061,7 @@ public static class DlumaApiCatalog
     /// <summary>The public DLUMA API version.</summary>
     public const string Version = "1.0";
     /// <summary>The SHA-256 of the canonical API catalog.</summary>
-    public const string Sha256 = "153F44193466F9658B78A8AAC9A70D96FEDBEF5622CC0A4F4B5747DA49050B01";
+    public const string Sha256 = "239CBF01DC5F0DE1B9BCA54CC47FCF5210EAE9C13DE048FE5EA78F3F24D01912";
     /// <summary>Every public operation in stable numeric order.</summary>
     public static IReadOnlyList<DlumaOperationDescriptor> Operations { get; } =
     [
@@ -1110,6 +1295,36 @@ public static class DlumaApiCatalog
             ["global", "project", "map"],
             "game",
             @"Returns copied local-player vehicle state without exposing an engine pointer."),
+        new(
+            3013u,
+            "player.list_appearances",
+            "player",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.PlayerAppearance,
+            ["player.read"],
+            ["global", "project", "map"],
+            "game",
+            @"Lists a page of copied appearance entries for the local player."),
+        new(
+            3014u,
+            "player.get_appearance",
+            "player",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.PlayerAppearance,
+            ["player.read"],
+            ["global", "project", "map"],
+            "game",
+            @"Returns the copied current local-player appearance."),
+        new(
+            3015u,
+            "player.set_appearance",
+            "player",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.PlayerAppearanceWrite,
+            ["world.write"],
+            ["global", "project", "map"],
+            "game",
+            @"Selects an available local-player appearance by character and name."),
         new(
             4001u,
             "events.update.subscribe",
@@ -1351,6 +1566,46 @@ public static class DlumaApiCatalog
             "game",
             @"Restores and releases an exclusive stock-music lease with bounded delayed resume."),
         new(
+            6014u,
+            "audio.music.define_track",
+            "audio",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.AudioMusicSequence,
+            ["audio.play"],
+            ["global", "project", "map"],
+            "game",
+            @"Defines an INTRO (1), MAIN (2), or END (3) cue in a DLUMA preset."),
+        new(
+            6015u,
+            "audio.music.command",
+            "audio",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.AudioMusicSequence,
+            ["audio.play"],
+            ["global", "project", "map"],
+            "game",
+            @"Starts (1), enters (2), leaves (3), changes phase (4), stops (5), or cancels only the one-shot (6)."),
+        new(
+            6016u,
+            "audio.music.sequence_state",
+            "audio",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.AudioMusicSequence,
+            ["audio.play"],
+            ["global", "project", "map"],
+            "game",
+            @"Reports owner playback state for the game-frame polling backend."),
+        new(
+            6017u,
+            "audio.music.one_shot",
+            "audio",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.AudioMusicSequence,
+            ["audio.play"],
+            ["global", "project", "map"],
+            "game",
+            @"Plays a single cue and restores interrupted music."),
+        new(
             7001u,
             "quests.advance_to_phase",
             "quests",
@@ -1390,6 +1645,16 @@ public static class DlumaApiCatalog
             ["project", "map"],
             "game",
             @"Requests one stock infection flashback for the current local player. Success acknowledges the request, not a rendered image. A failure after the native call may be uncertain; do not automatically retry or immediately request another effect."),
+        new(
+            8003u,
+            "actions.call_game_export",
+            "actions",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.ActionsGameExports,
+            ["world.write"],
+            ["project", "map"],
+            "game",
+            @"Experimental private Developer Mode call to a named game or engine export with a caller-declared Windows x64 scalar ABI. A return acknowledges native completion, and a fault after entry leaves effects uncertain. Object pointers, member functions and forwarded exports are outside this first pass."),
         new(
             9001u,
             "configuration.get",
@@ -1619,7 +1884,7 @@ public static class DlumaApiCatalog
             ["ui.overlay"],
             ["global", "project", "map"],
             "game",
-            @"Submits an ASCII localization key to one IUIText element using its existing localization callback. Success confirms submission, not that the key was found or displayed. An internal error means the UI may have changed; do not automatically retry."),
+            @"Sets an ASCII localization key on an observed childless native text element in standalone Player. Success confirms the stored key on the same instance after its localization callback. A translation must exist in the active locale for the expected text to appear. An internal error means the UI may have changed; do not automatically retry."),
         new(
             14008u,
             "hud.start_animation",
@@ -1629,7 +1894,7 @@ public static class DlumaApiCatalog
             ["ui.overlay"],
             ["global", "project", "map"],
             "game",
-            @"Starts an authored named animation on one IUIElementTimeLine. The identifier must be printable ASCII and match the authored name. Success confirms engine acceptance, not visible playback. An internal error means the UI may have changed; do not automatically retry."),
+            @"Starts at an authored named frame on an observed standalone Player timeline. The experimental adapter supports childless generic groups, images, and rectangles with named frames defined locally or inherited from their XUI template. It resolves the same element generation again between jumping and playing. A failure after the jump can be uncertain and must not be retried automatically."),
         new(
             14009u,
             "hud.swap_document",
@@ -1700,6 +1965,86 @@ public static class DlumaApiCatalog
             ["project", "map"],
             "game",
             @"Requests restoration of an owner-bound flashback texture request. Acknowledgment is not restoration; query status for the outcome."),
+        new(
+            14016u,
+            "hud.get_property",
+            "hud",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.HudVisibility,
+            ["ui.overlay"],
+            ["global", "project", "map"],
+            "game",
+            @"Reads a copied scalar property from the live element resolved on the current game frame. Supports visible and, on the qualified Player profile, opacity, animation_playing, animation_time (native timeline tick), and animation_speed. A slash-separated target uses ancestry relative to the root; an ambiguous target is refused. Resolves again for every call and does not expose a native element pointer."),
+        new(
+            14017u,
+            "hud.get_vector_property",
+            "hud",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.HudVisibility,
+            ["ui.overlay"],
+            ["global", "project", "map"],
+            "game",
+            @"Copies position (relative x/y/z) or color (view r/g/b) from the resolved live XUI element on the qualified Player profile. Color requires a view element. The color getter does not return an alpha channel. No native pointer or retained receiver escapes the frame."),
+        new(
+            14018u,
+            "hud.get_registered_document",
+            "hud",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.HudVisibility,
+            ["ui.overlay"],
+            ["global", "project", "map"],
+            "game",
+            @"Copies the script name registered for a currently resolved XUI screen. Accepts screen names other than HUD when the existing live resolver can resolve them. This is a registration identity, not XML, a file handle or the active replacement token. Check document_status separately for a swap."),
+        new(
+            14019u,
+            "hud.list_children",
+            "hud",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.HudVisibility,
+            ["ui.overlay"],
+            ["global", "project", "map"],
+            "game",
+            @"Lists direct named children of a unique live selector. The page includes repeated IDs; selectors for duplicate siblings are ambiguous. Unaddressable names and unnamed nodes are omitted. Each call resolves a fresh tree, so do not carry a page offset across a rebuild."),
+        new(
+            14020u,
+            "hud.document_source",
+            "hud",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.HudDocument,
+            ["ui.overlay"],
+            ["project", "map"],
+            "game",
+            @"Copies the project-relative source confirmed by the last native rebuild for this token. Successful rollback or restoration reports the original source. In-flight and uncertain rebuilds, preparation without application, foreign tokens, and departed maps yield an error."),
+        new(
+            14021u,
+            "hud.get_text",
+            "hud",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.HudVisibility,
+            ["ui.overlay"],
+            ["global", "project", "map"],
+            "game",
+            @"Copies the stored text of a supported live text element on the qualified standalone Player profile. Localization markup is returned as stored; the API does not resolve a translation. Wrong classes and ambiguous paths are refused. The buffer requirement includes the terminating NUL."),
+        new(
+            14022u,
+            "hud.stop_animation",
+            "hud",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.HudAnimation,
+            ["ui.overlay"],
+            ["global", "project", "map"],
+            "game",
+            @"Stops the current timeline on a supported standalone Player leaf element at its present tick. Success confirms the same observed instance is stopped at that tick. An already stopped qualified receiver succeeds without a native stop call. A failed confirmation after native entry is uncertain."),
+        new(
+            14023u,
+            "hud.set_animation_speed",
+            "hud",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.HudAnimation,
+            ["ui.overlay"],
+            ["global", "project", "map"],
+            "game",
+            @"Sets and confirms a positive forward playback multiplier up to 16 on the resolved standalone Player XUI timeline. The change applies to the live instance. Use the animation_speed read first when you need to restore the previous rate."),
         new(
             15001u,
             "mod_handlers.register",

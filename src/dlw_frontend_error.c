@@ -137,7 +137,7 @@ static void error_diagnostics(WCHAR *out, unsigned int capacity)
     dluma_str_append(text, DLUMA_ARRAY_COUNT(text), "\r\nPresentation queue failures: ");
     dluma_u64_to_text(state.presentation_queue_failures, number, DLUMA_ARRAY_COUNT(number));
     dluma_str_append(text, DLUMA_ARRAY_COUNT(text), number);
-    dluma_str_append(text, DLUMA_ARRAY_COUNT(text), "\r\nLoader: " DLUMA_VERSION "\r\nLog: ");
+    dluma_str_append(text, DLUMA_ARRAY_COUNT(text), "\r\nLoader: " DLUMA_DISPLAY_VERSION "\r\nLog: ");
     path[0] = 0;
     (void)dluma_wide_to_utf8(g_dluma.log_path, path, DLUMA_ARRAY_COUNT(path));
     dluma_str_append(text, DLUMA_ARRAY_COUNT(text), path);

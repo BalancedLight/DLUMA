@@ -2750,7 +2750,7 @@ static void dluma_lua_write_report(void)
         global_count = DLUMA_MAX_LUA_FILES;
     report[0] = 0;
     dluma_str_append(report, 128UL * 1024UL, "DLUMA Lua discovery probe\r\n");
-    dluma_str_append(report, 128UL * 1024UL, "Version: " DLUMA_VERSION "\r\n\r\n");
+    dluma_str_append(report, 128UL * 1024UL, "Version: " DLUMA_DISPLAY_VERSION "\r\n\r\n");
     dluma_str_append(report, 128UL * 1024UL, "Global files: ");
     dluma_u64_to_text(global_count, number, DLUMA_ARRAY_COUNT(number));
     dluma_str_append(report, 128UL * 1024UL, number);
@@ -3243,6 +3243,188 @@ cleanup:
     dluma_log_u64(
         "WARN", "lua_discovery_files_truncated",
         metrics.files_truncated);
+}
+
+/* The preflight reads only bounded manifest files, never package artifacts or
+ * the discovery registry. Package validity is checked later by normal loading. */
+static int dluma_lua_preflight_directory(
+    const WCHAR* root, const WCHAR* directory, const char* map_name, DWORD disabled,
+    DWORD* found, DWORD* bytes_left, unsigned int* manifests_left)
+{
+    WCHAR pattern[DLUMA_MAX_WPATH];
+    WIN32_FIND_DATAW data;
+    HANDLE find;
+    DWORD attributes = GetFileAttributesW(directory);
+    unsigned int visited = 0;
+    int complete = 1;
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+    dluma_path_join(pattern, DLUMA_ARRAY_COUNT(pattern), directory, L"*");
+    find = FindFirstFileW(pattern, &data);
+    if (find == INVALID_HANDLE_VALUE)
+        return GetLastError() == ERROR_FILE_NOT_FOUND;
+    do {
+        WCHAR package[DLUMA_MAX_WPATH], path[DLUMA_MAX_WPATH];
+        DlumaLuaFileKey before, after;
+        DlumaLuaMetadata scratch;
+        DlumaModManifest manifest;
+        DlumaModManifestDiagnostic diagnostic;
+        DlumaStatus parse_status;
+        char* bytes = 0;
+        DWORD size = 0;
+        unsigned int i;
+        if (++visited > DLUMA_MAX_LUA_FILES * 2U) { complete = 0; break; }
+        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            dluma_lua_is_dot_dir(data.cFileName)) continue;
+        dluma_path_join(package, DLUMA_ARRAY_COUNT(package), directory, data.cFileName);
+        dluma_path_join(path, DLUMA_ARRAY_COUNT(path), package, L"mod.dluma.json");
+        attributes = GetFileAttributesW(path);
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            DWORD error = GetLastError();
+            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+                complete = 0;
+            continue;
+        }
+        if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+            !dluma_lua_probe_file_key(path, root, &before) || before.size_high ||
+            before.size_low > DLUMA_MOD_MANIFEST_MAX_BYTES) {
+            complete = 0;
+            continue;
+        }
+        if (!*manifests_left || before.size_low > *bytes_left) {
+            complete = 0;
+            break;
+        }
+        --*manifests_left;
+        *bytes_left -= before.size_low;
+        memset(&scratch, 0, sizeof(scratch));
+        memset(&manifest, 0, sizeof(manifest));
+        manifest.struct_size = (unsigned int)sizeof(manifest);
+        if (!dluma_lua_read_validated_source(path, root, &bytes, &size, &scratch) ||
+            !dluma_lua_probe_file_key(path, root, &after) ||
+            !dluma_lua_file_key_equal(&before, &after)) {
+            dluma_free(bytes);
+            complete = 0;
+            continue;
+        }
+        parse_status = dluma_mod_manifest_parse(bytes, size, &manifest, &diagnostic);
+        if (parse_status == DLUMA_STATUS_OK &&
+            manifest.language == DLUMA_MOD_LANGUAGE_LUA &&
+            manifest.scope == DLUMA_SCOPE_MAP && !map_name) complete = 0;
+        if (parse_status == DLUMA_STATUS_OK &&
+            manifest.language == DLUMA_MOD_LANGUAGE_LUA &&
+            (manifest.scope == DLUMA_SCOPE_PROJECT ||
+             (manifest.scope == DLUMA_SCOPE_MAP && map_name &&
+              dluma_stricmp(manifest.map, map_name) == 0)) &&
+            (manifest.host_flags & DLUMA_MOD_HOST_PLAYER) &&
+            dluma_mod_manifest_expected_suffix(&manifest, ".lua")) {
+            for (i = 0; i < manifest.access_count; ++i) {
+                const char* name = dluma_lua_access_name(manifest.access_ids[i]);
+                if (name) *found |= dluma_lua_local_requested_policy_bits(name) & disabled;
+            }
+        }
+        dluma_free(bytes);
+    } while (FindNextFileW(find, &data));
+    if (GetLastError() != ERROR_NO_MORE_FILES && visited <= DLUMA_MAX_LUA_FILES * 2U)
+        complete = 0;
+    FindClose(find);
+    return complete;
+}
+
+int dluma_lua_project_permission_preflight(
+    const WCHAR* project_root, const char* map_name, DWORD* disabled_policy_bits)
+{
+    static const WCHAR* project_dirs[] = {
+        L"data\\scripts\\lua\\global", L"data\\scripts\\lua\\project",
+        L"data\\scripts\\dluma", L"data\\scripts", L"mods\\scripts\\dluma"
+    };
+    WCHAR directory[DLUMA_MAX_WPATH], map[DLUMA_MAX_MAP_NAME];
+    DWORD disabled, found = 0, bytes_left = 1024U * 1024U;
+    unsigned int i, manifests_left = 64U;
+    int complete = 1;
+    if (!disabled_policy_bits) return 0;
+    *disabled_policy_bits = 0;
+    disabled = dluma_lua_local_policy_mask() & ~g_dluma.config.lua_local_permission_policy;
+    if (!disabled) return 1;
+    if (!project_root || !project_root[0]) return 0;
+    if (map_name && !map_name[0]) map_name = 0;
+    if (map_name && !dluma_utf8_to_wide(map_name, map, DLUMA_ARRAY_COUNT(map))) return 0;
+    {
+        DWORD root_attributes = GetFileAttributesW(project_root);
+        if (root_attributes == INVALID_FILE_ATTRIBUTES ||
+            !(root_attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (root_attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+    }
+    /* Map names select one directory, never a relative path. */
+    if (map_name) {
+        if (!dluma_wstricmp(map, L".") || !dluma_wstricmp(map, L"..")) return 0;
+        for (i = 0; map[i]; ++i)
+            if (map[i] == L'\\' || map[i] == L'/' || map[i] == L':') return 0;
+    }
+    for (i = 0; i < DLUMA_ARRAY_COUNT(project_dirs); ++i) {
+        dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), project_root, project_dirs[i]);
+        if (!dluma_lua_preflight_directory(project_root, directory, map_name, disabled, &found, &bytes_left, &manifests_left)) complete = 0;
+    }
+    if (!map_name) {
+        WCHAR pattern[DLUMA_MAX_WPATH];
+        WIN32_FIND_DATAW entry;
+        HANDLE find;
+        DWORD attrs;
+        unsigned int visited = 0;
+        dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), project_root, L"data\\scripts\\lua\\maps");
+        attrs = GetFileAttributesW(directory);
+        if (attrs != INVALID_FILE_ATTRIBUTES ||
+            (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)) complete = 0;
+        dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), project_root, L"data\\maps");
+        attrs = GetFileAttributesW(directory);
+        if (attrs != INVALID_FILE_ATTRIBUTES) {
+            if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) complete = 0;
+            else {
+                dluma_path_join(pattern, DLUMA_ARRAY_COUNT(pattern), directory, L"*");
+                find = FindFirstFileW(pattern, &entry);
+                if (find == INVALID_HANDLE_VALUE) {
+                    if (GetLastError() != ERROR_FILE_NOT_FOUND) complete = 0;
+                } else {
+                    do {
+                        WCHAR child[DLUMA_MAX_WPATH], scripts[DLUMA_MAX_WPATH];
+                        if (++visited > DLUMA_MAX_LUA_FILES * 2U) { complete = 0; break; }
+                        if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                            (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+                            dluma_lua_is_dot_dir(entry.cFileName)) continue;
+                        dluma_path_join(child, DLUMA_ARRAY_COUNT(child), directory, entry.cFileName);
+                        dluma_path_join(scripts, DLUMA_ARRAY_COUNT(scripts), child, L"scripts\\lua");
+                        if (GetFileAttributesW(scripts) != INVALID_FILE_ATTRIBUTES ||
+                            (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)) complete = 0;
+                        dluma_path_join(scripts, DLUMA_ARRAY_COUNT(scripts), child, L"scripts\\dluma");
+                        if (GetFileAttributesW(scripts) != INVALID_FILE_ATTRIBUTES ||
+                            (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)) complete = 0;
+                    } while (FindNextFileW(find, &entry));
+                    if (visited <= DLUMA_MAX_LUA_FILES * 2U && GetLastError() != ERROR_NO_MORE_FILES) complete = 0;
+                    FindClose(find);
+                }
+            }
+        } else if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) complete = 0;
+        *disabled_policy_bits = found;
+        return complete;
+    }
+    dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), project_root, L"data\\scripts\\lua\\maps");
+    dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), directory, map);
+    if (!dluma_lua_preflight_directory(project_root, directory, map_name, disabled, &found, &bytes_left, &manifests_left)) complete = 0;
+    dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), project_root, L"data\\maps");
+    dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), directory, map);
+    dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), directory, L"scripts\\lua");
+    if (!dluma_lua_preflight_directory(project_root, directory, map_name, disabled, &found, &bytes_left, &manifests_left)) complete = 0;
+    dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), project_root, L"data\\maps");
+    dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), directory, map);
+    dluma_path_join(directory, DLUMA_ARRAY_COUNT(directory), directory, L"scripts\\dluma");
+    if (!dluma_lua_preflight_directory(project_root, directory, map_name, disabled, &found, &bytes_left, &manifests_left)) complete = 0;
+    *disabled_policy_bits = found;
+    return complete;
 }
 
 unsigned int dluma_lua_discover_locals(const WCHAR* project_root, const char* map_name)

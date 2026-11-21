@@ -22,7 +22,7 @@ int main(void)
     DlumaBossInstruction *start;
     uint64_t token = 0;
     Argument c = { NULL, "FinalAmbient", NULL }, b = { &c, "ChatTemplate", NULL }, a = { &b, "FlashTemplate", NULL };
-    assert(!g_dluma_boss_periodic_reviewed);
+    assert(g_dluma_boss_periodic_reviewed);
     assert(SetEnvironmentVariableW(L"DLUMA_BOSS_PERIODIC_DIAGNOSTIC", L"1"));
     assert(SetEnvironmentVariableW(L"DLUMA_BOSS_PERIODIC_PROJECT", L"C:\\fixture"));
     assert(SetEnvironmentVariableW(L"DLUMA_BOSS_PERIODIC_MAP", L"fixture_map"));

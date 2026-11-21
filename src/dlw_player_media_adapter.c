@@ -1,4 +1,5 @@
 #include "dlw_player_media_adapter.h"
+#include "dlw_resident_image_page.h"
 #include "dlw_vehicle_gate_core.h"
 #include "dlw_internal_hook_attestation.h"
 #include "dlw_path_security.h"
@@ -958,9 +959,11 @@ static int dluma_player_media_readonly_range(
 {
     const BYTE* cursor = (const BYTE*)address;
     SIZE_T remaining = size;
+    DWORD resident;
     if (!dluma_player_media_module_range(
-            module, image_size, address, size) ||
-        !dluma_is_readable(address, size)) return 0;
+            module, image_size, address, size)) return 0;
+    resident = dluma_resident_image_page_protection(address, size);
+    if (resident == PAGE_READONLY || resident == PAGE_EXECUTE_READ) return 1;
     while (remaining) {
         MEMORY_BASIC_INFORMATION info;
         SIZE_T offset;
@@ -988,9 +991,12 @@ static int dluma_player_media_is_executable(
     MEMORY_BASIC_INFORMATION info;
     DWORD protection;
     SIZE_T offset;
-    if (!dluma_player_media_module_range(
-            module, image_size, address, size) ||
-        VirtualQuery(address, &info, sizeof(info)) != sizeof(info) ||
+    if (!dluma_player_media_module_range(module, image_size, address, size))
+        return 0;
+    protection = dluma_resident_image_page_protection(address, size);
+    if (protection == PAGE_EXECUTE || protection == PAGE_EXECUTE_READ)
+        return 1;
+    if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info) ||
         info.State != MEM_COMMIT ||
         (info.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return 0;
     offset = (SIZE_T)((const BYTE*)address - (const BYTE*)info.BaseAddress);
@@ -4126,6 +4132,47 @@ int dluma_player_actor_binding_read_vitals(DlumaPlayerVitalsSnapshot* snapshot)
     return valid;
 }
 
+int dluma_player_actor_binding_frame_ready(void)
+{
+    const DlumaPlayerMediaPlayerProfile* profile = &g_dluma_player_media_player;
+    const DlumaDualHostRuntimeSnapshot* host = dluma_dual_host_runtime_snapshot();
+    /* A validated Editor handoff runs the same exact Player image. The
+     * live actor still requires the current serialized dispatch and level. */
+    return host && host->initialized && host->classification.exact_profile &&
+        !host->classification.forwarding_only &&
+        (host->classification.kind == DLUMA_HOST_PLAYER_STANDALONE ||
+         host->classification.kind == DLUMA_HOST_PLAYER_EDITOR_PLAYTEST) &&
+        profile->exact_profile && profile->startup_session_ready;
+}
+
+int dluma_player_actor_binding_current_frame(DlumaPlayerActorFrame* output)
+{
+    const DlumaPlayerMediaPlayerProfile* profile = &g_dluma_player_media_player;
+    DlumaPlayerActorFrame frame = {0};
+    ULONG_PTR level_vtable;
+    void* receiver;
+    char map[512];
+
+    if (!output) return 0;
+    memset(output, 0, sizeof(*output));
+    if (!dluma_player_actor_binding_frame_ready() ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine))
+        return 0;
+    receiver = dluma_engine_game_frame_route_subobject(&g_dluma.engine);
+    frame.token = dluma_engine_game_frame_route_token(&g_dluma.engine);
+    if (!receiver || !frame.token ||
+        !dluma_engine_query_session_level_identity(&g_dluma.engine, map, sizeof(map),
+            &frame.level, &level_vtable) || !map[0] ||
+        !dluma_player_media_adapter_query_local_player_for_frame(receiver, frame.level,
+            &frame.player) ||
+        frame.token != dluma_engine_game_frame_route_token(&g_dluma.engine))
+        return 0;
+    frame.gamedll = (uintptr_t)profile->gamedll;
+    frame.gamedll_size = profile->gamedll_size;
+    *output = frame;
+    return 1;
+}
+
 /* CBC7 Player evidence: original leaf/factory d5894c4a..., controller
  * constructor/RTTI ownership1bc01c6a.... This invokes stock behavior once. */
 #define DLUMA_DL_INFECTION_EXECUTE_RVA 0x00A9ABD0UL
@@ -5096,17 +5143,16 @@ void dluma_player_media_adapter_tick(
     profile->observed_active_level = level_interface;
     dluma_player_media_probe_live_readiness(
         profile, level_interface, now_ms);
-    if (!profile->wave_exports_ready ||
-        !dluma_player_media_validate_wave_owner(profile, &manager) ||
-        (profile->music_owned &&
-         manager != profile->owned_music_manager))
-        return;
+    if (!profile->wave_exports_ready) return;
     for (i = 0; i < DLUMA_DL_PLAYER_MEDIA_MAX_WAVES; ++i) {
         DlumaPlayerMediaWaveSlot* slot = &profile->waves[i];
         unsigned char playing = 1U;
-        if (!slot->in_use || !slot->stopping ||
-            slot->owner != manager)
-            continue;
+        if (!slot->in_use || !slot->stopping) continue;
+        if (!manager &&
+            (!dluma_player_media_validate_wave_owner(profile, &manager) ||
+             (profile->music_owned && manager != profile->owned_music_manager)))
+            return;
+        if (slot->owner != manager) continue;
         __try {
             playing = profile->is_wave_playing(
                 manager, slot->engine_handle);
@@ -6266,10 +6312,79 @@ int dluma_player_media_adapter_probe_duration(
     return DLUMA_MEDIA_RESULT_SUCCESS;
 }
 
-int dluma_player_media_adapter_play(
+int dluma_player_media_adapter_music_sensor(
+    void** manager_out, const void** sensor_out, const void** preset_out,
+    char* name, unsigned int capacity, int* occupied)
+{
+    DlumaPlayerMediaPlayerProfile* profile = &g_dluma_player_media_player;
+    void* manager = 0;
+    const BYTE* sensor;
+    const BYTE* preset;
+    const char* sensor_name;
+    const char* preset_name;
+    unsigned int length, sensor_length;
+    if (!manager_out || !sensor_out || !preset_out || !name || !capacity || !occupied)
+        return DLUMA_MEDIA_RESULT_INVALID;
+    *manager_out = 0;
+    *sensor_out = 0;
+    *preset_out = 0;
+    *occupied = 0;
+    name[0] = '\0';
+    if (!profile->exact_profile || profile->published_frontend_owner_level ||
+        !dluma_player_media_validate_music_manager(profile, &manager) ||
+        !dluma_is_readable(manager, 192U))
+        return DLUMA_MEDIA_RESULT_UNAVAILABLE;
+    /* SensorAmbientMusicArea enter/react/leave publish the occupied sensor
+     * at +184. MusicManager resolves its native preset at +176. Read both so
+     * an unrelated scripted selection cannot activate an enhanced preset. */
+    __try {
+        *manager_out = manager;
+        sensor = *(const BYTE* const*)((const BYTE*)manager + 184U);
+        preset = *(const BYTE* const*)((const BYTE*)manager + 176U);
+        *sensor_out = sensor;
+        *occupied = sensor != 0;
+        if (!sensor || !preset ||
+            !dluma_is_readable(sensor + 280U, 16U) ||
+            !dluma_is_readable(preset, 16U))
+            return DLUMA_MEDIA_RESULT_SUCCESS;
+        sensor_name = *(const char* const*)(sensor + 280U);
+        sensor_length = *(const unsigned int*)(sensor + 288U);
+        preset_name = *(const char* const*)preset;
+        length = *(const unsigned int*)(preset + 8U);
+        if (!length || length >= capacity || sensor_length != length ||
+            !dluma_is_readable(sensor_name, length + 1U) ||
+            !dluma_is_readable(preset_name, length + 1U) ||
+            sensor_name[length] || preset_name[length] ||
+            memcmp(sensor_name, preset_name, length) != 0)
+            return DLUMA_MEDIA_RESULT_SUCCESS;
+        memcpy(name, preset_name, length + 1U);
+        *preset_out = preset;
+    }
+    __except(1) {
+        return DLUMA_MEDIA_RESULT_UNAVAILABLE;
+    }
+    return DLUMA_MEDIA_RESULT_SUCCESS;
+}
+
+int dluma_player_media_adapter_probe_music_preset_cue(
+    void* manager, const char* cue_name, DlumaMediaToken* duration_ms)
+{
+    DlumaPlayerMediaPlayerProfile* profile = &g_dluma_player_media_player;
+    void* authorized = 0;
+    float duration_seconds;
+    if (!duration_ms || !manager || profile->music_owned ||
+        !dluma_player_media_validate_music_manager(profile, &authorized) ||
+        manager != authorized)
+        return DLUMA_MEDIA_RESULT_UNAVAILABLE;
+    return dluma_player_media_cue_probe_owner_internal(
+        profile, manager, cue_name, &duration_seconds, duration_ms)
+        ? DLUMA_MEDIA_RESULT_SUCCESS : DLUMA_MEDIA_RESULT_UNAVAILABLE;
+}
+
+static int dluma_player_media_play(
     DlumaMediaToken bank, const char* bank_entry,
     const DlumaMediaCuePlayRequest* request,
-    DlumaMediaToken* wave_out)
+    DlumaMediaToken* wave_out, void* preset_manager)
 {
     DlumaPlayerMediaPlayerProfile* profile =
         &g_dluma_player_media_player;
@@ -6290,7 +6405,7 @@ int dluma_player_media_adapter_play(
     int playing = 0;
     void* manager = 0;
     if (wave_out) *wave_out = 0;
-    bank_slot = dluma_player_media_bank_resolve(profile, bank, 0);
+    bank_slot = preset_manager ? 0 : dluma_player_media_bank_resolve(profile, bank, 0);
     if (!request || !wave_out ||
         !dluma_is_readable(request, minimum_request_size) ||
         request->size < minimum_request_size ||
@@ -6300,16 +6415,22 @@ int dluma_player_media_adapter_play(
         !dluma_player_media_float_finite(request->initial_gain) ||
         request->initial_gain < 0.0f || request->initial_gain > 4.0f ||
         request->start_ms > DLUMA_DL_PLAYER_MEDIA_MAX_POSITION_MS ||
-        !bank_slot ||
-        !dluma_player_media_bank_cue_probe(
-            profile, bank_slot, bank_entry,
-            &duration_seconds, &duration_ms) ||
-        request->start_ms > duration_ms ||
         !dluma_player_media_wave_name_view(bank_entry, &view) ||
         !dluma_player_media_validate_wave_owner(profile, &manager) ||
         (profile->music_owned &&
          manager != profile->owned_music_manager))
         return DLUMA_MEDIA_RESULT_INVALID;
+    if (preset_manager) {
+        if (profile->music_owned || manager != preset_manager ||
+            dluma_player_media_adapter_probe_music_preset_cue(
+                manager, bank_entry, &duration_ms) != DLUMA_MEDIA_RESULT_SUCCESS)
+            return DLUMA_MEDIA_RESULT_UNAVAILABLE;
+        duration_seconds = (float)duration_ms * 0.001f;
+    } else if (!bank_slot || !dluma_player_media_bank_cue_probe(
+                   profile, bank_slot, bank_entry, &duration_seconds, &duration_ms)) {
+        return DLUMA_MEDIA_RESULT_INVALID;
+    }
+    if (request->start_ms > duration_ms) return DLUMA_MEDIA_RESULT_INVALID;
     if (request->size >= sizeof(*request)) {
         if (!dluma_is_readable(request, sizeof(*request)) ||
             request->fade_in_ms > 60000U ||
@@ -6368,6 +6489,21 @@ int dluma_player_media_adapter_play(
     dluma_log_pair(
         "INFO", "player_media_stem_created", slot->cue_name);
     return DLUMA_MEDIA_RESULT_SUCCESS;
+}
+
+int dluma_player_media_adapter_play(
+    DlumaMediaToken bank, const char* bank_entry, const DlumaMediaCuePlayRequest* request,
+    DlumaMediaToken* wave_out)
+{
+    return dluma_player_media_play(bank, bank_entry, request, wave_out, 0);
+}
+
+int dluma_player_media_adapter_play_music_preset_cue(
+    void* manager, const char* cue_name, const DlumaMediaCuePlayRequest* request,
+    DlumaMediaToken* wave_out)
+{
+    if (!manager) return DLUMA_MEDIA_RESULT_INVALID;
+    return dluma_player_media_play(0, cue_name, request, wave_out, manager);
 }
 
 int dluma_player_media_adapter_wave_state(

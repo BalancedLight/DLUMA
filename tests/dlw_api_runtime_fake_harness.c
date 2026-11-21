@@ -338,16 +338,18 @@ int main(void)
     test_global_player_tuning_policy(&native_runtime, &fake);
 
     {
-        const uint32_t operations[] = {14004U,14005U,14006U,14007U,14008U};
+        const uint32_t operations[] = {14004U,14005U,14006U,14007U,14008U,14022U,14023U};
         const uint32_t caps[] = {DLUMA_CAPABILITY_HUD_POSITION,DLUMA_CAPABILITY_HUD_VISUAL,
-            DLUMA_CAPABILITY_HUD_VISUAL,DLUMA_CAPABILITY_HUD_TEXT_KEY,DLUMA_CAPABILITY_HUD_ANIMATION};
+            DLUMA_CAPABILITY_HUD_VISUAL,DLUMA_CAPABILITY_HUD_TEXT_KEY,DLUMA_CAPABILITY_HUD_ANIMATION,
+            DLUMA_CAPABILITY_HUD_ANIMATION,DLUMA_CAPABILITY_HUD_ANIMATION};
         const size_t sizes[] = {sizeof(DlumaHudPositionRequest),sizeof(DlumaHudOpacityRequest),
-            sizeof(DlumaHudColorRequest),sizeof(DlumaHudNamedRequest),sizeof(DlumaHudNamedRequest)};
+            sizeof(DlumaHudColorRequest),sizeof(DlumaHudNamedRequest),sizeof(DlumaHudNamedRequest),
+            sizeof(DlumaHudVisibilityRequest),sizeof(DlumaHudAnimationSpeedRequest)};
         union { DlumaHudPositionRequest position; DlumaHudOpacityRequest opacity;
             DlumaHudColorRequest color; DlumaHudNamedRequest named; } request;
         DlumaBoolResult result; unsigned i;
         native_owner.access_ids[native_owner.access_count++]=DLUMA_ACCESS_UI_OVERLAY;
-        for(i=0;i<5;i++) {
+        for(i=0;i<sizeof(operations)/sizeof(operations[0]);i++) {
             DlumaStringView ready={"ready",5U};
             check(dluma_capability_registry_set(&native_caps,caps[i],1,1,ready)==DLUMA_STATUS_OK,"xui_error_capability_ready");
             memset(&request,0,sizeof(request)); request.position.struct_size=(uint32_t)sizes[i]; request.position.struct_version=1U;

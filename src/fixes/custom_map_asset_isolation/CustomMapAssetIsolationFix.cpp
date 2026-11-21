@@ -1,5 +1,7 @@
 #define _HAS_EXCEPTIONS 0
 
+#include <algorithm>
+
 #include "CustomMapAssetIsolationFix.h"
 #include "../custom_map_campaign_credits_exit/CustomMapCampaignCreditsExitFix.h"
 #include "CustomMapAssetTrace.h"
@@ -74,6 +76,7 @@ extern "C" {
 #include "PlayerStoredProgressSnapshot.h"
 #include "NativeXuiRegistrySnapshot.h"
 #include "NativeXuiContentOwner.h"
+#include "PauseLoadBinding.h"
 #include "NativeXuiCompiledSnapshot.h"
 #include "NativeXuiInstanceOwner.h"
 #include "NativeXuiReceiverBridge.h"
@@ -23476,6 +23479,7 @@ void DocumentObserveInput(const xui_content::Input&,unsigned,void*,const char*)n
 #include "NativeXuiProductionIntegration.inl"
 #include "NativeXuiInstanceIntegration.inl"
 #include "NativeXuiDocumentIntegration.inl"
+#include "NativePauseXuiIntegration.inl"
 
 std::uintptr_t __fastcall HookXuiManagerConstructor(void* manager, void* level) noexcept
 {
@@ -23529,7 +23533,9 @@ unsigned char __fastcall HookXuiXmlLoad(void* manager, const void* path, void* c
         cold::RetainingObservationOrigin::ExternalProducer);
     if (!retaining.admitted()) return 0;
     XuiContentLoadScope input_scope(manager,xui_content::Route::Xml);
-    const unsigned char result = g_original_xui_xml_load(manager, DocumentXmlInput(manager,path), context);
+    PauseXuiPreload pause;
+    const unsigned char result = g_original_xui_xml_load(manager, pause.Select(DocumentXmlInput(manager,path),input_scope.tracked?&input_scope.frame:nullptr), context);
+    pause.Complete(result!=0);
     input_scope.Finish(result==0);
     return result;
 }
@@ -27855,6 +27861,7 @@ void PrepareNativeFileBridge() noexcept
     g_native_file_bridge_prepared = false;
     std::memset(g_native_file_statuses, 0, sizeof(g_native_file_statuses));
     if ((!g_fix_enabled && !g_xui_observation_only) || !g_filesystem_full_profile_valid) return;
+    PreparePauseSourceFilesystem();
     // The loaded file's SHA was independently compared to this exact value
     // by Initialize before this in-memory prefix/vtable validation pass.
     g_native_file_bridge_prepared = file_observation::Prepare(&g_native_file_bridge,
@@ -39530,11 +39537,13 @@ FixStatus Shutdown()
     const bool consumer_quiesced = WaitForConsumerCalls();
     const bool xui_inputs_closed = quiesced && consumer_quiesced && CloseProductionXuiInputs();
     if (quiesced && consumer_quiesced) {
-        DrainColdRebootCriticalDiagnostics(true);
-        if (!FinalizeCustomContentReports())
-            dluma_log_pair(
-                "WARN", "custom_content_report_finalization",
-                "final trace fold, ledger snapshot, or report flush failed; final reports are explicitly incomplete");
+        if (!g_xui_observation_only) {
+            DrainColdRebootCriticalDiagnostics(true);
+            if (!FinalizeCustomContentReports())
+                dluma_log_pair(
+                    "WARN", "custom_content_report_finalization",
+                    "final trace fold, ledger snapshot, or report flush failed; final reports are explicitly incomplete");
+        }
         if (g_trace_file != INVALID_HANDLE_VALUE) {
             CloseHandle(g_trace_file);
             g_trace_file = INVALID_HANDLE_VALUE;
@@ -39603,8 +39612,12 @@ extern "C" int dluma_xui_document_native_current(void*,const DlumaXuiDocumentIde
 {using namespace dluma::fixes::custom_map_asset_isolation;return NativeDocumentCurrent(identity);}
 extern "C" int dluma_xui_document_native_snapshot(void*,DlumaXuiDocumentSnapshot* snapshot)
 {using namespace dluma::fixes::custom_map_asset_isolation;return NativeDocumentSnapshot(snapshot);}
+extern "C" int dluma_xui_document_native_prepare_restore(void*,const DlumaXuiDocumentIdentity* identity,DlumaXuiDocumentSnapshot* snapshot)
+{using namespace dluma::fixes::custom_map_asset_isolation;return NativeDocumentPrepareRestore(identity,snapshot);}
 extern "C" DlumaXuiDocumentRebuildResult dluma_xui_document_native_rebuild(void*,const DlumaXuiDocumentIdentity* identity,const DlumaXuiDocumentSource* source,const DlumaXuiDocumentSnapshot* before)
 {using namespace dluma::fixes::custom_map_asset_isolation;return NativeDocumentRebuild(identity,source,before);}
+extern "C" DlumaXuiDocumentRebuildResult dluma_xui_document_native_verify(void*,const DlumaXuiDocumentIdentity* identity,const DlumaXuiDocumentSource* source,const DlumaXuiDocumentSnapshot* before)
+{using namespace dluma::fixes::custom_map_asset_isolation;return NativeDocumentRebuild(identity,source,before,true);}
 
 extern "C" void dluma_isolation_note_script_entry(const void* return_address,
     const void* callback_address, DWORD thread_id)
@@ -40560,6 +40573,14 @@ static int FinalizeContentReportsOnGameThread(
     } else if (!WaitForActiveCalls() || !WaitForConsumerCalls()) {
         failure_reason = "other_active_calls_timeout";
         goto failed;
+    }
+
+    // The standalone XUI observer never starts isolation reporting or sets
+    // its output paths. The live callback checks above still apply, and
+    // Shutdown still verifies observation inputs and route ownership.
+    if (g_xui_observation_only) {
+        dluma_log_pair("INFO", "content_report_finalization", "not_started_xui_observer_only");
+        return 1;
     }
 
     DrainContentDiagnostics();

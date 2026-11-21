@@ -154,6 +154,21 @@ public:
         if (!table_ || !table_->vehicle_state) return DLUMA_STATUS_UNAVAILABLE;
         return table_->vehicle_state(table_->context, &request, &result);
     }
+    DlumaStatus list_appearances(const DlumaAppearanceListRequest& request,
+                     DlumaAppearanceListResult& result) const noexcept {
+        if (!table_ || !table_->list_appearances) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->list_appearances(table_->context, &request, &result);
+    }
+    DlumaStatus get_appearance(const DlumaNoRequest& request,
+                     DlumaAppearanceStateResult& result) const noexcept {
+        if (!table_ || !table_->get_appearance) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->get_appearance(table_->context, &request, &result);
+    }
+    DlumaStatus set_appearance(const DlumaAppearanceSetRequest& request,
+                     DlumaAppearanceSetResult& result) const noexcept {
+        if (!table_ || !table_->set_appearance) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->set_appearance(table_->context, &request, &result);
+    }
 };
 
 class events_service final : public service_ref<DlumaEventsV1> {
@@ -289,6 +304,26 @@ public:
         if (!table_ || !table_->music_release) return DLUMA_STATUS_UNAVAILABLE;
         return table_->music_release(table_->context, &request, &result);
     }
+    DlumaStatus music_define_track(const DlumaMusicDefineTrackRequest& request,
+                     DlumaBoolResult& result) const noexcept {
+        if (!table_ || !table_->music_define_track) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->music_define_track(table_->context, &request, &result);
+    }
+    DlumaStatus music_command(const DlumaMusicSequenceCommandRequest& request,
+                     DlumaBoolResult& result) const noexcept {
+        if (!table_ || !table_->music_command) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->music_command(table_->context, &request, &result);
+    }
+    DlumaStatus music_sequence_state(const DlumaNoRequest& request,
+                     DlumaMusicSequenceStateResult& result) const noexcept {
+        if (!table_ || !table_->music_sequence_state) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->music_sequence_state(table_->context, &request, &result);
+    }
+    DlumaStatus music_one_shot(const DlumaMusicOneShotRequest& request,
+                     DlumaBoolResult& result) const noexcept {
+        if (!table_ || !table_->music_one_shot) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->music_one_shot(table_->context, &request, &result);
+    }
 };
 
 class quests_service final : public service_ref<DlumaQuestsV1> {
@@ -318,6 +353,11 @@ public:
                      DlumaBoolResult& result) const noexcept {
         if (!table_ || !table_->infection_flashback) return DLUMA_STATUS_UNAVAILABLE;
         return table_->infection_flashback(table_->context, &request, &result);
+    }
+    DlumaStatus call_game_export(const DlumaGameExportRequest& request,
+                     DlumaGameExportResult& result) const noexcept {
+        if (!table_ || !table_->call_game_export) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->call_game_export(table_->context, &request, &result);
     }
 };
 
@@ -503,6 +543,46 @@ public:
                      DlumaBoolResult& result) const noexcept {
         if (!table_ || !table_->restore_flashback_textures) return DLUMA_STATUS_UNAVAILABLE;
         return table_->restore_flashback_textures(table_->context, &request, &result);
+    }
+    DlumaStatus get_property(const DlumaHudNamedRequest& request,
+                     DlumaScalarResult& result) const noexcept {
+        if (!table_ || !table_->get_property) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->get_property(table_->context, &request, &result);
+    }
+    DlumaStatus get_vector_property(const DlumaHudNamedRequest& request,
+                     DlumaVec3Result& result) const noexcept {
+        if (!table_ || !table_->get_vector_property) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->get_vector_property(table_->context, &request, &result);
+    }
+    DlumaStatus get_registered_document(const DlumaNamedRequest& request,
+                     DlumaXuiRegisteredDocumentResult& result) const noexcept {
+        if (!table_ || !table_->get_registered_document) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->get_registered_document(table_->context, &request, &result);
+    }
+    DlumaStatus list_children(const DlumaXuiChildrenRequest& request,
+                     DlumaXuiChildrenResult& result) const noexcept {
+        if (!table_ || !table_->list_children) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->list_children(table_->context, &request, &result);
+    }
+    DlumaStatus document_source(const DlumaTokenRequest& request,
+                     DlumaXuiDocumentSourceResult& result) const noexcept {
+        if (!table_ || !table_->document_source) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->document_source(table_->context, &request, &result);
+    }
+    DlumaStatus get_text(const DlumaHudVisibilityRequest& request,
+                     DlumaXuiTextResult& result) const noexcept {
+        if (!table_ || !table_->get_text) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->get_text(table_->context, &request, &result);
+    }
+    DlumaStatus stop_animation(const DlumaHudVisibilityRequest& request,
+                     DlumaBoolResult& result) const noexcept {
+        if (!table_ || !table_->stop_animation) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->stop_animation(table_->context, &request, &result);
+    }
+    DlumaStatus set_animation_speed(const DlumaHudAnimationSpeedRequest& request,
+                     DlumaBoolResult& result) const noexcept {
+        if (!table_ || !table_->set_animation_speed) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->set_animation_speed(table_->context, &request, &result);
     }
 };
 

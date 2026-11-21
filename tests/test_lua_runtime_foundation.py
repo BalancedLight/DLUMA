@@ -16,6 +16,7 @@ SCOPE_GLOBAL = 1
 EVENT_LOAD = 1
 EVENT_MAP_LOAD = 3
 EVENT_UPDATE = 5
+EVENT_KEY = 6
 EVENT_SENSOR_ENTER = 7
 EVENT_SENSOR_LEAVE = 8
 EVENT_INTERACT_BEGIN = 9
@@ -35,6 +36,7 @@ CAP_EVENTS_ENEMY_KILLED = 1 << 15
 CAP_UI_QUEST_HUD = 1 << 19
 CAP_QUEST_PHASE_HANDLERS = 1 << 20
 PERMISSION_GAME_READ = 1 << 0
+PERMISSION_PLAYER_READ = 1 << 1
 PERMISSION_WORLD_QUERY = 1 << 2
 PERMISSION_EVENTS_SENSOR = 1 << 3
 PERMISSION_EVENTS_INTERACT = 1 << 4
@@ -552,6 +554,8 @@ class Harness:
         self.shared_api_calls: list[tuple[int, object]] = []
         self.shared_api_uncertain = False
         self.shared_asset_success = False
+        self.shared_visibility_success = False
+        self.shared_appearance_success = False
         self.quest_reports: list[dict[str, object]] = []
         self.quest_mutate_calls: list[tuple[int, str, str]] = []
         self.quest_hud_snapshot_calls = 0
@@ -912,6 +916,102 @@ class Harness:
             _user, _operation_id, _request, _request_size,
             _result, _result_size, error
         ):
+            if self.shared_appearance_success and _operation_id in (3013, 3014, 3015):
+                if _operation_id == 3015:
+                    class AppearanceRequest(ctypes.Structure):
+                        _fields_ = [("header", ctypes.c_byte * 8),
+                                    ("character", ByteView), ("name", ByteView)]
+                    request = ctypes.cast(_request, ctypes.POINTER(AppearanceRequest)).contents
+                    character = ctypes.string_at(request.character.data, request.character.size)
+                    name = ctypes.string_at(request.name.data, request.name.size)
+                    self.shared_api_calls.append((_operation_id, (character, name)))
+                    if name == b"Locked":
+                        ctypes.c_uint32.from_address(_result + 36).value = 6
+                        return 0
+                    ctypes.c_uint32.from_address(_result + 32).value = 1
+                    return 1
+                if _operation_id == 3013:
+                    class ListRequest(ctypes.Structure):
+                        _fields_ = [("header", ctypes.c_byte * 8), ("offset", ctypes.c_uint32),
+                                    ("include_unavailable", ctypes.c_uint32), ("revision", ctypes.c_uint64)]
+                    request = ctypes.cast(_request, ctypes.POINTER(ListRequest)).contents
+                    self.shared_api_calls.append((_operation_id, (
+                        request.offset, request.include_unavailable, request.revision)))
+                    data = b'[{"character":"PlayerMan1","name":"Training","native_id":1}]\0'
+                    ctypes.c_uint64.from_address(_result + 56).value = 72
+                    ctypes.c_uint32.from_address(_result + 64).value = 33
+                    ctypes.c_uint32.from_address(_result + 68).value = 1
+                else:
+                    self.shared_api_calls.append((_operation_id, None))
+                    data = b'{"character":"PlayerMan1","selected_name":"Training","resolved_name":"Training","native_id":1,"accessory_index":0,"pending":false}\0'
+                buffer = ctypes.c_void_p.from_address(_result + 32).value
+                assert ctypes.c_uint64.from_address(_result + 40).value >= len(data)
+                ctypes.memmove(buffer, data, len(data))
+                ctypes.c_uint64.from_address(_result + 48).value = len(data)
+                return 1
+            if self.shared_asset_success and _operation_id == 14020:
+                class DocumentSource(ctypes.Structure):
+                    _fields_ = [("header", ctypes.c_byte * 32), ("data", ctypes.c_void_p),
+                                ("capacity", ctypes.c_uint64), ("required", ctypes.c_uint64)]
+                token = ctypes.c_uint64.from_address(_request + 8).value
+                assert token == 37
+                output = ctypes.cast(_result, ctypes.POINTER(DocumentSource)).contents
+                path = b"hud/custom.xui\0"
+                assert output.capacity >= len(path)
+                ctypes.memmove(output.data, path, len(path))
+                output.required = len(path)
+                return 1
+            if self.shared_visibility_success and _operation_id in (14001, 14002, 14003, 14022):
+                sleep_for()
+                class VisibilityRequest(ctypes.Structure):
+                    _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
+                                ("screen", ByteView), ("target", ByteView)]
+                request = ctypes.cast(_request, ctypes.POINTER(VisibilityRequest)).contents
+                self.shared_api_calls.append((_operation_id, (
+                    ctypes.string_at(request.screen.data, request.screen.size),
+                    ctypes.string_at(request.target.data, request.target.size))))
+                ctypes.cast(_result + 32, ctypes.POINTER(ctypes.c_uint32))[0] = 1
+                return 1
+            if _operation_id == 14019:
+                class ChildrenRequest(ctypes.Structure):
+                    _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
+                                ("screen", ByteView), ("target", ByteView), ("offset", ctypes.c_uint32)]
+                class ChildrenResult(ctypes.Structure):
+                    _fields_ = [("header", ctypes.c_byte * 32), ("ids", ctypes.c_void_p),
+                                ("capacity", ctypes.c_size_t), ("required", ctypes.c_size_t),
+                                ("count", ctypes.c_uint32), ("total", ctypes.c_uint32)]
+                request = ctypes.cast(_request, ctypes.POINTER(ChildrenRequest)).contents
+                result = ctypes.cast(_result, ctypes.POINTER(ChildrenResult)).contents
+                self.shared_api_calls.append((_operation_id, (
+                    ctypes.string_at(request.screen.data, request.screen.size),
+                    ctypes.string_at(request.target.data, request.target.size), request.offset)))
+                page = b"I_Image\nI_Image\n\0" if request.offset == 0 else b"T_Label\n\0"
+                assert result.capacity >= len(page)
+                ctypes.memmove(result.ids, page, len(page))
+                result.required = len(page)
+                result.count = 2 if request.offset == 0 else 1
+                result.total = 3
+                return 1
+            if _operation_id == 14021:
+                class TextRequest(ctypes.Structure):
+                    _fields_ = [("header", ctypes.c_byte * 8),
+                                ("screen", ByteView), ("target", ByteView)]
+                class TextResult(ctypes.Structure):
+                    _fields_ = [("header", ctypes.c_byte * 32), ("data", ctypes.c_void_p),
+                                ("capacity", ctypes.c_uint64), ("required", ctypes.c_uint64)]
+                request = ctypes.cast(_request, ctypes.POINTER(TextRequest)).contents
+                screen = ctypes.string_at(request.screen.data, request.screen.size)
+                path = ctypes.string_at(request.target.data, request.target.size)
+                self.shared_api_calls.append((_operation_id, (screen, path)))
+                if path == b"/Panel/Missing":
+                    error.contents.code = b"not_found"
+                    return 0
+                text = b"" if path == b"Panel/Empty" else "&Title_1& é".encode()
+                result = ctypes.cast(_result, ctypes.POINTER(TextResult)).contents
+                assert result.capacity > len(text)
+                ctypes.memmove(result.data, text + b"\0", len(text) + 1)
+                result.required = len(text) + 1
+                return 1
             if _operation_id == 14009:
                 class DocumentRequest(ctypes.Structure):
                     _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
@@ -937,6 +1037,35 @@ class Harness:
                 self.shared_api_calls.append((_operation_id, request.token))
             if _operation_id == 8002:
                 self.shared_api_calls.append((_operation_id, None))
+            if _operation_id == 8003:
+                class ExportRequest(ctypes.Structure):
+                    _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
+                                ("module", ctypes.c_uint32), ("result_type", ctypes.c_uint32),
+                                ("name", ByteView), ("types", ByteView),
+                                ("words", ctypes.c_uint64 * 4)]
+                class ExportResult(ctypes.Structure):
+                    _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
+                                ("call", ctypes.c_byte * 24), ("outcome", ctypes.c_uint32),
+                                ("reason", ctypes.c_uint32), ("fault", ctypes.c_uint32),
+                                ("win32", ctypes.c_uint32), ("bits", ctypes.c_uint64)]
+                request = ctypes.cast(_request, ctypes.POINTER(ExportRequest)).contents
+                result = ctypes.cast(_result, ctypes.POINTER(ExportResult)).contents
+                name = ctypes.string_at(request.name.data, request.name.size)
+                arg_types = ctypes.string_at(request.types.data, request.types.size)
+                self.shared_api_calls.append((_operation_id, (request.module, request.result_type,
+                                              name, arg_types, tuple(request.words))))
+                error.contents.struct_size = ctypes.sizeof(HostError)
+                if name == b"FixtureFault":
+                    result.outcome = 2
+                    result.reason = 8
+                    result.fault = 0xC0000005
+                    error.contents.retryable = 1
+                    error.contents.code = b"internal_error"
+                    error.contents.message = b"fixture native exception"
+                    return 0
+                result.outcome = 1
+                result.bits = 18
+                return 1
             if _operation_id in (14007, 14008):
                 class NamedRequest(ctypes.Structure):
                     _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
@@ -946,7 +1075,7 @@ class Harness:
                     ctypes.string_at(request.screen.data, request.screen.size),
                     ctypes.string_at(request.target.data, request.target.size),
                     ctypes.string_at(request.name.data, request.name.size))))
-            if _operation_id in (14005, 14006):
+            if _operation_id in (14005, 14006, 14023):
                 class VisualRequest(ctypes.Structure):
                     _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
                                 ("screen", ByteView), ("target", ByteView),
@@ -962,6 +1091,9 @@ class Harness:
                 self.shared_api_calls.append((_operation_id, (
                     ctypes.string_at(request.screen.data, request.screen.size),
                     ctypes.string_at(request.target.data, request.target.size), *values)))
+                if self.shared_visibility_success and _operation_id == 14023:
+                    ctypes.cast(_result + 32, ctypes.POINTER(ctypes.c_uint32))[0] = 1
+                    return 1
             if _operation_id == 14004:
                 class PositionRequest(ctypes.Structure):
                     _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
@@ -993,7 +1125,7 @@ class Harness:
                 else:
                     ctypes.cast(_result + 32, ctypes.POINTER(ctypes.c_uint32))[0] = 1
                 return 1
-            if self.shared_api_uncertain and _operation_id in (14004, 14005, 14006, 14007, 14008):
+            if self.shared_api_uncertain and _operation_id in (14004, 14005, 14006, 14007, 14008, 14022):
                 error.contents.retryable = 0
                 error.contents.code = b"xui_result_uncertain"
                 error.contents.message = b"UI may have changed; do not automatically retry."
@@ -1142,6 +1274,7 @@ class Harness:
         *,
         delta: float = 0.0,
         name: str | None = None,
+        state_value: int = 0,
         generation: int = 17,
         new_pump: bool = True,
     ) -> int:
@@ -1156,7 +1289,7 @@ class Harness:
             ctypes.sizeof(Event),
             kind,
             generation,
-            0,
+            state_value,
             delta,
             encoded_name,
             b"SampleProject",
@@ -1341,6 +1474,184 @@ assert(value == nil and err.code == "unsupported_capability")
         harness.close()
 
 
+def test_game_export_scalar_words_and_uncertain_error_cross_lua_bridge():
+    harness = Harness()
+    source = declaration('''
+assert(dluma.actions.call_game_export("engine", "FixtureVersion", "i32", {{"i32", -4}, {"u64", 2}}) == 18)
+local value, err = dluma.actions.call_game_export("game", "FixtureFault", "void")
+assert(value == nil and err.code == "internal_error" and err.retryable == false)
+assert(err.native_outcome == 2 and err.native_reason == 8 and err.fault_code == 0xC0000005)
+''')
+    try:
+        state, loaded = harness.create(source, approved_permissions=PERMISSION_WORLD_WRITE,
+                                       capabilities=CAP_RUNTIME, permissions="world.write")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.shared_api_calls == [
+            (8003, (2, 2, b"FixtureVersion", b"25", (2**64 - 4, 2, 0, 0))),
+            (8003, (1, 0, b"FixtureFault", b"", (0, 0, 0, 0))),
+        ]
+        assert harness.destroy(state) == 1
+    finally:
+        harness.close()
+
+
+def test_xui_keybind_example_uses_real_lua_key_and_configuration_apis():
+    harness = Harness(host_sleep_s=0.02)
+    harness.shared_visibility_success = True
+    harness.config.update(toggle_key=(VALUE_INTEGER, b"119"), target_a=(VALUE_STRING, b"radar"),
+                          target_b=(VALUE_STRING, b"health"), screen=(VALUE_STRING, b"HUD.xui"))
+    source = (ROOT / "examples/xui-keybind/main.lua").read_text(encoding="utf-8")
+    try:
+        state, loaded = harness.create(source, approved_permissions=PERMISSION_UI_OVERLAY,
+                                       capabilities=CAP_RUNTIME, permissions="ui.overlay", wall_ms=10)
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.dispatch(state, EVENT_LOAD) == 1, bytes(harness.status(state).last_error)
+        assert harness.dispatch(state, EVENT_KEY, name="119", state_value=1) == 1
+        assert harness.shared_api_calls == [(14002, (b"HUD.xui", b"radar")),
+                                            (14001, (b"HUD.xui", b"health"))]
+        harness.config["toggle_key"] = (VALUE_INTEGER, b"120")
+        assert harness.dispatch_config(state, "toggle_key", VALUE_INTEGER, "119", VALUE_INTEGER, "120") == 1
+        harness.dispatch(state, EVENT_KEY, name="119", state_value=1)
+        assert len(harness.shared_api_calls) == 2
+        harness.dispatch(state, EVENT_KEY, name="120", state_value=0)
+        assert len(harness.shared_api_calls) == 2
+        assert harness.dispatch(state, EVENT_KEY, name="120", state_value=1) == 1
+        assert harness.shared_api_calls[2:] == [(14003, (b"HUD.xui", b"radar")),
+                                                (14003, (b"HUD.xui", b"health"))]
+        assert not harness.status(state).budget_violations
+        assert harness.destroy(state) == 1
+    finally:
+        harness.close()
+
+
+def test_xui_selector_lists_copied_child_pages():
+    harness = Harness()
+    source = declaration('''
+local root = assert(dluma.xui.element("HUD.xui", "screen"))
+local panel = assert(root:child("Panel"))
+local ids, next_page = panel:children()
+assert(#ids == 2 and ids[1] == "I_Image" and ids[2] == "I_Image" and next_page == 2)
+ids, next_page = panel:children(next_page)
+assert(#ids == 1 and ids[1] == "T_Label" and next_page == nil)
+local missing, err = panel:children(-1)
+assert(missing == nil and err.code == "invalid_argument")
+''')
+    try:
+        state, loaded = harness.create(source, approved_permissions=PERMISSION_UI_OVERLAY,
+                                       capabilities=CAP_RUNTIME, permissions="ui.overlay")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.shared_api_calls == [
+            (14019, (b"HUD.xui", b"/Panel", 0)), (14019, (b"HUD.xui", b"/Panel", 2)),
+        ]
+        assert harness.destroy(state) == 1
+    finally:
+        harness.close()
+
+
+def test_xui_selector_reads_owned_text_and_propagates_host_errors():
+    harness = Harness()
+    source = declaration('''
+local root = assert(dluma.xui.element("HUD.xui", "screen"))
+local panel = assert(root:child("Panel"))
+assert(assert(panel:child("T_Label")):get("text") == "&Title_1& é")
+assert(dluma.hud.get_text("Panel/Empty") == "")
+local text, err = assert(panel:child("Missing")):get("text")
+assert(text == nil and err.code == "not_found")
+''')
+    try:
+        state, loaded = harness.create(source, approved_permissions=PERMISSION_UI_OVERLAY,
+                                       capabilities=CAP_RUNTIME, permissions="ui.overlay")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.shared_api_calls == [
+            (14021, (b"HUD.xui", b"/Panel/T_Label")),
+            (14021, (b"HUD.xui", b"Panel/Empty")),
+            (14021, (b"HUD.xui", b"/Panel/Missing")),
+        ]
+        assert harness.destroy(state) == 1
+    finally:
+        harness.close()
+
+
+def test_xui_animation_stop_forwards_rooted_target_and_uncertainty():
+    harness = Harness()
+    source = declaration('''
+local root = assert(dluma.xui.element("HUD.xui", "screen"))
+local node = assert(root:child("Panel"))
+assert(node:stop_animation())
+''')
+    try:
+        harness.shared_visibility_success = True
+        state, loaded = harness.create(source, approved_permissions=PERMISSION_UI_OVERLAY,
+                                       capabilities=CAP_RUNTIME, permissions="ui.overlay")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.shared_api_calls == [(14022, (b"HUD.xui", b"/Panel"))]
+        assert harness.destroy(state) == 1
+        harness.shared_visibility_success = False
+        harness.shared_api_uncertain = True
+        state, loaded = harness.create(declaration('''
+local ok, err = dluma.hud.stop_animation("Panel")
+assert(ok == nil and err.code == "xui_result_uncertain" and not err.retryable)
+'''), approved_permissions=PERMISSION_UI_OVERLAY, capabilities=CAP_RUNTIME,
+            permissions="ui.overlay")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.destroy(state) == 1
+    finally:
+        harness.close()
+
+
+def test_xui_animation_speed_sends_valid_rate_to_the_rooted_timeline():
+    harness = Harness()
+    harness.shared_visibility_success = True
+    source = declaration('''
+local root = assert(dluma.xui.element("HUD.xui", "screen"))
+local node = assert(root:child("Panel"))
+assert(node:set("animation_speed", 0.25))
+assert(dluma.hud.set_animation_speed("/Panel", 1))
+for _, rate in ipairs({0, -1, 17, math.huge, 0/0}) do
+    local ok, err = dluma.hud.set_animation_speed("/Panel", rate)
+    assert(ok == nil and err.code == "invalid_argument")
+end
+''')
+    try:
+        state, loaded = harness.create(source, approved_permissions=PERMISSION_UI_OVERLAY,
+                                       capabilities=CAP_RUNTIME, permissions="ui.overlay")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.shared_api_calls == [
+            (14023, (b"HUD.xui", b"/Panel", 0.25)),
+            (14023, (b"HUD.xui", b"/Panel", 1.0)),
+        ]
+        assert harness.destroy(state) == 1
+    finally:
+        harness.close()
+
+
+def test_player_appearance_bridge_copies_pages_state_keys_and_errors():
+    harness = Harness()
+    harness.shared_appearance_success = True
+    source = declaration('''
+local page = assert(dluma.player.list_appearances({offset=32, revision=72, include_unavailable=true}))
+assert(page.revision == 72 and page.next_offset == 33 and page.has_more)
+assert(page.rows[1].name == "Training" and page.rows[1].native_id == 1)
+local selection = assert(dluma.player.get_appearance())
+assert(selection.character == "PlayerMan1" and selection.selected_name == "Training" and not selection.pending)
+assert(assert(dluma.player.set_appearance({character="PlayerMan1", name="mesmer_normal"})).changed)
+local result, err = dluma.player.set_appearance({character="PlayerMan1", name="Locked"})
+assert(result == nil and err.code == "locked" and not err.retryable)
+''')
+    try:
+        state, loaded = harness.create(source,
+                                       approved_permissions=PERMISSION_PLAYER_READ | PERMISSION_WORLD_WRITE,
+                                       capabilities=CAP_RUNTIME, permissions="player.read,world.write")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.shared_api_calls == [
+            (3013, (32, 1, 72)), (3014, None),
+            (3015, (b"PlayerMan1", b"mesmer_normal")),
+            (3015, (b"PlayerMan1", b"Locked")),
+        ]
+        assert harness.destroy(state) == 1
+    finally:
+        harness.close()
+
 def test_hud_asset_requests_forward_copied_values_and_owner_tokens():
     harness = Harness()
     source = declaration('''
@@ -1377,6 +1688,7 @@ local doc = assert(dluma.hud.swap_document("hud/original.xui", "hud/custom.xui")
 assert(doc == 37)
 local state = assert(dluma.hud.document_status(doc))
 assert(state.token == 37 and state.state == 4 and state.reason == 0)
+assert(dluma.xui.document_source(doc) == "hud/custom.xui")
 assert(dluma.hud.restore_document(doc))
 local pairs = {}
 for i = 1, 11 do pairs[i] = {original = "stock" .. i, replacement = "custom" .. i} end

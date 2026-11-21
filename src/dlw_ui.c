@@ -1,4 +1,7 @@
 #include "dlw_common.h"
+#include "dlw_restart_state.h"
+#include "dlw_restart_exit.h"
+#include "dlw_restart_dialog.h"
 #include "core/dlw_launch_level_identity.h"
 #include "dlw_analysis_bridge.h"
 #include "dlw_custom_map_loading_core.h"
@@ -15,6 +18,7 @@
 #include "dlw_first_launch.h"
 #include "dlw_lua54_api.h"
 #include "dlw_lua_config.h"
+#include "dlw_lua_discovery_internal.h"
 #include "dlw_log.h"
 #include "dlw_logs_menu_core.h"
 #include "dlw_main_menu_presentation_core.h"
@@ -652,6 +656,14 @@ static void **g_dluma_workshop_fill_maps_callback_slot;
 static DlumaWorkshopPostUpdateFn g_dluma_workshop_post_original;
 static DlumaWorkshopOnInitFn g_dluma_workshop_init_original;
 static DlumaWorkshopShowScreenFn g_dluma_workshop_show_original;
+static DlumaMenuMainButtonFn g_dluma_pause_button_original;
+static void **g_dluma_pause_button_vtable_slot;
+typedef void (__fastcall *DlumaMenuHideFn)(void *, unsigned char);
+static DlumaMenuHideFn g_dluma_restart_hide_original;
+static void **g_dluma_restart_hide_slot;
+static DlumaRestartExit g_dluma_restart_exit;
+static DlumaRestartReturn g_dluma_restart_options_return;
+static unsigned int g_dluma_restart_frame;
 static DlumaWorkshopSelectionFn g_dluma_workshop_selection_original;
 static DlumaWorkshopOptionSelectedFn g_dluma_workshop_option_selected_original;
 static DlumaWorkshopButtonFn g_dluma_workshop_button_original;
@@ -1011,12 +1023,12 @@ static void dluma_ui_reset_custom_menu_state(void)
     g_dluma_ui_custom_menu_status = 0;
     g_dluma_ui_custom_menu_hint_header = 0;
     g_dluma_ui_custom_menu_hint_body = 0;
-    memset(
-        g_dluma_ui_custom_menu_candidates, 0,
-        sizeof(g_dluma_ui_custom_menu_candidates));
-    memset(
-        g_dluma_ui_custom_menu_rows, 0,
-        sizeof(g_dluma_ui_custom_menu_rows));
+    if (g_dluma_ui_custom_menu_candidate_count)
+        memset(g_dluma_ui_custom_menu_candidates, 0,
+               sizeof(g_dluma_ui_custom_menu_candidates));
+    if (g_dluma_ui_custom_menu_row_count)
+        memset(g_dluma_ui_custom_menu_rows, 0,
+               sizeof(g_dluma_ui_custom_menu_rows));
     g_dluma_ui_custom_menu_candidate_count = 0;
     g_dluma_ui_custom_menu_candidate_total = 0;
     g_dluma_ui_custom_menu_row_count = 0;
@@ -1678,11 +1690,11 @@ static const DlumaLoaderSettingDefinition g_dluma_loader_settings[] = {
      DLUMA_LOADER_SETTING_BOOL, 0, 1, 1, 1,
      DLUMA_LOADER_CATEGORY_MOD_PERMISSIONS,
      "DLUMA_Settings_lua_local_permissions_world_write_Hint", "ALLOWS PROJECT/MAP LUA THAT DECLARES WORLD.WRITE TO CHANGE BOUNDED LOCAL OBJECT STATE."},
-{L"lua_local_permissions", L"quest_phase_handle", L"0", "DLUMA_Settings_lua_local_permissions_quest_phase_handle_Label", "QUEST PHASE PROVIDERS",
+{L"lua_local_permissions", L"quest_phase_handle", L"1", "DLUMA_Settings_lua_local_permissions_quest_phase_handle_Label", "QUEST PHASE PROVIDERS",
      DLUMA_LOADER_SETTING_BOOL, 0, 1, 1, 1,
      DLUMA_LOADER_CATEGORY_QUEST_PHASES,
      "DLUMA_Settings_lua_local_permissions_quest_phase_handle_Hint", "ALLOWS PROJECT/MAP LUA THAT DECLARES QUEST.PHASE.HANDLE TO PROVIDE AUTHORED CUSTOM PHASE BEHAVIOR."},
-{L"lua_local_permissions", L"quest_phase_observe", L"0", "DLUMA_Settings_lua_local_permissions_quest_phase_observe_Label", "QUEST PHASE OBSERVERS",
+{L"lua_local_permissions", L"quest_phase_observe", L"1", "DLUMA_Settings_lua_local_permissions_quest_phase_observe_Label", "QUEST PHASE OBSERVERS",
      DLUMA_LOADER_SETTING_BOOL, 0, 1, 1, 1,
      DLUMA_LOADER_CATEGORY_QUEST_PHASES,
      "DLUMA_Settings_lua_local_permissions_quest_phase_observe_Hint", "ALLOWS PROJECT/MAP LUA THAT DECLARES QUEST.PHASE.OBSERVE TO OBSERVE AUTHORED CUSTOM PHASE EVENTS."},
@@ -4978,6 +4990,8 @@ static void dluma_ui_registry_move_asset(int direction)
     dluma_ui_registry_queue_option_refresh(key);
 }
 
+static void dluma_ui_restart_note_registry(void);
+
 static void dluma_ui_registry_snapshot(void)
 {
     unsigned int total;
@@ -5024,6 +5038,7 @@ static void dluma_ui_registry_snapshot(void)
         DLUMA_ARRAY_COUNT(g_dluma_ui_custom_menu_candidates))
         g_dluma_ui_custom_menu_candidate_count =
             DLUMA_ARRAY_COUNT(g_dluma_ui_custom_menu_candidates);
+    dluma_ui_restart_note_registry();
 }
 
 static int dluma_ui_registry_show_lua_provider(unsigned int index)
@@ -6210,20 +6225,98 @@ static int dluma_ui_settings_read_value(
     return 1;
 }
 
+static DlumaRestartState g_dluma_ui_restart_state;
+typedef char DlumaRestartSettingsCapacity[(DLUMA_ARRAY_COUNT(g_dluma_loader_settings) < DLUMA_RESTART_ITEMS) ? 1 : -1];
+
+/* These settings are applied by settings_write_value immediately. Everything
+ * else keeps its startup contract, including Developer Mode's game behavior. */
+static int dluma_ui_setting_requires_restart(const DlumaLoaderSettingDefinition *d)
+{
+    if (dluma_wstricmp(d->section, L"loader") == 0 &&
+        (dluma_wstricmp(d->key, L"nightly_updates_enabled") == 0 ||
+         dluma_wstricmp(d->key, L"discord_rich_presence_enabled") == 0 ||
+         dluma_wstricmp(d->key, L"steam_rich_presence_enabled") == 0 ||
+         dluma_wstricmp(d->key, L"custom_map_workshop_loading_screen") == 0)) return 0;
+    if (dluma_wstricmp(d->section, L"GameFixes") == 0 &&
+        (dluma_wstricmp(d->key, L"HideInvalidWorkshopProjects") == 0 ||
+         dluma_wstricmp(d->key, L"CustomMapLoadingScreenContent") == 0)) return 0;
+    return 1;
+}
+
+/* Fingerprint the pending native/managed set independently of discovery order.
+ * Asset-only changes may apply at the next map load and are intentionally not
+ * classified as process-restart changes here. */
+static void dluma_ui_restart_note_registry(void)
+{
+    static char rows[DLUMA_UI_MAX_NATIVE_MODS + DLUMA_UI_MAX_MANAGED_MODS + 1U][DLUMA_SHA256_HEX_CAPACITY];
+    const char *ordered[DLUMA_UI_MAX_NATIVE_MODS + DLUMA_UI_MAX_MANAGED_MODS + 1U];
+    unsigned int i, count = 0;
+    char digest[DLUMA_SHA256_HEX_CAPACITY];
+    for (i = 0; i < g_dluma_ui_native_mod_count; ++i) {
+        const DlumaNativeModSnapshot *m = &g_dluma_ui_native_mods[i];
+        const char *fields[4]; char state[16];
+        if (m->state != DLUMA_NATIVE_STATE_APPROVED_NEXT_LAUNCH &&
+            m->state != DLUMA_NATIVE_STATE_DISABLE_NEXT_LAUNCH) continue;
+        dluma_u64_to_text(m->requested_host_flags, state, DLUMA_ARRAY_COUNT(state));
+        fields[0] = m->registry_key; fields[1] = m->approval_fingerprint;
+        fields[2] = state; fields[3] = m->source_identity;
+        dluma_sha256_fields_hex("restart.native", fields, 0, 4, rows[count]);
+        ordered[count] = rows[count]; ++count;
+    }
+    for (i = 0; i < g_dluma_ui_managed_mod_count; ++i) {
+        const DlumaManagedModSnapshot *m = &g_dluma_ui_managed_mods[i];
+        const char *fields[4];
+        if (m->state != DLUMA_MANAGED_STATE_APPROVED_NEXT_LAUNCH &&
+            m->state != DLUMA_MANAGED_STATE_DISABLE_NEXT_LAUNCH) continue;
+        fields[0] = m->registry_key; fields[1] = m->approval_fingerprint;
+        fields[2] = m->enabled_requested ? "1" : "0"; fields[3] = m->source_identity;
+        dluma_sha256_fields_hex("restart.managed", fields, 0, 4, rows[count]);
+        ordered[count] = rows[count]; ++count;
+    }
+    for (i = 1; i < count; ++i) {
+        unsigned int j = i; const char *entry = ordered[i];
+        while (j && strcmp(ordered[j - 1U], entry) > 0) {
+            ordered[j] = ordered[j - 1U]; --j;
+        }
+        ordered[j] = entry;
+    }
+    digest[0] = 0;
+    if (count) dluma_sha256_fields_hex("restart.mods", ordered, 0, count, digest);
+    (void)dluma_restart_record(&g_dluma_ui_restart_state, DLUMA_RESTART_ITEMS - 1U,
+        "", digest, 1);
+}
+
+int dluma_ui_restart_notice_pending(void)
+{ return dluma_restart_needs_notice(&g_dluma_ui_restart_state); }
+void dluma_ui_restart_notice_acknowledge(void)
+{ dluma_restart_acknowledge(&g_dluma_ui_restart_state); }
+
 static int dluma_ui_settings_write_value(
     unsigned int setting_index, const char *value)
 {
     WCHAR value_wide[DLUMA_UI_SETTING_VALUE_CAPACITY];
     const DlumaLoaderSettingDefinition *definition;
     int persisted;
+    int before_known;
+    char before[DLUMA_UI_SETTING_VALUE_CAPACITY];
+    char before_hash[DLUMA_SHA256_HEX_CAPACITY], after_hash[DLUMA_SHA256_HEX_CAPACITY];
     if (setting_index >= DLUMA_ARRAY_COUNT(g_dluma_loader_settings) || !value)
         return 0;
     definition = &g_dluma_loader_settings[setting_index];
     if (!dluma_utf8_to_wide(value, value_wide, DLUMA_ARRAY_COUNT(value_wide)))
         return 0;
+    before_known = dluma_ui_settings_read_value(setting_index, before, DLUMA_ARRAY_COUNT(before));
     persisted = WritePrivateProfileStringW(
                     definition->section, definition->key, value_wide, g_dluma.config_path) != 0;
     if (persisted) {
+        if (before_known) {
+            dluma_sha256_bytes_hex(before, strlen(before), before_hash);
+            dluma_sha256_bytes_hex(value, strlen(value), after_hash);
+            (void)dluma_restart_record(&g_dluma_ui_restart_state, setting_index,
+                before_hash, after_hash, dluma_ui_setting_requires_restart(definition));
+            dluma_log_u64("INFO", "settings_pending_restart_count",
+                dluma_restart_pending_count(&g_dluma_ui_restart_state));
+        }
         (void)WritePrivateProfileStringW(0, 0, 0, g_dluma.config_path);
         /* The debug configuration itself is startup-only, but category
          * visibility is presentation state. Reflect this one saved value now
@@ -17123,12 +17216,19 @@ static void __fastcall dluma_ui_workshop_show_hook(void *screen, void *ui_data)
     dluma_atomic_decrement(&g_dluma_registry_active_calls);
 }
 
+static int dluma_ui_workshop_restart_response(void *screen, unsigned int operation);
+
 static void __fastcall dluma_ui_workshop_selection_hook(
     void *screen, int selection)
 {
     DlumaWorkshopSelectionFn original;
     int log_first = 0;
     dluma_atomic_increment(&g_dluma_registry_active_calls);
+    if (dluma_ui_workshop_restart_response(screen, (unsigned int)selection))
+    {
+        dluma_atomic_decrement(&g_dluma_registry_active_calls);
+        return;
+    }
     original = g_dluma_workshop_selection_original;
     if (!g_dluma_registry_hooks_stopping &&
         !g_dluma_registry_runtime_disabled && !g_dluma.stop_requested &&
@@ -19299,6 +19399,145 @@ dluma_ui_capture_project_premount(
         : DLUMA_UI_PREMOUNT_CAPTURE_STOCK;
 }
 
+static volatile LONG g_dluma_project_permission_prompt;
+
+/* Watch the same policies that local mod owners use at runtime. A positive
+ * response permits this launch; it never changes the permission policy. */
+static void dluma_ui_project_permission_names(
+    DWORD missing, char *body, unsigned int capacity)
+{
+    static const struct { DWORD bit; const char *name; } names[] = {
+        {DLUMA_LOCAL_LUA_POLICY_GAME_READ, "game.read"},
+        {DLUMA_LOCAL_LUA_POLICY_PLAYER_READ, "player.read"},
+        {DLUMA_LOCAL_LUA_POLICY_WORLD_QUERY, "world.query"},
+        {DLUMA_LOCAL_LUA_POLICY_EVENTS_SENSOR, "events.sensor"},
+        {DLUMA_LOCAL_LUA_POLICY_EVENTS_INTERACT, "events.interact"},
+        {DLUMA_LOCAL_LUA_POLICY_STORAGE_MOD, "storage.mod"},
+        {DLUMA_LOCAL_LUA_POLICY_UI_DEBUG, "ui.debug"},
+        {DLUMA_LOCAL_LUA_POLICY_UI_OVERLAY, "ui.overlay"},
+        {DLUMA_LOCAL_LUA_POLICY_AUDIO_PLAY, "audio.play"},
+        {DLUMA_LOCAL_LUA_POLICY_WORLD_WRITE, "world.write"},
+        {DLUMA_LOCAL_LUA_POLICY_QUEST_WRITE, "quest.write"},
+        {DLUMA_LOCAL_LUA_POLICY_EVENTS_ENEMY_KILLED, "events.enemy_killed"},
+        {DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_HANDLE, "quest.phase.handle"},
+        {DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_OBSERVE, "quest.phase.observe"},
+    };
+    for (unsigned int i = 0; i < DLUMA_ARRAY_COUNT(names); ++i) {
+        if (!(missing & names[i].bit)) continue;
+        dluma_str_append(body, capacity, "\n");
+        dluma_str_append(body, capacity, names[i].name);
+    }
+}
+
+static int dluma_ui_project_permissions_allow_launch(
+    void *screen, void *argument, DlumaProjectLaunchOwner owner,
+    const DlumaProjectPreMountEvidence *selected)
+{
+    DlumaProjectPreMountEvidence bound = *selected;
+    DlumaProjectPreMountEvidence rechecked = {0};
+    DlumaProjectLaunchIdentity identity = selected->identity;
+    ULONGLONG request_generation = 0;
+    ULONGLONG prompt_started;
+    DWORD lua_missing = 0, native_missing = 0;
+    DWORD policy_mask = dluma_lua_local_policy_mask();
+    DWORD effective_policy = g_dluma.config.lua_local_permission_policy;
+    int lua_checked = 0, native_checked = 0;
+    int response = 0;
+    int allowed = 0;
+    HWND window;
+    WCHAR root[DLUMA_MAX_WPATH];
+    WCHAR wide_body[1024];
+    char body[1024], question[160];
+    DWORD missing;
+
+    if (!(policy_mask & ~effective_policy))
+        return 1;
+    if (dluma_ui_project_launch_lock()) {
+        if (owner == DLUMA_PROJECT_LAUNCH_OWNER_MENU_STEAM_WORKSHOP &&
+            dluma_ui_workshop_bind_premount_request(&bound))
+            identity = bound.identity;
+        if (g_dluma_project_launch_admission.request_valid &&
+            identity.normalized_project_root[0] &&
+            dluma_project_root_identity_equal(identity.normalized_project_root,
+                g_dluma_project_launch_admission.request_identity.normalized_project_root))
+            request_generation = g_dluma_project_launch_admission.request_generation;
+        dluma_ui_project_launch_unlock();
+    }
+    if (!identity.normalized_project_root[0] &&
+        owner == DLUMA_PROJECT_LAUNCH_OWNER_MENU_STEAM_WORKSHOP)
+        (void)dluma_ui_workshop_derive_direct_premount_identity(
+            selected->custom_content_name, &identity);
+    if (identity.normalized_project_root[0] &&
+        dluma_utf8_to_wide(identity.display_project_root[0] ? identity.display_project_root :
+            identity.normalized_project_root, root, DLUMA_ARRAY_COUNT(root))) {
+        lua_checked = dluma_lua_project_permission_preflight(root, identity.map_name, &lua_missing);
+        native_checked = dluma_native_project_permission_preflight(root, identity.map_name, &native_missing);
+    }
+    missing = (lua_missing | native_missing) & policy_mask & ~effective_policy;
+    if (!missing && lua_checked && native_checked) return 1;
+    if (dluma_atomic_compare_exchange(&g_dluma_project_permission_prompt, 1, 0))
+        return 0;
+
+    body[0] = 0;
+    if (missing) {
+        dluma_ui_localize_text("DLUMA_ProjectPermissions_Disabled",
+            "This map may not work correctly because mods in this project require disabled permissions.",
+            body, DLUMA_ARRAY_COUNT(body));
+        dluma_ui_project_permission_names(missing, body, DLUMA_ARRAY_COUNT(body));
+    } else {
+        dluma_ui_localize_text("DLUMA_ProjectPermissions_CheckIncomplete",
+            "DLUMA could not check every required mod permission for this map. A disabled permission may prevent the map from working correctly.",
+            body, DLUMA_ARRAY_COUNT(body));
+    }
+    dluma_ui_localize_text("DLUMA_ProjectPermissions_PlayAnyway", "Play the map anyway?",
+        question, DLUMA_ARRAY_COUNT(question));
+    dluma_str_append(body, DLUMA_ARRAY_COUNT(body), "\n\n");
+    dluma_str_append(body, DLUMA_ARRAY_COUNT(body), question);
+    window = dluma_engine_get_window(&g_dluma.engine);
+    prompt_started = GetTickCount64();
+    if (window && dluma_utf8_to_wide(body, wide_body, DLUMA_ARRAY_COUNT(wide_body)))
+        response = MessageBoxW(window, wide_body, L"DLUMA - Mod permissions",
+                              MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    if (response == IDYES &&
+        !g_dluma.stop_requested &&
+        effective_policy == g_dluma.config.lua_local_permission_policy &&
+        dluma_ui_capture_project_premount(screen, argument, owner, &rechecked) ==
+            DLUMA_UI_PREMOUNT_CAPTURE_CUSTOM &&
+        rechecked.payload == selected->payload &&
+        rechecked.controller_vtable == selected->controller_vtable &&
+        rechecked.map_source == selected->map_source &&
+        dluma_stricmp(rechecked.custom_content_name, selected->custom_content_name) == 0 &&
+        dluma_stricmp(rechecked.identity.normalized_project_root, selected->identity.normalized_project_root) == 0 &&
+        dluma_stricmp(rechecked.identity.campaign_name, selected->identity.campaign_name) == 0 &&
+        dluma_stricmp(rechecked.identity.map_name, selected->identity.map_name) == 0 &&
+        rechecked.identity.profile_index == selected->identity.profile_index)
+        allowed = 1;
+
+    if (request_generation) {
+        if (!dluma_ui_project_launch_lock()) {
+            allowed = 0;
+        } else {
+            DlumaProjectLaunchAdmissionState *state = &g_dluma_project_launch_admission;
+            if (!state->request_valid || state->request_generation != request_generation) {
+                allowed = 0;
+            } else if (allowed && prompt_started >= state->request_created_ms &&
+                prompt_started - state->request_created_ms <= DLUMA_PROJECT_LAUNCH_REQUEST_MAX_AGE_MS) {
+                /* Suspend the lifetime only while the modal is open. A
+                 * request already stale on entry remains stale. */
+                state->request_created_ms += GetTickCount64() - prompt_started;
+            } else if (!allowed) {
+                state->request_valid = 0;
+            }
+            dluma_ui_project_launch_unlock();
+        }
+    }
+    dluma_atomic_exchange(&g_dluma_project_permission_prompt, 0);
+    dluma_log_hex("INFO", "project_launch_disabled_permission_mask", missing);
+    dluma_log_pair("INFO", "project_launch_permission_warning",
+                   allowed ? "play_anyway" : response ? "cancelled" : "dialog_unavailable");
+    return allowed;
+}
+
 static void dluma_ui_log_project_premount_hit(
     const DlumaProjectLaunchOwnerDescriptor *descriptor,
     const DlumaProjectLaunchAdmissionState *snapshot)
@@ -19474,6 +19713,8 @@ static ULONG_PTR dluma_ui_project_premount_hook(
             hook_state->premount_original(screen, argument);
         goto done;
     }
+    if (dluma_atomic_compare_exchange(&g_dluma_project_permission_prompt, 0, 0))
+        goto done;
     launch_attempt = dluma_ui_begin_selected_project_attempt();
     launch_attempt_ms = GetTickCount64();
     capture = dluma_ui_capture_project_premount(
@@ -19493,6 +19734,12 @@ static ULONG_PTR dluma_ui_project_premount_hook(
                 "custom_main_menu_project_denied");
         goto done;
     }
+    if (capture == DLUMA_UI_PREMOUNT_CAPTURE_CUSTOM &&
+        !dluma_ui_project_permissions_allow_launch(screen, argument, owner, &evidence)) {
+        dluma_ui_loading_release_pending_presentation();
+        goto done;
+    }
+    launch_attempt_ms = GetTickCount64();
     if (!isolation_enabled) {
         if (!dluma_asset_mod_runtime_apply(1)) {
             dluma_log_pair("WARN", "asset_mod_project_mount", "asset_stack_prepare_failed");
@@ -20108,7 +20355,8 @@ typedef enum DlumaMenuSourceControllerKind
 {
     DLUMA_MENU_SOURCE_WORKSHOP = 0,
     DLUMA_MENU_SOURCE_MAIN,
-    DLUMA_MENU_SOURCE_EXTRAS
+    DLUMA_MENU_SOURCE_EXTRAS,
+    DLUMA_MENU_SOURCE_PAUSE
 } DlumaMenuSourceControllerKind;
 
 static int dluma_ui_show_next_registered_screen_impl(
@@ -20142,7 +20390,10 @@ static int dluma_ui_show_next_registered_screen_impl(
          !dluma_ui_is_expected_menu_extras_controller(screen, 0)) ||
         (source_kind == DLUMA_MENU_SOURCE_WORKSHOP &&
          !dluma_ui_is_expected_workshop_controller(screen, 0)) ||
-        source_kind > DLUMA_MENU_SOURCE_EXTRAS)
+        (source_kind == DLUMA_MENU_SOURCE_PAUSE &&
+         (!g_dluma_registry_gamedll_base ||
+          *(void ***)screen != (void **)(g_dluma_registry_gamedll_base + 0x016B8CB8UL))) ||
+        source_kind > DLUMA_MENU_SOURCE_PAUSE)
     {
         failure = "unexpected_source_controller";
         goto fail;
@@ -21438,6 +21689,83 @@ static int dluma_ui_route_logs_button_by_id(
     return 1;
 }
 
+/* Hide is shared with ordinary Workshop. Only classify our two root screens
+ * before stock cleanup; retain no screen pointer after forwarding. */
+static void __fastcall dluma_ui_restart_hide_hook(void *screen, unsigned char immediate)
+{
+    DlumaMenuHideFn original = g_dluma_restart_hide_original;
+    unsigned long long generation = g_dluma.active_project_owner_transition_generation;
+    unsigned int revision = g_dluma_ui_restart_state.revision;
+    DlumaRestartReturn destination = {0};
+    void *menu_level = 0;
+    int owned = 0;
+    dluma_atomic_increment(&g_dluma_registry_active_calls);
+    if (!g_dluma_registry_hooks_stopping && !g_dluma_registry_runtime_disabled &&
+        !g_dluma.stop_requested && screen &&
+        (dluma_ui_is_mods_registry_screen(screen) || dluma_ui_is_loader_settings_screen(screen))) {
+        owned = dluma_ui_restart_notice_pending();
+        if (owned && g_dluma_get_object_level)
+            menu_level = g_dluma_get_object_level(screen);
+        if (dluma_ui_is_loader_settings_screen(screen)) {
+            const DlumaRestartReturn *entry = &g_dluma_restart_options_return;
+            if (owned && entry->owner_token && entry->owner_generation == generation &&
+                g_dluma.engine.get_screen_id &&
+                entry->settings_screen_id == g_dluma.engine.get_screen_id(screen) &&
+                entry->level_token == (uintptr_t)menu_level)
+                destination = *entry;
+            g_dluma_restart_options_return.owner_token = 0;
+        }
+        if (dluma_ui_discord_store_live_frontend_level(menu_level))
+            destination.level_token = (uintptr_t)menu_level;
+    }
+    if (original) original(screen, immediate);
+    if (owned && original && !g_dluma_registry_hooks_stopping && !g_dluma.stop_requested &&
+        generation == g_dluma.active_project_owner_transition_generation) {
+        dluma_restart_exit_queue(&g_dluma_restart_exit, generation,
+            g_dluma_restart_frame, revision);
+        g_dluma_restart_exit.destination = destination;
+        g_dluma_restart_exit.queued_ms = GetTickCount64();
+        dluma_log_pair("INFO", "restart_notice_exit", "queued_after_native_hide");
+        if (destination.owner_token)
+            dluma_log_pair("INFO", "restart_notice_exit", "options_return_captured");
+    }
+    dluma_atomic_decrement(&g_dluma_registry_active_calls);
+}
+
+#include "dlw_restart_native.inl"
+
+/* Exact Player MenuInGameDI button boundary. Added loader controls use the
+ * same ShowNextUI owner/history path; all authored/stock actions pass through. */
+static void __fastcall dluma_ui_pause_button_hook(
+    void *screen, void *button, unsigned int event_code)
+{
+    DlumaMenuMainButtonFn original = g_dluma_pause_button_original;
+    int handled = 0;
+    dluma_atomic_increment(&g_dluma_registry_active_calls);
+    if (!g_dluma_registry_hooks_stopping && !g_dluma_registry_runtime_disabled &&
+        !g_dluma.stop_requested && screen && g_dluma_registry_gamedll_base &&
+        dluma_is_readable(screen, sizeof(void *)) &&
+        *(void ***)screen == (void **)(g_dluma_registry_gamedll_base + 0x016B8CB8UL)) {
+        int mods = dluma_ui_object_id_equals(button, "B_DLUMAPauseMods");
+        int settings = dluma_ui_object_id_equals(button, "B_DLUMAPauseSettings");
+        if (mods || settings) {
+            void *level = g_dluma_get_object_level ? g_dluma_get_object_level(screen) : 0;
+            void *button_level = g_dluma_get_object_level ? g_dluma_get_object_level(button) : 0;
+            int target = -1;
+            if (level && level == button_level) {
+                target = mods ? dluma_ui_register_mods_screen(&g_dluma.engine, level)
+                              : dluma_ui_register_settings_screen(&g_dluma.engine, level);
+                if (target >= 0)
+                    handled = dluma_ui_show_next_registered_screen_impl(
+                        screen, target, "pause_loader_navigation_requested", DLUMA_MENU_SOURCE_PAUSE);
+            }
+            if (!handled) dluma_log_pair("WARN", "pause_loader_navigation", "owner_or_destination_unavailable");
+        }
+    }
+    if (!handled && original) original(screen, button, event_code);
+    dluma_atomic_decrement(&g_dluma_registry_active_calls);
+}
+
 static void __fastcall dluma_ui_workshop_button_hook(
     void *screen, void *button, unsigned int event_code)
 {
@@ -22565,6 +22893,15 @@ static int dluma_ui_registry_restore_slot(
     VirtualProtect(slot, sizeof(void *), old_protect, &restored_protect);
     FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void *));
     return 1;
+}
+
+static int dluma_ui_restore_workshop_slot(
+    const char *name, void **slot, void *hook, void *original)
+{
+    const int restored = dluma_ui_registry_restore_slot(slot, hook, original);
+    if (!restored)
+        dluma_log_pair("WARN", "workshop_shutdown_retained_slot", name);
+    return restored;
 }
 
 static void dluma_ui_workshop_log_fill_maps_failure_once(
@@ -24354,6 +24691,7 @@ static int dluma_ui_restore_project_launch_hook(
                 DLUMA_PROJECT_ON_START_THUNK_SIZE)) {
             state->on_start_owned = 0U;
             state->on_start_detached = 0U;
+            dluma_log_u64("WARN", "workshop_shutdown_retained_start_owner", owner);
             restored = 0;
         } else {
             state->on_start_installed = 0U;
@@ -24371,6 +24709,7 @@ static int dluma_ui_restore_project_launch_hook(
                 descriptor->premount_stolen_size)) {
             state->premount_owned = 0U;
             state->premount_detached = 0U;
+            dluma_log_u64("WARN", "workshop_shutdown_retained_premount_owner", owner);
             restored = 0;
         } else {
             state->premount_installed = 0U;
@@ -24510,10 +24849,10 @@ static int dluma_ui_install_registry_hooks(void)
     HMODULE gamedll;
     HMODULE engine_module;
     BYTE *base;
-    void **slots[10];
-    void *expected[10];
-    void *hooks[10];
-    const char *slot_stages[10];
+    void **slots[19];
+    void *expected[19];
+    void *hooks[19];
+    const char *slot_stages[19];
     DWORD timestamp = 0;
     DWORD image_size = 0;
     unsigned int i;
@@ -24551,6 +24890,22 @@ static int dluma_ui_install_registry_hooks(void)
     slots[7] = (void **)(base + DLUMA_DEVTOOLS_WORKSHOP_USES_3D_ROTATION_SLOT_RVA);
     slots[8] = (void **)(base + DLUMA_DEVTOOLS_WORKSHOP_GET_3D_POSITION_SLOT_RVA);
     slots[9] = (void **)(base + DLUMA_DEVTOOLS_WORKSHOP_USES_BACKGROUND_SCREEN_NAME_SLOT_RVA);
+    slots[10] = (void **)(base + 0x016B96A0UL); /* MenuInGameDI +0x9E8 */
+    expected[10] = base + 0x0082BAA0UL;
+    hooks[10] = (void *)dluma_ui_pause_button_hook;
+    slot_stages[10] = "MenuInGameDI_button_slot";
+    slots[11] = (void **)(base + 0x016F5860UL);
+    expected[11] = base + 0x011DA2B0UL;
+    hooks[11] = (void *)dluma_ui_restart_hide_hook;
+    slot_stages[11] = "MenuSteamWorkshop_Hide_slot";
+    /* Workshop +0x918 is already owned by the selection hook at index 3. */
+    for(i=1;i<8;++i) {
+        unsigned int kind=i/2,negative=i%2;
+        slots[11+i]=(void **)(base+g_dluma_restart_tables[kind]+0x918UL+negative*8U);
+        expected[11+i]=base+g_dluma_restart_results[kind][negative];
+        hooks[11+i]=g_dluma_restart_response_hooks[kind][negative];
+        slot_stages[11+i]="restart_modal_response_slot";
+    }
     expected[0] = base + DLUMA_DEVTOOLS_WORKSHOP_POST_FN_RVA;
     expected[1] = base + DLUMA_DEVTOOLS_WORKSHOP_INIT_FN_RVA;
     expected[2] = base + DLUMA_DEVTOOLS_WORKSHOP_SHOW_FN_RVA;
@@ -24759,6 +25114,14 @@ static int dluma_ui_install_registry_hooks(void)
             "WARN",
             "Logs severity color exports are unavailable; readable default XUI colors remain enabled.");
 
+    for(i=1;i<8;++i) {
+        g_dluma_restart_response_original[i/2][i%2]=(DlumaRestartResponseFn)expected[11+i];
+        g_dluma_restart_response_slots[i/2][i%2]=slots[11+i];
+    }
+    g_dluma_restart_hide_original = (DlumaMenuHideFn)expected[11];
+    g_dluma_restart_hide_slot = slots[11];
+    g_dluma_pause_button_original = (DlumaMenuMainButtonFn)expected[10];
+    g_dluma_pause_button_vtable_slot = slots[10];
     g_dluma_workshop_post_original = (DlumaWorkshopPostUpdateFn)expected[0];
     g_dluma_workshop_init_original = (DlumaWorkshopOnInitFn)expected[1];
     g_dluma_workshop_show_original = (DlumaWorkshopShowScreenFn)expected[2];
@@ -24921,7 +25284,22 @@ static void dluma_ui_restore_registry_hooks_now(void)
 {
     int had_hooks = g_dluma_registry_hooks_installed;
     int detached = 1;
+    /* Keep callbacks and DLL state resident if a private native result could
+     * still arrive. Releasing an owner latch alone cannot prove disposal. */
+    /* Close BEFORE reading delivery debt or restoring slots. A presenter
+     * admitted before closure retains interception even before it reserves debt. */
+    if(!dluma_restart_admission_close(&g_dluma_restart_admission) ||
+       dluma_atomic_compare_exchange((volatile LONG *)&g_dluma_restart_delivery.pending,0,0)!=0) {
+        g_dluma_registry_hooks_detached=0;
+        dluma_atomic_exchange(&g_dluma_registry_hooks_stopping,1);
+        dluma_atomic_exchange(&g_dluma_ui_teardown_failed,1);
+        dluma_log_pair("WARN","restart_notice_teardown","active_presenter_or_pending_result_retaining_hooks");
+        return;
+    }
     dluma_atomic_exchange(&g_dluma_registry_hooks_stopping, 1);
+#ifdef DLUMA_UI_RESTORE_WORKSHOP_WRAPPERS
+    DLUMA_UI_RESTORE_WORKSHOP_WRAPPERS();
+#endif
     detached &= dluma_ui_loading_restore_hooks_now();
     if (dluma_ui_project_launch_lock()) {
         dluma_project_launch_admission_cancel(
@@ -24957,43 +25335,57 @@ static void dluma_ui_restore_registry_hooks_now(void)
     {
         g_dluma_workshop_fill_maps_hook_detached = 1;
     }
-    detached &= dluma_ui_registry_restore_slot(
+    detached &= dluma_ui_restore_workshop_slot("background_screen",
         g_dluma_workshop_uses_background_screen_name_vtable_slot,
         (void *)dluma_ui_workshop_uses_background_screen_name_hook,
         (void *)g_dluma_workshop_uses_background_screen_name_original);
-    detached &= dluma_ui_registry_restore_slot(
+    detached &= dluma_ui_restore_workshop_slot("get_3d_position",
         g_dluma_workshop_get_3d_position_vtable_slot,
         (void *)dluma_ui_workshop_get_3d_position_hook,
         (void *)g_dluma_workshop_get_3d_position_original);
-    detached &= dluma_ui_registry_restore_slot(
+    detached &= dluma_ui_restore_workshop_slot("uses_3d_rotation",
         g_dluma_workshop_uses_3d_rotation_vtable_slot,
         (void *)dluma_ui_workshop_uses_3d_rotation_hook,
         (void *)g_dluma_workshop_uses_3d_rotation_original);
-    detached &= dluma_ui_registry_restore_slot(
+    detached &= dluma_ui_restore_workshop_slot("double_action",
         g_dluma_workshop_double_vtable_slot,
         (void *)dluma_ui_workshop_double_hook,
         (void *)g_dluma_workshop_double_original);
-    detached &= dluma_ui_registry_restore_slot(
+    detached &= dluma_ui_restore_workshop_slot("button_action",
         g_dluma_workshop_button_vtable_slot,
         (void *)dluma_ui_workshop_button_hook,
         (void *)g_dluma_workshop_button_original);
-    detached &= dluma_ui_registry_restore_slot(
+    detached &= dluma_ui_restore_workshop_slot("option_selected",
         g_dluma_workshop_option_selected_vtable_slot,
         (void *)dluma_ui_workshop_option_selected_hook,
         (void *)g_dluma_workshop_option_selected_original);
-    detached &= dluma_ui_registry_restore_slot(
+    detached &= dluma_ui_restore_workshop_slot("selection",
         g_dluma_workshop_selection_vtable_slot,
         (void *)dluma_ui_workshop_selection_hook,
         (void *)g_dluma_workshop_selection_original);
-    detached &= dluma_ui_registry_restore_slot(
+    {
+        unsigned int slot;
+        for(slot=1;slot<8;++slot)
+            detached &= dluma_ui_restore_workshop_slot("restart_modal_response",
+                g_dluma_restart_response_slots[slot/2][slot%2],
+                g_dluma_restart_response_hooks[slot/2][slot%2],
+                (void *)g_dluma_restart_response_original[slot/2][slot%2]);
+    }
+    detached &= dluma_ui_restore_workshop_slot("restart_hide",
+        g_dluma_restart_hide_slot, (void *)dluma_ui_restart_hide_hook,
+        (void *)g_dluma_restart_hide_original);
+    detached &= dluma_ui_restore_workshop_slot("pause_button",
+        g_dluma_pause_button_vtable_slot, (void *)dluma_ui_pause_button_hook,
+        (void *)g_dluma_pause_button_original);
+    detached &= dluma_ui_restore_workshop_slot("show",
         g_dluma_workshop_show_vtable_slot,
         (void *)dluma_ui_workshop_show_hook,
         (void *)g_dluma_workshop_show_original);
-    detached &= dluma_ui_registry_restore_slot(
+    detached &= dluma_ui_restore_workshop_slot("init",
         g_dluma_workshop_init_vtable_slot,
         (void *)dluma_ui_workshop_init_hook,
         (void *)g_dluma_workshop_init_original);
-    detached &= dluma_ui_registry_restore_slot(
+    detached &= dluma_ui_restore_workshop_slot("post_init",
         g_dluma_workshop_post_vtable_slot,
         (void *)dluma_ui_workshop_post_hook,
         (void *)g_dluma_workshop_post_original);
@@ -25054,6 +25446,14 @@ static void dluma_ui_uninstall_registry_hooks(void)
     g_dluma_workshop_post_vtable_slot = 0;
     g_dluma_workshop_init_vtable_slot = 0;
     g_dluma_workshop_show_vtable_slot = 0;
+    memset(g_dluma_restart_response_original,0,sizeof(g_dluma_restart_response_original));
+    memset(g_dluma_restart_response_slots,0,sizeof(g_dluma_restart_response_slots));
+    dluma_restart_dialog_cancel(&g_dluma_restart_dialog);
+    g_dluma_restart_hide_slot = 0;
+    g_dluma_restart_hide_original = 0;
+    g_dluma_restart_exit.queued = 0;
+    g_dluma_pause_button_vtable_slot = 0;
+    g_dluma_pause_button_original = 0;
     g_dluma_workshop_selection_vtable_slot = 0;
     g_dluma_workshop_option_selected_vtable_slot = 0;
     g_dluma_workshop_button_vtable_slot = 0;
@@ -26654,6 +27054,20 @@ static void __fastcall dluma_ui_options_button_hook(
             screen_id = dluma_ui_register_settings_screen(&g_dluma.engine, level);
             if (screen_id >= 0)
             {
+                int owner_id = g_dluma.engine.get_screen_id
+                    ? g_dluma.engine.get_screen_id(menu_options) : -1;
+                if (owner_id >= 0 && owner_id != screen_id &&
+                    g_dluma_get_object_level(menu_options) == level)
+                {
+                    g_dluma_restart_options_return.owner_generation =
+                        g_dluma.active_project_owner_transition_generation;
+                    g_dluma_restart_options_return.level_token = (uintptr_t)level;
+                    g_dluma_restart_options_return.owner_token = (uintptr_t)menu_options;
+                    g_dluma_restart_options_return.owner_screen_id = owner_id;
+                    g_dluma_restart_options_return.settings_screen_id = screen_id;
+                    dluma_log_u64("INFO", "restart_notice_options_screen_id",
+                                  (ULONGLONG)(unsigned int)owner_id);
+                }
                 dluma_log_u64(
                     "INFO", "loader_settings_registration_bridge_id",
                     (ULONGLONG)(unsigned int)g_dluma_settings_screen_id);
@@ -27198,7 +27612,7 @@ static void dluma_ui_build_info_text(char *text, unsigned int capacity,
                                    const char *observed_map, ULONGLONG now)
 {
     text[0] = 0;
-    dluma_str_append(text, capacity, "DLUMA " DLUMA_VERSION "\n\n");
+    dluma_str_append(text, capacity, "DLUMA " DLUMA_DISPLAY_VERSION "\n\n");
     dluma_str_append(text, capacity, "Observed level: ");
     dluma_str_append(text, capacity, observed_map && observed_map[0] ? observed_map : "<unavailable>");
     dluma_str_append(text, capacity, "\nActive local map: ");
@@ -27746,8 +28160,10 @@ static void dluma_ui_game_thread_tick_impl(unsigned int tick_source)
     int authoritative_tick;
     int presentation_changed = 0;
 
-    if (g_dluma_ui_stopping || !g_dluma.started || g_dluma.stop_requested)
-        return;
+    dluma_ui_restart_diagnostic("caller_tick_entered");
+    if (g_dluma_ui_stopping || !g_dluma.started || g_dluma.stop_requested) {
+        dluma_ui_restart_diagnostic("caller_stopping");return;
+    }
     current_thread = (LONG)GetCurrentThreadId();
     authority_status =
         dluma_engine_game_frame_authority_status(
@@ -27759,6 +28175,7 @@ static void dluma_ui_game_thread_tick_impl(unsigned int tick_source)
             DLUMA_GAME_FRAME_AUTHORITY_STATUS_AUTHORITATIVE;
     if (!authoritative_tick)
     {
+        dluma_ui_restart_diagnostic("caller_not_authoritative");
         if (authority_status ==
                 DLUMA_GAME_FRAME_AUTHORITY_STATUS_OWNERSHIP_LOST &&
             dluma_engine_snapshot_game_frame_authority(
@@ -27789,9 +28206,19 @@ static void dluma_ui_game_thread_tick_impl(unsigned int tick_source)
     else if (!g_dluma_loading_hooks_installed &&
              !g_dluma_loading_runtime_disabled)
         (void)dluma_ui_install_loading_hooks();
-    if (dluma_atomic_compare_exchange(&g_dluma_ui_in_tick, 1, 0) != 0)
-        return;
+    if (dluma_atomic_compare_exchange(&g_dluma_ui_in_tick, 1, 0) != 0) {
+        dluma_ui_restart_diagnostic("caller_tick_busy");return;
+    }
     dluma_atomic_increment(&g_dluma_ui_active_ticks);
+    ++g_dluma_restart_frame;
+    /* Pending presentation is cancelled on owner transition or value revert. */
+    if(g_dluma_restart_exit.queued &&
+       (g_dluma_restart_exit.owner_generation!=g_dluma.active_project_owner_transition_generation || !dluma_ui_restart_notice_pending()))
+        dluma_log_pair("INFO","restart_notice_cancelled",
+            g_dluma_restart_exit.owner_generation!=g_dluma.active_project_owner_transition_generation ? "owner_generation_changed" : "pending_reverted");
+    (void)dluma_restart_exit_ready(&g_dluma_restart_exit,
+        g_dluma.active_project_owner_transition_generation, g_dluma_restart_frame,
+        dluma_ui_restart_notice_pending(), 0, 1);
 
     if (g_dluma_ui_stopping || g_dluma.stop_requested)
         goto done;
@@ -27819,6 +28246,7 @@ static void dluma_ui_game_thread_tick_impl(unsigned int tick_source)
     map_name[0] = 0;
     if (!g_dluma.engine.ready)
     {
+        dluma_ui_restart_diagnostic("caller_engine_unavailable");
         if (tick_source == DLUMA_CUSTOM_MAP_TICK_SOURCE_FALLBACK_TIMER)
             dluma_custom_map_content_game_thread_tick(
                 "", 0, 0, now, tick_source, 0);
@@ -27846,8 +28274,9 @@ static void dluma_ui_game_thread_tick_impl(unsigned int tick_source)
 
     /* Content admission, trace folding, and final-report progress require
      * engine level-query bindings, not unrelated UI screen exports. */
-    if (!g_dluma.engine.ui_exports_ready)
-        goto done;
+    if (!g_dluma.engine.ui_exports_ready) {
+        dluma_ui_restart_diagnostic("caller_ui_exports_unavailable");goto done;
+    }
     dluma_workshop_menu_game_thread_tick();
     presentation_revision =
         dluma_workshop_menu_presentation_revision();
@@ -27924,6 +28353,7 @@ static void dluma_ui_game_thread_tick_impl(unsigned int tick_source)
             now - level_snapshot.sample_ms <= 3000U;
         if (!snapshot_consistent)
         {
+            dluma_ui_restart_diagnostic("caller_snapshot_unavailable");
 #if DLUMA_ENABLE_INFO_PANEL_RUNTIME
             if (!g_dluma_ui_stopping && !g_dluma.stop_requested &&
                 g_dluma_info_channel_id >= 0)
@@ -27941,8 +28371,11 @@ static void dluma_ui_game_thread_tick_impl(unsigned int tick_source)
         level = level_snapshot.level_interface;
     }
 
-    if (!level)
-        goto done;
+    if (!level) {
+        dluma_ui_restart_diagnostic("caller_level_missing");goto done;
+    }
+    dluma_ui_restart_diagnostic("caller_presenter_entered");
+    dluma_ui_restart_tick(level);
     if (presentation_changed && g_dluma_workshop_menu_screen &&
         g_dluma_workshop_menu_level == level &&
         g_dluma_workshop_menu_screen_id >= 0 &&
@@ -28749,3 +29182,4 @@ void dluma_ui_quiesce_from_exit_game_owner(
 {
     dluma_ui_quiesce_impl(observed_exit_owner_calls);
 }
+

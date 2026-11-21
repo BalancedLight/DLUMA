@@ -369,6 +369,9 @@ static void menu_release(HWND owner, HMENU menu)
 static void menu_prepare(HWND owner, HMENU menu, int menu_bar)
 {
     int i, count = GetMenuItemCount(menu);
+    /* This native property-list popup does not deliver its owner-draw
+       messages to the list subclass. Leave its items with Windows. */
+    if (GetDlgCtrlID(owner) == 1077 && dluma_editor_theme_properties_is_list(owner)) return;
     if (count < 0 || count > 4096) return;
     for (i = 0; i < count; ++i) {
         MENUITEMINFOW info;

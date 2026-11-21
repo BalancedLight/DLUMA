@@ -2,6 +2,240 @@
   "$schema": "../schemas/api-types.schema.json",
   "types": [
     {
+      "name": "DlumaAppearanceListRequest",
+      "documentation": "A paged appearance catalog request.",
+      "fields": [
+        {
+          "name": "offset",
+          "type": "u32"
+        },
+        {
+          "name": "include_unavailable",
+          "type": "bool"
+        },
+        {
+          "name": "revision",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "DlumaAppearanceListResult",
+      "documentation": "A JSON array page and its catalog revision and continuation. Reason values: 0 none, 1 not_ready, 2 malformed_key, 3 not_found, 4 wrong_character, 5 ambiguous, 6 locked, 7 unavailable_entry, 8 unsupported_session, 9 stale_catalog, 10 uncertain.",
+      "fields": [
+        {
+          "name": "rows",
+          "type": "string_buffer"
+        },
+        {
+          "name": "revision",
+          "type": "u64"
+        },
+        {
+          "name": "next_offset",
+          "type": "u32"
+        },
+        {
+          "name": "has_more",
+          "type": "bool"
+        },
+        {
+          "name": "reason",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaAppearanceStateResult",
+      "documentation": "A JSON object describing the current appearance. Reason values: 0 none, 1 not_ready, 2 malformed_key, 3 not_found, 4 wrong_character, 5 ambiguous, 6 locked, 7 unavailable_entry, 8 unsupported_session, 9 stale_catalog, 10 uncertain.",
+      "fields": [
+        {
+          "name": "state",
+          "type": "string_buffer"
+        },
+        {
+          "name": "reason",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaAppearanceSetRequest",
+      "documentation": "Selects an appearance by character and name.",
+      "fields": [
+        {
+          "name": "character",
+          "type": "string_view"
+        },
+        {
+          "name": "name",
+          "type": "string_view"
+        }
+      ]
+    },
+    {
+      "name": "DlumaAppearanceSetResult",
+      "documentation": "Reports whether the appearance changed and the outcome reason. Reason values: 0 none, 1 not_ready, 2 malformed_key, 3 not_found, 4 wrong_character, 5 ambiguous, 6 locked, 7 unavailable_entry, 8 unsupported_session, 9 stale_catalog, 10 uncertain.",
+      "fields": [
+        {
+          "name": "changed",
+          "type": "bool"
+        },
+        {
+          "name": "reason",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaHudAnimationSpeedRequest",
+      "documentation": "Selects a live XUI timeline and its forward playback multiplier.",
+      "fields": [
+        {
+          "name": "screen",
+          "type": "string_view"
+        },
+        {
+          "name": "target",
+          "type": "string_view"
+        },
+        {
+          "name": "speed",
+          "type": "f32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaXuiTextResult",
+      "documentation": "Returns the live text element's stored UTF-8 string in a caller-owned buffer.",
+      "fields": [
+        {
+          "name": "text",
+          "type": "string_buffer"
+        }
+      ]
+    },
+    {
+      "name": "DlumaXuiDocumentSourceResult",
+      "documentation": "The project-relative source of the last confirmed native rebuild for the caller's document transaction.",
+      "fields": [
+        {
+          "name": "path",
+          "type": "string_buffer"
+        }
+      ]
+    },
+    {
+      "name": "DlumaXuiChildrenRequest",
+      "documentation": "An ancestry selector and zero-based offset into its named direct children.",
+      "fields": [
+        {
+          "name": "screen",
+          "type": "string_view"
+        },
+        {
+          "name": "target",
+          "type": "string_view"
+        },
+        {
+          "name": "offset",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaXuiChildrenResult",
+      "documentation": "A page of newline-delimited child IDs, count in this page and total count from the same live traversal.",
+      "fields": [
+        {
+          "name": "ids",
+          "type": "string_buffer"
+        },
+        {
+          "name": "count",
+          "type": "u32"
+        },
+        {
+          "name": "total",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaXuiRegisteredDocumentResult",
+      "documentation": "Returns a copied XUI registration script name in a caller-owned UTF-8 buffer.",
+      "fields": [
+        {
+          "name": "script_name",
+          "type": "string_buffer"
+        }
+      ]
+    },
+    {
+      "name": "DlumaGameExportRequest",
+      "documentation": "Experimental game or engine export selected by exact name. Argument types are ASCII digits 1 to 7, and words carry the corresponding scalar bits in matching order.",
+      "fields": [
+        {
+          "name": "module",
+          "type": "u32"
+        },
+        {
+          "name": "result_type",
+          "type": "u32"
+        },
+        {
+          "name": "export_name",
+          "type": "string_view"
+        },
+        {
+          "name": "argument_types",
+          "type": "string_view"
+        },
+        {
+          "name": "word0",
+          "type": "u64"
+        },
+        {
+          "name": "word1",
+          "type": "u64"
+        },
+        {
+          "name": "word2",
+          "type": "u64"
+        },
+        {
+          "name": "word3",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "DlumaGameExportResult",
+      "documentation": "Returns copied scalar bits and an outcome (0 refused, 1 returned, 2 uncertain after native entry).",
+      "fields": [
+        {
+          "name": "outcome",
+          "type": "u32"
+        },
+        {
+          "name": "reason",
+          "type": "u32"
+        },
+        {
+          "name": "fault_code",
+          "type": "u32"
+        },
+        {
+          "name": "win32_error",
+          "type": "u32"
+        },
+        {
+          "name": "bits",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "DlumaNoRequest",
       "documentation": "A size-prefixed request with no payload.",
       "fields": []
@@ -1072,6 +1306,130 @@
         {
           "name": "count",
           "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaMusicDefineTrackRequest",
+      "documentation": "Defines a track in an owner-bound DLUMA preset.",
+      "fields": [
+        {
+          "name": "preset",
+          "type": "string_view"
+        },
+        {
+          "name": "bank_token",
+          "type": "u64"
+        },
+        {
+          "name": "cue",
+          "type": "string_view"
+        },
+        {
+          "name": "phase",
+          "type": "u32"
+        },
+        {
+          "name": "fade_in_ms",
+          "type": "u32"
+        },
+        {
+          "name": "fade_out_ms",
+          "type": "u32"
+        },
+        {
+          "name": "loop_delay_ms",
+          "type": "i32"
+        },
+        {
+          "name": "repeats",
+          "type": "i32"
+        },
+        {
+          "name": "gain",
+          "type": "f32"
+        },
+        {
+          "name": "random_start",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "DlumaMusicSequenceCommandRequest",
+      "documentation": "Controls an owner-bound DLUMA music sequence.",
+      "fields": [
+        {
+          "name": "preset",
+          "type": "string_view"
+        },
+        {
+          "name": "command",
+          "type": "u32"
+        },
+        {
+          "name": "phase",
+          "type": "u32"
+        },
+        {
+          "name": "fade_out_ms",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaMusicOneShotRequest",
+      "documentation": "Plays a companion music cue with a mandatory timeout.",
+      "fields": [
+        {
+          "name": "bank_token",
+          "type": "u64"
+        },
+        {
+          "name": "cue",
+          "type": "string_view"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "u32"
+        },
+        {
+          "name": "fade_in_ms",
+          "type": "u32"
+        },
+        {
+          "name": "gain",
+          "type": "f32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaMusicSequenceStateResult",
+      "documentation": "Reports playback and a revision for transition polling.",
+      "fields": [
+        {
+          "name": "phase",
+          "type": "u32"
+        },
+        {
+          "name": "playback",
+          "type": "u32"
+        },
+        {
+          "name": "position_ms",
+          "type": "u64"
+        },
+        {
+          "name": "revision",
+          "type": "u32"
+        },
+        {
+          "name": "resumed_by_seek",
+          "type": "bool"
+        },
+        {
+          "name": "failed",
+          "type": "bool"
         }
       ]
     }

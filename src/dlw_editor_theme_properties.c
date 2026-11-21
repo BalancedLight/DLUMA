@@ -19,6 +19,11 @@
 #define PROPERTIES_FIELDS_ID 1077
 #define PROPERTIES_BRUSH_IAT 0x1146980U
 #define PROPERTIES_REGION_IAT 0x11451E8U
+/* Exact CPropCtrlEdit paint call sites in the admitted Editor image. */
+#define EDIT_FILL_IAT 0x114B640U
+#define EDIT_TEXT_IAT 0x11496C8U
+#define EDIT_FILL_CALL 0x513B4AU
+#define EDIT_TEXT_CALL 0x513B7AU
 #define BOOLEAN_VTABLE 0x15BFE78U
 #define BOOLEAN_DRAW_RVA 0x514600U
 #define BOOLEAN_RECT_IAT 0x11451B0U
@@ -60,7 +65,8 @@ static void *dialog_vtable, *fields_vtable, *list_vtable;
 static PropertiesPermanentFn permanent_lookup;
 static PVOID volatile *properties_slot;
 static HBRUSH (WINAPI *original_brush)(int);
-static int properties_resolved, properties_installed, properties_pending, properties_stopping;
+static int properties_resolved, properties_installed, properties_pending;
+static volatile LONG properties_stopping;
 static volatile LONG properties_callbacks, properties_frames, properties_tls_failed;
 typedef struct PropertiesIat {
     PVOID volatile *slot;
@@ -70,6 +76,11 @@ typedef struct PropertiesIat {
 } PropertiesIat;
 static PropertiesIat boolean_rectangle_iat, boolean_text_iat;
 static PropertiesIat properties_region_iat;
+static PropertiesIat edit_fill_iat, edit_text_iat;
+typedef void (__fastcall *PropertyEditFillFn)(void *, const RECT *, COLORREF);
+typedef COLORREF (__fastcall *PropertyEditTextFn)(void *, COLORREF);
+static PropertyEditFillFn original_edit_fill;
+static PropertyEditTextFn original_edit_text;
 static BOOL (WINAPI *original_rectangle)(HDC,int,int,int,int);
 static COLORREF (WINAPI *original_text_color)(HDC,COLORREF);
 static HRGN (WINAPI *original_rect_region)(const RECT *);
@@ -231,6 +242,44 @@ static COLORREF WINAPI boolean_text_color(HDC dc, COLORREF value)
     } __finally { InterlockedDecrement(&properties_callbacks); }
     return result;
 }
+/* Only these direct calls from the fingerprinted property's native WM_PAINT
+ * are redirected. All other calls to either imported MFC method are forwarded
+ * unchanged. The native painter owns its CPaintDC, clipping and focus logic. */
+static COLORREF property_edit_color(COLORREF original, uintptr_t site,
+    uintptr_t expected_site, COLORREF expected_color, unsigned int role_index)
+{
+    DlumaEditorThemeResolved theme;
+    if (site != expected_site || original != expected_color ||
+        InterlockedCompareExchange(&properties_stopping,0,0)) return original;
+    memset(&theme,0,sizeof(theme));
+    theme.size=sizeof(theme); theme.version=1;
+    if (!dluma_editor_theme_copy_snapshot(&theme) ||
+        theme.kind==DLUMA_EDITOR_THEME_KIND_HIGH_CONTRAST) return original;
+    return role(&theme,role_index);
+}
+static void __fastcall property_edit_fill(void *dc, const RECT *rect, COLORREF color)
+{
+    uintptr_t site=(uintptr_t)_ReturnAddress()-(uintptr_t)editor_base;
+    InterlockedIncrement(&properties_callbacks);
+    __try {
+        color=property_edit_color(color,site,EDIT_FILL_CALL+6U,RGB(255,255,255),
+                                  DLUMA_EDITOR_THEME_ROLE_SURFACE);
+        original_edit_fill(dc,rect,color);
+    } __finally { InterlockedDecrement(&properties_callbacks); }
+}
+static COLORREF __fastcall property_edit_text(void *dc, COLORREF color)
+{
+    uintptr_t site=(uintptr_t)_ReturnAddress()-(uintptr_t)editor_base;
+    COLORREF result;
+    InterlockedIncrement(&properties_callbacks);
+    __try {
+        color=property_edit_color(color,site,EDIT_TEXT_CALL+6U,RGB(128,128,128),
+                                  DLUMA_EDITOR_THEME_ROLE_DISABLED_TEXT);
+        result=original_edit_text(dc,color);
+    } __finally { InterlockedDecrement(&properties_callbacks); }
+    return result;
+}
+
 static int properties_exchange(void *expected, void *replacement)
 {
     DWORD old, ignored; void *observed;
@@ -306,6 +355,35 @@ static int boolean_install(void)
     ok=boolean_rectangle_iat.installed && !boolean_rectangle_iat.pending && boolean_text_iat.installed && !boolean_text_iat.pending;
 done:
     ReleaseSRWLockExclusive(&properties_lock); return ok;
+}
+static void property_edit_install(void)
+{
+    static const BYTE fill_call[]={0xff,0x15,0xf0,0x7a,0xc3,0x00};
+    static const BYTE text_call[]={0xff,0x15,0x48,0x5b,0xc3,0x00};
+    HMODULE mfc=GetModuleHandleW(L"mfc100.dll");
+    BYTE *fill_site, *text_site;
+    if (!mfc) return;
+    AcquireSRWLockExclusive(&properties_lock);
+    if (properties_stopping || !properties_resolved) goto done;
+    fill_site=dluma_editor_theme_profile_address(DLUMA_EDITOR_THEME_PROFILE_EDITOR,EDIT_FILL_CALL,sizeof(fill_call));
+    text_site=dluma_editor_theme_profile_address(DLUMA_EDITOR_THEME_PROFILE_EDITOR,EDIT_TEXT_CALL,sizeof(text_call));
+    edit_fill_iat.slot=(PVOID volatile *)dluma_editor_theme_profile_address(
+        DLUMA_EDITOR_THEME_PROFILE_EDITOR,EDIT_FILL_IAT,sizeof(void *));
+    edit_text_iat.slot=(PVOID volatile *)dluma_editor_theme_profile_address(
+        DLUMA_EDITOR_THEME_PROFILE_EDITOR,EDIT_TEXT_IAT,sizeof(void *));
+    original_edit_fill=(PropertyEditFillFn)(void *)GetProcAddress(mfc,(LPCSTR)(ULONG_PTR)3981U);
+    original_edit_text=(PropertyEditTextFn)(void *)GetProcAddress(mfc,(LPCSTR)(ULONG_PTR)12427U);
+    if (!fill_site || !text_site || !edit_fill_iat.slot || !edit_text_iat.slot ||
+        !original_edit_fill || !original_edit_text ||
+        memcmp(fill_site,fill_call,sizeof(fill_call)) || memcmp(text_site,text_call,sizeof(text_call))) goto done;
+    edit_fill_iat.original=(void *)original_edit_fill; edit_fill_iat.replacement=(void *)property_edit_fill;
+    edit_text_iat.original=(void *)original_edit_text; edit_text_iat.replacement=(void *)property_edit_text;
+    if (!edit_fill_iat.installed)
+        edit_fill_iat.installed=boolean_exchange(&edit_fill_iat,edit_fill_iat.original,edit_fill_iat.replacement);
+    if (edit_fill_iat.installed && !edit_fill_iat.pending && !edit_text_iat.installed)
+        edit_text_iat.installed=boolean_exchange(&edit_text_iat,edit_text_iat.original,edit_text_iat.replacement);
+done:
+    ReleaseSRWLockExclusive(&properties_lock);
 }
 static int properties_install(void)
 {
@@ -542,6 +620,7 @@ static void properties_paint_before(HWND window, uint64_t *scratch, const DlumaE
         dluma_editor_theme_properties_grid_fail(window,token,theme->generation);
         dluma_editor_theme_controls_release_listview(token); return;
     }
+    property_edit_install();
     damage = CreateRectRgn(0, 0, 0, 0);
     region = damage ? GetUpdateRgn(window, damage, FALSE) : ERROR;
     if (region == ERROR || region == NULLREGION) {
@@ -812,6 +891,7 @@ void dluma_editor_theme_properties_stop(void)
     if (!properties_installed && properties_pending && VirtualProtect((void *)properties_slot,sizeof(void *),properties_protection,&ignored)) properties_pending=0;
     boolean_restore(&boolean_rectangle_iat); boolean_restore(&boolean_text_iat);
     boolean_restore(&properties_region_iat);
+    boolean_restore(&edit_fill_iat); boolean_restore(&edit_text_iat);
     ReleaseSRWLockExclusive(&properties_lock);
 }
 int dluma_editor_theme_properties_drained(void)
@@ -821,6 +901,8 @@ int dluma_editor_theme_properties_drained(void)
     drained=!properties_installed && !properties_pending && !boolean_rectangle_iat.installed &&
         !boolean_rectangle_iat.pending && !boolean_text_iat.installed && !boolean_text_iat.pending;
     drained=drained && !properties_region_iat.installed && !properties_region_iat.pending;
+    drained=drained && !edit_fill_iat.installed && !edit_fill_iat.pending &&
+        !edit_text_iat.installed && !edit_text_iat.pending;
     ReleaseSRWLockShared(&properties_lock);
     return drained && InterlockedCompareExchange(&properties_callbacks,0,0)==0 &&
         InterlockedCompareExchange(&properties_frames,0,0)==0 && InterlockedCompareExchange(&properties_tls_failed,0,0)==0;

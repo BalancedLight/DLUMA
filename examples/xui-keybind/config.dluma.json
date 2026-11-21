@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "categories": [
+    {
+      "id": "testing",
+      "name": "Testing",
+      "settings": [
+        {
+          "key": "toggle_key",
+          "name": "Toggle elements",
+          "description": "Press to switch between the two configured elements.",
+          "type": "keybind",
+          "default": 119
+        },
+        {
+          "key": "target_a",
+          "name": "First element",
+          "description": "Element ID or slash-separated ancestry path.",
+          "type": "text",
+          "default": "radar",
+          "maxLength": 255
+        },
+        {
+          "key": "target_b",
+          "name": "Second element",
+          "description": "Element ID or slash-separated ancestry path.",
+          "type": "text",
+          "default": "health",
+          "maxLength": 255
+        },
+        {
+          "key": "screen",
+          "name": "XUI screen",
+          "description": "Loaded XUI screen containing both elements.",
+          "type": "text",
+          "default": "HUD.xui",
+          "maxLength": 255
+        }
+      ]
+    }
+  ]
+}

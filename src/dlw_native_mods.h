@@ -198,6 +198,11 @@ void dluma_native_mods_activate_scope(
     const char* project_name,
     const char* map_name,
     unsigned int map_generation);
+
+/* Reports disabled SDK permissions required by ready project/map owners. */
+int dluma_native_project_permission_preflight(
+    const WCHAR* project_root, const char* map_name,
+    DWORD* disabled_policy_bits);
 int dluma_native_mods_enqueue_game_event(
     unsigned int kind,
     unsigned int map_generation,
@@ -206,7 +211,8 @@ int dluma_native_mods_enqueue_game_event(
     const char* exact_name,
     int state,
     double number);
-void dluma_native_mods_prepare_game_frame(void);
+struct DlumaGameCapabilitySample;
+void dluma_native_mods_prepare_game_frame(struct DlumaGameCapabilitySample* sample);
 void dluma_native_mods_game_thread_pump(
     double delta_seconds);
 int dluma_native_mods_config_changed(

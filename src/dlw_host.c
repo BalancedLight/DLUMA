@@ -79,14 +79,13 @@ static DWORD dluma_read_local_lua_permission_policy(void)
     DLUMA_READ_LOCAL_PERMISSION("ui_overlay", 1, DLUMA_LOCAL_LUA_POLICY_UI_OVERLAY);
     DLUMA_READ_LOCAL_PERMISSION("audio_play", 1, DLUMA_LOCAL_LUA_POLICY_AUDIO_PLAY);
     DLUMA_READ_LOCAL_PERMISSION("world_write", 1, DLUMA_LOCAL_LUA_POLICY_WORLD_WRITE);
-    /* These remain disabled unless the local Workshop author/player opts in.
-     * Approval alone never makes an unvalidated native quest binding live. */
-    DLUMA_READ_LOCAL_PERMISSION("quest_write", 0, DLUMA_LOCAL_LUA_POLICY_QUEST_WRITE);
-    DLUMA_READ_LOCAL_PERMISSION("events_enemy_killed", 0,
+    /* Permission does not make an unvalidated native binding available. */
+    DLUMA_READ_LOCAL_PERMISSION("quest_write", 1, DLUMA_LOCAL_LUA_POLICY_QUEST_WRITE);
+    DLUMA_READ_LOCAL_PERMISSION("events_enemy_killed", 1,
                               DLUMA_LOCAL_LUA_POLICY_EVENTS_ENEMY_KILLED);
-    DLUMA_READ_LOCAL_PERMISSION("quest_phase_handle", 0,
+    DLUMA_READ_LOCAL_PERMISSION("quest_phase_handle", 1,
                               DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_HANDLE);
-    DLUMA_READ_LOCAL_PERMISSION("quest_phase_observe", 0,
+    DLUMA_READ_LOCAL_PERMISSION("quest_phase_observe", 1,
                               DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_OBSERVE);
 #undef DLUMA_READ_LOCAL_PERMISSION
     return policy;
@@ -925,7 +924,7 @@ int dluma_host_start(void)
         dluma_atomic_exchange(&g_dluma.started, 0);
         return 0;
     }
-    dluma_log_line("INFO", "DLUMA " DLUMA_VERSION " starting.");
+    dluma_log_line("INFO", "DLUMA " DLUMA_DISPLAY_VERSION " starting.");
     dluma_log_line("INFO", "Capabilities: isolated Lua 5.4 states, main-thread lifecycle dispatch, Workshop discovery, legacy .dlscript lifecycle, and fingerprint-gated native bindings.");
     dluma_log_line("INFO", "The game-thread timer is the sole active-level query owner; the worker consumes stable snapshots.");
     g_dluma.stop_event = CreateEventW(0, TRUE, FALSE, 0);

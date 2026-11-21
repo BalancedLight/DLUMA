@@ -258,3 +258,23 @@ def test_update_observer_binds_only_exact_selected_map_callers() -> None:
     enter = source.index("dluma_project_launch_note_update_dlc_content(")
     original = source.index("g_original_update_dlc_content(game);", enter)
     assert enter < original
+
+
+def test_mod_permission_confirmation_gates_both_project_mount_paths() -> None:
+    ui = (ROOT / "src/dlw_ui.c").read_text(encoding="utf-8")
+    hook = ui.split("static ULONG_PTR dluma_ui_project_premount_hook(", 1)[1]
+    hook = hook.split("static ULONG_PTR __fastcall dluma_ui_custom_game_premount_hook(", 1)[0]
+    check = hook.index("!dluma_ui_project_permissions_allow_launch(")
+    assert check < hook.index("if (!isolation_enabled)")
+    assert check < hook.index("dluma_project_launch_admission_begin_premount(")
+    assert "dluma_ui_loading_release_pending_presentation();\n        goto done;" in hook[check:]
+    confirmation = ui.split("static int dluma_ui_project_permissions_allow_launch(", 1)[1]
+    confirmation = confirmation.split("static void dluma_ui_log_project_premount_hit(", 1)[0]
+    assert confirmation.index("if (!(policy_mask & ~effective_policy))") < confirmation.index(
+        "dluma_lua_project_permission_preflight("
+    )
+    assert "dluma_native_project_permission_preflight(" in confirmation
+    assert "MB_DEFBUTTON2" in confirmation
+    assert "if (response == IDYES &&" in confirmation
+    assert "dluma_ui_capture_project_premount(" in confirmation
+    assert "WritePrivateProfile" not in confirmation

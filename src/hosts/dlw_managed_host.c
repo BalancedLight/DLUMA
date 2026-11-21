@@ -3071,7 +3071,7 @@ static void dluma_managed_host_event_sink(
     dluma_managed_dispatch_event(entry, &queued);
 }
 
-void dluma_managed_host_prepare_game_frame(void)
+void dluma_managed_host_prepare_game_frame(DlumaGameCapabilitySample* sample)
 {
     if(g_dluma_managed_map_exit_frozen)return;
     unsigned int index;
@@ -3088,7 +3088,7 @@ void dluma_managed_host_prepare_game_frame(void)
         /* Scope callbacks precede event dispatch. Rebind before either can
          * call the API, and refresh adapters that became ready after load. */
         entry->api_owner.game_thread_id = GetCurrentThreadId();
-        dluma_game_backend_prepare_capabilities(&entry->api_capabilities);
+        dluma_game_backend_prepare_frame_capabilities(&entry->api_capabilities, sample);
         dluma_game_host_context_prepare_capabilities(
             &entry->api_host, &entry->api_capabilities);
     }

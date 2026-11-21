@@ -78,6 +78,28 @@
       "tests": [
         "api_catalog_contract"
       ]
+    },
+    {
+      "id": "actions.call_game_export",
+      "ordinal": 3,
+      "status": "gated",
+      "capability": "actions.game_exports",
+      "access": ["world.write"],
+      "scopes": ["project", "map"],
+      "thread": "game",
+      "request": "DlumaGameExportRequest",
+      "result": "DlumaGameExportResult",
+      "limits": {"name_bytes": 511, "scalar_arguments": 4},
+      "errors": ["invalid_argument", "access_denied", "scope_denied", "unsupported_capability", "wrong_thread", "not_found", "internal_error"],
+      "documentation": "Experimental private Developer Mode call to a named game or engine export with a caller-declared Windows x64 scalar ABI. A return acknowledges native completion, and a fault after entry leaves effects uncertain. Object pointers, member functions and forwarded exports are outside this first pass.",
+      "adapters": {
+        "core": "dluma_game_actions_call_game_export",
+        "lua": "dluma.actions.call_game_export",
+        "csharp": "IModContext.Actions.CallGameExport",
+        "c": "DlumaActionsV1.call_game_export",
+        "cpp": "context.actions().call_game_export"
+      },
+      "tests": ["api_catalog_contract", "game_export_call"]
     }
   ]
 }

@@ -106,7 +106,7 @@ def test_compiled_texture_dependency_mismatch_rejected_before_project_write(tmp_
     assert result.returncode != 0 and 'dependency mismatch' in result.stderr
     assert not (project / 'data').exists()
 
-@pytest.mark.parametrize('mode,quest', [('document','DlumaBossProbe'),('textures','DlumaBossProbe'),('controls','DlumaBossProbe'),('reset','DlumaBossProbe'),('callbacks','DlumaBossProbe'),('textures-missing','DlumaBossProbe'),('document-missing','DlumaBossProbe'),('textures-interrupt','DlumaBossProbe'),('document-interrupt','DlumaBossProbe')])
+@pytest.mark.parametrize('mode,quest', [('document','DlumaBossProbe'),('textures','DlumaBossProbe'),('controls','DlumaBossProbe'),('animation','DlumaBossProbe'),('animation-speed','DlumaBossProbe'),('reset','DlumaBossProbe'),('callbacks','DlumaBossProbe'),('textures-missing','DlumaBossProbe'),('document-missing','DlumaBossProbe'),('textures-interrupt','DlumaBossProbe'),('document-interrupt','DlumaBossProbe')])
 def test_setup_stages_only_one_selected_quest(tmp_path,mode,quest):
     source = tmp_path / 'template'; source.mkdir(); (source / 'desc.scr').write_text('template')
     target = tmp_path / 'project'

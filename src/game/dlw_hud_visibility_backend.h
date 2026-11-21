@@ -6,17 +6,42 @@
 #define DLUMA_HUD_RULE_LIMIT 96U
 #define DLUMA_HUD_SCREEN_CAPACITY 128U
 #define DLUMA_HUD_TARGET_CAPACITY 384U
+#define DLUMA_HUD_CHILD_PAGE 16U
+#define DLUMA_HUD_CHILD_BUFFER (DLUMA_HUD_CHILD_PAGE * DLUMA_HUD_TARGET_CAPACITY + 1U)
+#define DLUMA_HUD_TEXT_CAPACITY 4096U
 typedef struct DlumaHudVisibilityRule {
     char screen[DLUMA_HUD_SCREEN_CAPACITY];
     char target[DLUMA_HUD_TARGET_CAPACITY];
     uint32_t hidden;
 } DlumaHudVisibilityRule;
+typedef enum DlumaHudTimelineProperty {
+    DLUMA_HUD_TIMELINE_PLAYING,
+    DLUMA_HUD_TIMELINE_TIME,
+    DLUMA_HUD_TIMELINE_SPEED
+} DlumaHudTimelineProperty;
 #ifdef __cplusplus
 extern "C" {
 #endif
 int dluma_hud_visibility_backend_initialize(void);
 /* 1: unique target, 0: missing screen/target, -1: ambiguous, -2: limit. */
 int dluma_hud_visibility_backend_validate(const DlumaHudVisibilityRule* rule);
+int dluma_hud_visibility_backend_get_visible(const char* screen, const char* target,
+    unsigned* visible);
+int dluma_hud_visibility_backend_get_opacity(const char* screen, const char* target,
+    float* opacity);
+int dluma_hud_visibility_backend_get_timeline(const char* screen,const char* target,
+    DlumaHudTimelineProperty property,float* value);
+int dluma_hud_visibility_backend_set_animation_speed(const char* screen,
+    const char* target, float speed);
+int dluma_hud_visibility_backend_get_vector(const char* screen, const char* target,
+    int color, float value[3]);
+int dluma_hud_visibility_backend_get_script(const char* screen, char* value,
+    unsigned capacity);
+/* Read stored text only. -5 means the native string exceeds the copy limit. */
+int dluma_hud_visibility_backend_get_text(const char* screen, const char* target,
+    char value[DLUMA_HUD_TEXT_CAPACITY], unsigned* length);
+int dluma_hud_visibility_backend_list_children(const char* screen,const char* target,
+    unsigned offset,char data[DLUMA_HUD_CHILD_BUFFER],unsigned* count,unsigned* total);
 typedef int (*DlumaHudElementVisitor)(void* user, void* element);
 /* Synchronous current-frame callback; element is borrowed only for the call.
  * Returns 1 on success, 0 if missing, -1 ambiguous, -2 unavailable or visitor
@@ -39,6 +64,8 @@ int dluma_hud_visibility_backend_set_visual(void* unused, const char* screen,
 int dluma_hud_visibility_backend_named_available(DlumaXuiNamedAction action);
 int dluma_hud_visibility_backend_apply_named(void* unused, const char* screen,
     const char* target, DlumaXuiNamedAction action, const char* value);
+int dluma_hud_visibility_backend_stop_animation(const char* screen,
+    const char* target);
 void dluma_hud_visibility_backend_apply(const DlumaHudVisibilityRule* rules, unsigned count);
 void dluma_hud_visibility_backend_reset(void);
 /* Reserve the resolver across a same-map HUD rebuild. No game UI is touched.

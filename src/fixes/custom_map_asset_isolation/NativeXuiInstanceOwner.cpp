@@ -14,6 +14,38 @@ class Guard {State* state;public:explicit Guard(State* s):state(s){AcquireSRWLoc
     ~Guard(){ReleaseSRWLockExclusive(&state->lock);}};
 bool Same(xui_content::Key a,xui_content::Key b)noexcept{return a.manager==b.manager&&a.generation==b.generation;}
 bool Live(const Instance& i)noexcept{return i.life==Life::Active||i.life==Life::Retired||i.life==Life::Provisional;}
+/* All summary operations run under the same lock as records. A bounded
+ * summary overflow disables the shortcut without limiting native managers. */
+void AddRetired(State* s,xui_content::Key manager,std::uint32_t amount)noexcept {
+    if(!amount||s->retired_counts_incomplete)return;
+    RetiredOwnerCount* empty=nullptr;
+    for(auto& entry:s->retired_owners){
+        if(entry.count&&Same(entry.manager,manager)){
+            if(amount>UINT32_MAX-entry.count)s->retired_counts_incomplete=true;
+            else entry.count+=amount;
+            return;
+        }
+        if(!entry.count&&!empty)empty=&entry;
+    }
+    if(!empty){s->retired_counts_incomplete=true;return;}
+    empty->manager=manager;empty->count=amount;
+}
+void RemoveRetired(State* s,xui_content::Key manager,std::uint32_t amount)noexcept {
+    if(!amount||s->retired_counts_incomplete)return;
+    for(auto& entry:s->retired_owners)if(entry.count&&Same(entry.manager,manager)){
+        if(amount>entry.count){s->retired_counts_incomplete=true;return;}
+        entry.count-=amount;
+        if(!entry.count)entry.manager={};
+        return;
+    }
+    s->retired_counts_incomplete=true;
+}
+bool NoRetiredForManager(const State* s,xui_content::Key manager)noexcept {
+    if(s->retired_counts_incomplete)return false;
+    for(const auto& entry:s->retired_owners)
+        if(entry.count&&Same(entry.manager,manager))return false;
+    return true;
+}
 bool WriterFenceLocked(const State* s,const Writer& writer)noexcept{
     if(!writer.active||writer.state!=reinterpret_cast<std::uintptr_t>(s)||writer.slot>=128||
        s->writer_addresses[writer.slot]!=reinterpret_cast<std::uintptr_t>(&writer)||writer.thread_id!=GetCurrentThreadId()||
@@ -97,6 +129,7 @@ bool Insert(State* s,const Instance& observed,bool provisional,std::uint64_t* ou
         if(!slot&&!Live(entry)&&!entry.birth_pending)slot=&entry;}
     if(!slot)return Fail(s,Loss::Capacity,observed.manager,observed.object);*slot=observed;slot->generation=++s->generation;slot->birth_pending=provisional;
     IndexInsert(s,static_cast<std::size_t>(slot-s->records));
+    if(slot->life==Life::Retired)AddRetired(s,slot->manager,1);
     if(output)*output=slot->generation;++s->revision;return true;
 }
 }
@@ -133,37 +166,51 @@ bool Retired(State* s,xui_content::Key manager,std::uintptr_t object,std::uint64
     if(!s)return false;Guard guard(s);if(!s->sealed||s->lost||!s->active_writers)return Fail(s);
     for(auto& entry:s->records)if(Live(entry)&&entry.object==object&&Same(entry.manager,manager)){
         if(generation&&generation!=entry.generation)return Fail(s,Loss::WriterIdentity,manager,object,generation,entry.generation);
-        entry.life=Life::Retired;++s->revision;return true;}
+        if(entry.life!=Life::Retired){entry.life=Life::Retired;AddRetired(s,manager,1);}
+        ++s->revision;return true;}
     return Fail(s,Loss::UnobservedRetirement,manager,object);
 }
 bool AllRetired(State* s,xui_content::Key manager,const Writer* bulk_writer)noexcept {
     if(!s)return false;Guard guard(s);if(!s->sealed||s->lost||!s->active_writers)return Fail(s);
     if(bulk_writer&&!WriterFenceLocked(s,*bulk_writer))return Fail(s,Loss::CollectorFence,manager);
-    for(auto& entry:s->records)if((entry.life==Life::Active||entry.life==Life::Provisional)&&Same(entry.manager,manager))entry.life=Life::Retired;
+    std::uint32_t retired=0;
+    for(auto& entry:s->records)if((entry.life==Life::Active||entry.life==Life::Provisional)&&Same(entry.manager,manager)){
+        entry.life=Life::Retired;++retired;
+    }
+    AddRetired(s,manager,retired);
     ++s->revision;return true;
 }
 bool Collected(State* s,xui_content::Key manager,std::uint32_t expected,bool empty,std::uint64_t revision)noexcept {
     if(!s)return false;Guard guard(s);
     if(!s->sealed||s->lost||s->active_writers!=1||!empty||s->revision!=revision)return Fail(s,Loss::CollectorFence,manager,0,revision,s->revision);
+    if(!expected&&NoRetiredForManager(s,manager)){++s->revision;return true;}
     std::size_t count=0;for(const auto& entry:s->records)if(entry.life==Life::Retired&&Same(entry.manager,manager))++count;
     if(count!=expected)return Fail(s,Loss::CollectorCount,manager,0,expected,count);
     for(std::size_t n=0;n<kInstances;++n){auto& entry=s->records[n];
         if(entry.life==Life::Retired&&Same(entry.manager,manager)){IndexRemove(s,n);entry.life=Life::Destroyed;}}
+    RemoveRetired(s,manager,static_cast<std::uint32_t>(count));
     ++s->revision;return true;
 }
 bool CollectedNested(State* s,xui_content::Key manager,std::uint32_t expected,bool empty,const Writer& writer)noexcept{
     if(!s)return false;Guard guard(s);
     if(!s->sealed||s->lost||!empty||!WriterFenceLocked(s,writer))return Fail(s,Loss::CollectorFence,manager,0,writer.concurrency_revision,s->concurrency_revision);
+    if(!expected&&NoRetiredForManager(s,manager)){++s->revision;return true;}
     std::size_t count=0;for(const auto& entry:s->records)if(entry.life==Life::Retired&&Same(entry.manager,manager))++count;
     if(count!=expected)return Fail(s,Loss::CollectorCount,manager,0,expected,count);
     for(std::size_t n=0;n<kInstances;++n)if(s->records[n].life==Life::Retired&&Same(s->records[n].manager,manager)){
         IndexRemove(s,n);s->records[n].life=Life::Destroyed;}
+    RemoveRetired(s,manager,static_cast<std::uint32_t>(count));
     ++s->revision;return true;
 }
 bool ManagerDestroyed(State* s,xui_content::Key manager)noexcept {
     if(!s)return false;Guard guard(s);if(!s->sealed)return Fail(s);
+    std::uint32_t retired=0;
     for(std::size_t n=0;n<kInstances;++n){auto& entry=s->records[n];
-        if(Live(entry)&&Same(entry.manager,manager)){IndexRemove(s,n);entry.life=Life::Destroyed;}}
+        if(Live(entry)&&Same(entry.manager,manager)){
+            if(entry.life==Life::Retired)++retired;
+            IndexRemove(s,n);entry.life=Life::Destroyed;
+        }}
+    RemoveRetired(s,manager,retired);
     ++s->revision;return !s->lost;
 }
 bool FinishLoad(State* s,std::uint64_t serial,Origin origin)noexcept {

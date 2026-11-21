@@ -7,7 +7,9 @@
 #include "dlw_project_launch_admission.h"
 #include "dlw_orderly_close_core.h"
 
-#define DLUMA_VERSION "0.5.1"
+/* Loader filenames and existing version APIs use the numeric version. */
+#define DLUMA_VERSION "0.6.0"
+#define DLUMA_DISPLAY_VERSION DLUMA_VERSION "pre"
 #define DLUMA_MAX_WPATH 1024
 #define DLUMA_WORKSHOP_PREVIEW_DDS_GENERATION 4U
 #define DLUMA_WORKSHOP_PREVIEW_EDGE 512U
@@ -908,6 +910,7 @@ void *dluma_engine_game_frame_route_subobject(
     const DlumaEngineState *state);
 ULONGLONG dluma_engine_game_frame_route_token(
     const DlumaEngineState *state);
+int dluma_engine_game_frame_pause_state(void* game_subobject, int* paused_out);
 int dluma_engine_game_frame_dispatch_active_on_current_thread(
     const DlumaEngineState *state);
 int dluma_engine_game_frame_active_caller_matches(
@@ -1253,6 +1256,8 @@ void dluma_mouse_lock_quiesce(void);
 void dluma_mouse_lock_reset(void);
 int dluma_shutdown_hooks_start(void);
 void dluma_shutdown_try_bind_window(void);
+int dluma_shutdown_close_claim(void);
+void dluma_shutdown_close_frame_exited(int drained);
 int dluma_shutdown_schedule_orderly_close(const char *reason);
 int dluma_shutdown_schedule_orderly_close_ex(
     DlumaOrderlyCloseOrigin origin,

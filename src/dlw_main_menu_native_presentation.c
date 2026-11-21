@@ -331,7 +331,7 @@ static int dluma_main_menu_native_publish_identity(void *menu_main)
         return 0;
 
     placeholder.token = "{version}";
-    placeholder.value = DLUMA_VERSION;
+    placeholder.value = DLUMA_DISPLAY_VERSION;
     if (dluma_main_menu_native_find_text(
             state, menu_main, "T_DLUMALoaderVersion", &control) &&
         dluma_main_menu_native_localized_utf8(

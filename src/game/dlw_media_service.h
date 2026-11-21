@@ -13,10 +13,12 @@ void dluma_media_service_bind(
     void* game_script_manager);
 void dluma_media_service_tick(
     void* game_subobject,
+    void* observed_level,
     float delta_seconds);
 int dluma_media_service_begin_transition(
     unsigned int map_generation, void* outgoing_level);
 void dluma_media_service_frontend_ready(void);
+void dluma_media_service_track_registry(DlumaCapabilityRegistry* registry);
 void dluma_media_service_prepare_capabilities(
     DlumaCapabilityRegistry* registry);
 DlumaStatus dluma_media_service_invoke(
@@ -30,6 +32,8 @@ int dluma_media_service_revoke_owner(
     uint32_t owner_generation);
 int dluma_media_service_archive_in_use(
     const DlumaCompanionArchive* archive);
+int dluma_media_service_begin_sensor_close(void);
+int dluma_media_service_drain_sensor_for_close(void);
 int dluma_media_service_quiesce_all(void);
 int dluma_media_service_all_drained(void);
 

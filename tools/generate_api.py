@@ -818,9 +818,19 @@ def render_csharp(catalog: dict[str, Any]) -> str:
         for operation in domain["operations"]:
             method = method_name(operation["id"], domain["domain"])
             lines.append(f"    /// <summary>{operation['documentation']}</summary>")
-            lines.append(
-                f"    {operation['result']} {method}({operation['request']} request);"
-            )
+            signature = f"    {operation['result']} {method}({operation['request']} request)"
+            if operation.get("managed_optional"):
+                result = next(record for record in catalog["types"]
+                              if record["name"] == operation["result"])
+                defaults = ", default" * len(result["fields"])
+                lines.extend([
+                    signature + " =>",
+                    '        new(DlumaCallResult.Fail(DlumaStatus.Unavailable, '
+                    'new DlumaError("unsupported_capability", '
+                    f'"This implementation does not provide the operation.")){defaults});',
+                ])
+            else:
+                lines.append(signature + ";")
         if domain["domain"] == "core":
             lines.extend(
                 [

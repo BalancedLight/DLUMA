@@ -1,8 +1,10 @@
 #include "dlw_common.h"
+#include "dlw_key_edges.h"
 #include "core/dlw_api_runtime.h"
 #include "core/dlw_mod_package_runtime.h"
 #include "game/dlw_game_backend.h"
 #include "game/dlw_hud_visibility_backend.h"
+#include "game/dlw_hud_visibility_service.h"
 #include "game/dlw_quest_phase_service.h"
 #include "game/dlw_mod_handler_service.h"
 #include "game/dlw_xui_document_native.h"
@@ -99,6 +101,9 @@ typedef struct DlumaLuaRuntimeState {
     unsigned char is_editor;
     unsigned char is_player;
     unsigned char overflow_reported;
+    unsigned char key_edges[256];
+    uint32_t key_map_generation;
+    int key_sampling_initialized;
     uint64_t global_revision;
     uint64_t pending_global_revision;
     uint64_t context_sequence;
@@ -147,6 +152,9 @@ typedef struct DlumaLuaRuntimeState {
 } DlumaLuaRuntimeState;
 
 static DlumaLuaRuntimeState g_dluma_lua_runtime;
+/* Owned by the serialized game-thread pump. Only neutral entries are shared;
+ * owner-specific permissions, timers, storage and configuration stay local. */
+static DlumaGameCapabilitySample g_dluma_frame_capabilities;
 static volatile LONG g_dluma_lua_runtime_stop_ok;
 static volatile LONG g_dluma_lua_runtime_recovery_suppression_logged;
 static volatile LONG g_dluma_lua_crash_context_sequence;
@@ -384,45 +392,53 @@ static uint32_t dluma_lua_runtime_requested_permissions(const char* text)
     return result;
 }
 
+#define DLUMA_LOCAL_PERMISSION_PAIRS(X) \
+    X(DLUMA_LOCAL_LUA_POLICY_GAME_READ, DLUMA_LUA54_PERMISSION_GAME_READ) \
+    X(DLUMA_LOCAL_LUA_POLICY_PLAYER_READ, DLUMA_LUA54_PERMISSION_PLAYER_READ) \
+    X(DLUMA_LOCAL_LUA_POLICY_WORLD_QUERY, DLUMA_LUA54_PERMISSION_WORLD_QUERY) \
+    X(DLUMA_LOCAL_LUA_POLICY_EVENTS_SENSOR, DLUMA_LUA54_PERMISSION_EVENTS_SENSOR) \
+    X(DLUMA_LOCAL_LUA_POLICY_EVENTS_INTERACT, DLUMA_LUA54_PERMISSION_EVENTS_INTERACT) \
+    X(DLUMA_LOCAL_LUA_POLICY_STORAGE_MOD, DLUMA_LUA54_PERMISSION_STORAGE_MOD) \
+    X(DLUMA_LOCAL_LUA_POLICY_UI_DEBUG, DLUMA_LUA54_PERMISSION_UI_DEBUG) \
+    X(DLUMA_LOCAL_LUA_POLICY_UI_OVERLAY, DLUMA_LUA54_PERMISSION_UI_OVERLAY) \
+    X(DLUMA_LOCAL_LUA_POLICY_AUDIO_PLAY, DLUMA_LUA54_PERMISSION_AUDIO_PLAY) \
+    X(DLUMA_LOCAL_LUA_POLICY_WORLD_WRITE, DLUMA_LUA54_PERMISSION_WORLD_WRITE) \
+    X(DLUMA_LOCAL_LUA_POLICY_QUEST_WRITE, DLUMA_LUA54_PERMISSION_QUEST_WRITE) \
+    X(DLUMA_LOCAL_LUA_POLICY_EVENTS_ENEMY_KILLED, DLUMA_LUA54_PERMISSION_EVENTS_ENEMY_KILLED) \
+    X(DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_HANDLE, DLUMA_LUA54_PERMISSION_QUEST_PHASE_HANDLE) \
+    X(DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_OBSERVE, DLUMA_LUA54_PERMISSION_QUEST_PHASE_OBSERVE)
+
 static uint32_t dluma_lua_runtime_local_policy_permissions(void)
 {
     uint32_t permissions = 0;
     DWORD policy = g_dluma.config.lua_local_permission_policy;
 #define DLUMA_APPLY_LOCAL_POLICY(policy_bit, permission_bit) \
-    do { \
-        if (policy & (policy_bit)) permissions |= (permission_bit); \
-    } while (0)
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_GAME_READ,
-                           DLUMA_LUA54_PERMISSION_GAME_READ);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_PLAYER_READ,
-                           DLUMA_LUA54_PERMISSION_PLAYER_READ);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_WORLD_QUERY,
-                           DLUMA_LUA54_PERMISSION_WORLD_QUERY);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_EVENTS_SENSOR,
-                           DLUMA_LUA54_PERMISSION_EVENTS_SENSOR);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_EVENTS_INTERACT,
-                           DLUMA_LUA54_PERMISSION_EVENTS_INTERACT);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_STORAGE_MOD,
-                           DLUMA_LUA54_PERMISSION_STORAGE_MOD);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_UI_DEBUG,
-                           DLUMA_LUA54_PERMISSION_UI_DEBUG);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_UI_OVERLAY,
-                           DLUMA_LUA54_PERMISSION_UI_OVERLAY);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_AUDIO_PLAY,
-                           DLUMA_LUA54_PERMISSION_AUDIO_PLAY);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_WORLD_WRITE,
-                           DLUMA_LUA54_PERMISSION_WORLD_WRITE);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_QUEST_WRITE,
-                           DLUMA_LUA54_PERMISSION_QUEST_WRITE);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_EVENTS_ENEMY_KILLED,
-                           DLUMA_LUA54_PERMISSION_EVENTS_ENEMY_KILLED);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_HANDLE,
-                           DLUMA_LUA54_PERMISSION_QUEST_PHASE_HANDLE);
-    DLUMA_APPLY_LOCAL_POLICY(DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_OBSERVE,
-                           DLUMA_LUA54_PERMISSION_QUEST_PHASE_OBSERVE);
+    if (policy & (policy_bit)) permissions |= (permission_bit);
+    DLUMA_LOCAL_PERMISSION_PAIRS(DLUMA_APPLY_LOCAL_POLICY)
 #undef DLUMA_APPLY_LOCAL_POLICY
     return permissions;
 }
+
+DWORD dluma_lua_local_requested_policy_bits(const char* permissions)
+{
+    uint32_t requested = dluma_lua_runtime_requested_permissions(permissions);
+    DWORD result = 0;
+#define DLUMA_REQUESTED_LOCAL_POLICY(policy_bit, permission_bit) \
+    if (requested & (permission_bit)) result |= (policy_bit);
+    DLUMA_LOCAL_PERMISSION_PAIRS(DLUMA_REQUESTED_LOCAL_POLICY)
+#undef DLUMA_REQUESTED_LOCAL_POLICY
+    return result;
+}
+
+DWORD dluma_lua_local_policy_mask(void)
+{
+    DWORD result = 0;
+#define DLUMA_ALL_LOCAL_POLICY(policy_bit, permission_bit) result |= (policy_bit);
+    DLUMA_LOCAL_PERMISSION_PAIRS(DLUMA_ALL_LOCAL_POLICY)
+#undef DLUMA_ALL_LOCAL_POLICY
+    return result;
+}
+#undef DLUMA_LOCAL_PERMISSION_PAIRS
 
 static uint32_t dluma_lua_runtime_approved_permissions(const DlumaLuaMetadata* metadata)
 {
@@ -1257,9 +1273,13 @@ static int dluma_lua_runtime_subscription_removed(
     const char* exact_name,
     DlumaLua54Error* error)
 {
-    DlumaLuaRuntimeSlot* slot;
+    DlumaLuaRuntimeSlot* slot = (DlumaLuaRuntimeSlot*)host_user;
     int removed;
-    if (!dluma_lua_runtime_host_slot(host_user, &slot, error)) return 0;
+    /* destroy_slot closes normal API admission before the helper removes
+     * native subscriptions. Only this removal callback may use that slot. */
+    const int teardown = slot && slot->occupied && slot->owner_id &&
+        slot->teardown_pending && slot->api_owner.state == DLUMA_MOD_OWNER_REVOKING;
+    if (!teardown && !dluma_lua_runtime_host_slot(host_user, &slot, error)) return 0;
     if (kind == DLUMA_LUA54_EVENT_MOD_HANDLER)
         return dluma_mod_handler_service_unregister_callback(slot->owner_id, token);
     if (kind == DLUMA_LUA54_EVENT_QUEST_PHASE_PROVIDER ||
@@ -2165,6 +2185,12 @@ static int dluma_lua_runtime_dispatch_helper_event(
     g_dluma_lua_runtime.api.get_status(slot->helper_script, &slot->status);
     if (slot->status.disabled && !slot->disabled_logged) {
         slot->disabled_logged = 1;
+        /* A disabled state can no longer request its own HUD restoration. */
+        if (slot->api_owner.owner_id) {
+            dluma_hud_visibility_revoke_owner(slot->api_owner.owner_id);
+            dluma_xui_document_service_revoke(slot->api_owner.owner_id,slot->api_owner.generation);
+            dluma_texture_service_revoke(slot->api_owner.owner_id,slot->api_owner.generation);
+        }
         dluma_log_pair("ERROR", "lua_state_disabled_for_session", slot->metadata.id);
         if (slot->status.last_error[0])
             dluma_log_pair("ERROR", "lua_state_last_error", slot->status.last_error);
@@ -2620,6 +2646,7 @@ int dluma_project_runtime_finish_outgoing_map(const DlumaProjectMapExitKey* key,
     g_dluma_lua_runtime.map_generation=next;
     dluma_lua_runtime_unlock(&g_dluma_lua_runtime.pending_lock);
     dluma_native_gameplay_on_map_generation_changed(next,"",0);
+    if(!next && !g_dluma.stop_requested) dluma_quest_phase_player_invalidate_map();
     if(next && dluma_quest_phase_player_started() &&
        !dluma_quest_phase_player_on_map_generation_changed(L"","",next))goto done;
     if(dluma_atomic_compare_exchange(&g_dluma_lua_runtime.event_lock,1,0))goto done;
@@ -3150,6 +3177,8 @@ static int dluma_lua_runtime_metadata_matches(
         slot->metadata.scope == metadata->scope &&
         dluma_stricmp(slot->metadata.id, metadata->id) == 0 &&
         slot->metadata.fingerprint == metadata->fingerprint &&
+        dluma_stricmp(slot->metadata.manifest_sha256, metadata->manifest_sha256) == 0 &&
+        dluma_stricmp(slot->metadata.lock_sha256, metadata->lock_sha256) == 0 &&
         dluma_stricmp(slot->metadata.content_sha256,
                     metadata->content_sha256) == 0 &&
         dluma_wstricmp(slot->metadata.file_path, metadata->file_path) == 0;
@@ -3283,6 +3312,9 @@ static void dluma_lua_runtime_apply_context(void)
                      g_dluma_lua_runtime.next_project_root) == 0;
     unsigned int slot_index;
     if (had_map) {
+        /* Reject not-yet-started chapter writes before unloading the old map.
+         * During process shutdown the writer is drained instead. */
+        if (!g_dluma.stop_requested) dluma_quest_phase_player_invalidate_map();
         /* Private diagnostic mutations must not start during scope unload. */
         dluma_hud_visibility_backend_diagnostic_context(0,0,0);
         dluma_lua_runtime_dispatch_scope(DLUMA_LUA_SCOPE_GLOBAL,
@@ -3437,6 +3469,11 @@ static void dluma_lua_runtime_take_pending(void)
         context_changed = 1;
     }
     dluma_lua_runtime_unlock(&g_dluma_lua_runtime.pending_lock);
+    if (globals_changed || context_changed) {
+        g_dluma_frame_capabilities.ready = 0;
+        dluma_native_mods_prepare_game_frame(&g_dluma_frame_capabilities);
+        dluma_managed_host_prepare_game_frame(&g_dluma_frame_capabilities);
+    }
     if (globals_changed) dluma_lua_runtime_reconcile_globals();
     if (context_changed) dluma_lua_runtime_apply_context();
 }
@@ -4211,6 +4248,42 @@ static void dluma_lua_runtime_dispatch_config_events(void)
     }
 }
 
+/* on_key accepts decimal Win32 virtual-key strings ("119" = F8).
+ * Sample once per game frame, not per mod, and deliver both edges. Never
+ * consume GetAsyncKeyState's process-shared low bit: other consumers use it.
+ * Held keys across focus/menu/map changes must be released before rearming. */
+static void dluma_lua_runtime_dispatch_keys(void)
+{
+    DWORD foreground_process = 0;
+    unsigned int key, i;
+    int allowed;
+    HWND foreground = GetForegroundWindow();
+    if (foreground) GetWindowThreadProcessId(foreground, &foreground_process);
+    allowed = g_dluma.config.enable_key_events &&
+        foreground_process == GetCurrentProcessId() &&
+        g_dluma_lua_runtime.current_map[0] &&
+        !dluma_ui_discord_menu_visibility_snapshot();
+    if (!g_dluma_lua_runtime.key_sampling_initialized ||
+        g_dluma_lua_runtime.key_map_generation != g_dluma_lua_runtime.map_generation) {
+        allowed = 0;
+        g_dluma_lua_runtime.key_sampling_initialized = 1;
+        g_dluma_lua_runtime.key_map_generation = g_dluma_lua_runtime.map_generation;
+    }
+    for (key = 1; key < 255; ++key) {
+        int down = (GetAsyncKeyState((int)key) & 0x8000) != 0;
+        int edge = dluma_key_edge(&g_dluma_lua_runtime.key_edges[key], down, allowed);
+        char name[16];
+        if (!edge) continue;
+        dluma_u64_to_text(key, name, DLUMA_ARRAY_COUNT(name));
+        for (i = 0; i < DLUMA_LUA_RUNTIME_MAX_STATES; ++i) {
+            DlumaLuaRuntimeSlot *slot = &g_dluma_lua_runtime.slots[i];
+            if (slot->occupied && !slot->teardown_pending)
+                dluma_lua_runtime_dispatch_slot(slot, DLUMA_LUA54_EVENT_KEY,
+                    name, 0.0, edge > 0);
+        }
+    }
+}
+
 static void dluma_lua_runtime_refresh_api_capabilities(void)
 {
     unsigned int i;
@@ -4221,7 +4294,8 @@ static void dluma_lua_runtime_refresh_api_capabilities(void)
             continue;
         /* World streaming and native adapters become ready after state
          * creation. Refresh both layers, preserving host-owned services. */
-        dluma_game_backend_prepare_capabilities(&slot->api_capabilities);
+        dluma_game_backend_prepare_frame_capabilities(
+            &slot->api_capabilities, &g_dluma_frame_capabilities);
         dluma_game_host_context_prepare_capabilities(
             &slot->api_host, &slot->api_capabilities);
     }
@@ -4292,13 +4366,12 @@ void dluma_lua_runtime_game_thread_pump(void)
      * late-loaded module pair to bind before state creation; the second sees
      * any map-generation change committed by take_pending. */
     dluma_native_gameplay_game_thread_tick();
-    dluma_native_mods_prepare_game_frame();
-    dluma_managed_host_prepare_game_frame();
     dluma_lua_runtime_take_pending();
     dluma_native_gameplay_game_thread_tick();
+    g_dluma_frame_capabilities.ready = 0;
     dluma_lua_runtime_refresh_api_capabilities();
-    dluma_native_mods_prepare_game_frame();
-    dluma_managed_host_prepare_game_frame();
+    dluma_native_mods_prepare_game_frame(&g_dluma_frame_capabilities);
+    dluma_managed_host_prepare_game_frame(&g_dluma_frame_capabilities);
     dluma_quest_phase_player_game_thread_pump();
     /* Native observations enqueue immutable targets for all hosts. Common
      * dispatch preserves native -> C# -> Lua order within the frame. */
@@ -4311,6 +4384,7 @@ void dluma_lua_runtime_game_thread_pump(void)
     }
     dluma_lua_runtime_dispatch_config_events();
     dluma_lua_runtime_dispatch_queued_events();
+    dluma_lua_runtime_dispatch_keys();
     for (i = 0; i < DLUMA_LUA_RUNTIME_MAX_STATES; ++i) {
         DlumaLuaRuntimeSlot* slot = &g_dluma_lua_runtime.slots[i];
         if (slot->occupied)

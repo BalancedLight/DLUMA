@@ -81,6 +81,9 @@ def test_lua_capability_refresh_tracks_readiness_and_preserves_host_services(tmp
     pump = source.split("void dluma_lua_runtime_game_thread_pump(void)", 1)[1]
     assert pump.index("dluma_lua_runtime_take_pending();") < pump.index("dluma_lua_runtime_refresh_api_capabilities();")
     assert pump.index("dluma_lua_runtime_refresh_api_capabilities();") < pump.index("dluma_lua_runtime_dispatch_queued_events();")
+    backend = (ROOT / "src/game/dlw_game_backend.c").read_text(encoding="utf-8")
+    batch = backend.split("void dluma_game_backend_prepare_frame_capabilities(", 1)[1].split(
+        "static int dluma_game_copy_view", 1)[0]
     harness = r"""
 #include <assert.h>
 #define DLUMA_LUA_RUNTIME_MAX_STATES 4
@@ -89,21 +92,29 @@ typedef struct { int world, hud, host; } Registry;
 typedef struct { int state; } Owner;
 typedef struct { int occupied, teardown_pending; Owner api_owner; Registry api_capabilities; int api_host; } DlumaLuaRuntimeSlot;
 static struct { DlumaLuaRuntimeSlot slots[4]; } g_dluma_lua_runtime;
-static int world_ready, hud_ready;
+typedef Registry DlumaCapabilityRegistry;
+typedef struct { Registry shared; int ready; } DlumaGameCapabilitySample;
+static DlumaGameCapabilitySample g_dluma_frame_capabilities;
+static int world_ready, hud_ready, samples, tracked;
+static void dluma_media_service_track_registry(Registry* r) { (void)r; ++tracked; }
 static void dluma_game_backend_prepare_capabilities(Registry* r) {
-    r->world=world_ready; r->hud=hud_ready; r->host=0;
+    ++samples; r->world=world_ready; r->hud=hud_ready; r->host=0;
 }
 static void dluma_game_host_context_prepare_capabilities(int* host, Registry* r) { r->host=*host; }
+void dluma_game_backend_prepare_frame_capabilities(""" + batch + r"""
 void refresh(void)
 """ + refresh + r"""
 int main(void) {
     DlumaLuaRuntimeSlot* slot=&g_dluma_lua_runtime.slots[0];
     slot->occupied=1; slot->api_owner.state=1; slot->api_host=7;
-    refresh(); assert(!slot->api_capabilities.world && !slot->api_capabilities.hud);
+    DlumaLuaRuntimeSlot* second=&g_dluma_lua_runtime.slots[1];
+    second->occupied=1; second->api_owner.state=1; second->api_host=9;
+    refresh(); assert(samples==1 && tracked==1 && second->api_capabilities.host==9);
+    assert(!slot->api_capabilities.world && !slot->api_capabilities.hud);
     assert(slot->api_capabilities.host==7);
-    world_ready=1; hud_ready=1; refresh();
+    world_ready=1; hud_ready=1; g_dluma_frame_capabilities.ready=0; refresh();
     assert(slot->api_capabilities.world && slot->api_capabilities.hud && slot->api_capabilities.host==7);
-    world_ready=0; hud_ready=0; refresh();
+    world_ready=0; hud_ready=0; g_dluma_frame_capabilities.ready=0; refresh();
     assert(!slot->api_capabilities.world && !slot->api_capabilities.hud && slot->api_capabilities.host==7);
     world_ready=1;
     slot->teardown_pending=1; refresh(); assert(!slot->api_capabilities.world);

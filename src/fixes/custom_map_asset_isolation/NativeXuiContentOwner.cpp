@@ -16,7 +16,18 @@ bool Same(Key a,Key b)noexcept{return a.manager==b.manager&&a.generation==b.gene
 bool Same(file_lifetime::SourceKey a,file_lifetime::SourceKey b)noexcept {
     return a.address==b.address&&a.generation==b.generation;
 }
-bool Valid(const Input& i)noexcept {
+bool Valid(const Input& i,const Load& load)noexcept {
+    if(i.derivation.active){const auto&d=i.derivation;
+        unsigned char source_hash=0;for(auto b:d.source_sha256)source_hash|=b;
+        unsigned char output_hash=0;for(auto b:i.sha256)output_hash|=b;
+        return i.complete&&i.file.file&&i.file.generation&&i.file.root&&i.file.life==file_lifetime::Life::Live&&
+            Same(i.file.source,i.selected_source)&&i.path[0]&&std::memchr(i.path,0,sizeof(i.path))&&
+            Same(d.manager,load.owner)&&d.load_serial==load.serial&&d.load_epoch==load.epoch&&
+            d.source_file.file&&d.source_file.generation&&d.source_file.root&&d.source_file.life==file_lifetime::Life::Live&&
+            d.selected_source.address&&d.selected_source.generation&&
+            (!d.source_file.source.address||Same(d.source_file.source,d.selected_source))&&source_hash&&output_hash&&
+            (i.realm==Realm::Global?i.source_epoch==0:i.realm==Realm::Project&&i.source_epoch==load.epoch&&load.epoch);
+    }
     if(!i.complete||!i.file.file||!i.file.generation||!i.file.root||
        i.file.life!=file_lifetime::Life::Live||!i.selected_source.address||!i.selected_source.generation||
        (i.file.source.address&&!Same(i.file.source,i.selected_source))||
@@ -73,13 +84,13 @@ bool Observe(State* s,Load* load,const Input& input)noexcept {
     if(!Lock(s))return false;
     bool ok=Current(s,load)&&!s->lost.load();
     if(ok){++load->input_count;
-        const bool valid=Valid(input);
+        const bool valid=Valid(input,*load);
         bool baseline_match=false;
-        if(valid)for(std::size_t i=0;i<s->input_count;++i)if(Same(s->inputs[i],input)){baseline_match=true;break;}
+        if(valid&&!input.derivation.active)for(std::size_t i=0;i<s->input_count;++i)if(Same(s->inputs[i],input)){baseline_match=true;break;}
         if(load->clean_startup){
             // A missing startup digest cannot bless later content. Keep the
             // startup corpus partial and classify that later load as dirty.
-            if(valid&&input.realm==Realm::Global&&!s->baseline_frozen&&!baseline_match){
+            if(valid&&!input.derivation.active&&input.realm==Realm::Global&&!s->baseline_frozen&&!baseline_match){
                 if(s->input_count==kInputs)ok=false;
                 else {auto& saved=s->inputs[s->input_count++];saved.source=input.selected_source;
                     std::memcpy(saved.path,input.path,sizeof(saved.path));
