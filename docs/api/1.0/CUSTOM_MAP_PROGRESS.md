@@ -16,6 +16,7 @@ charge if you need one progress bank across multiple maps.
 | Lua function | Result |
 | --- | --- |
 | `dluma.std.progress_list()` | Sorted array of saved slot IDs; empty array if none. |
+| `dluma.std.progress_summaries()` | Sorted array of copied `{id, version, checkpoint}` rows from one bank read; empty array if none. |
 | `dluma.std.progress_load(slot)` | Copy of `{version, checkpoint, data}`; `nil, nil` if absent. |
 | `dluma.std.progress_save(slot, record)` | `true` after storage accepts the replacement. |
 | `dluma.std.progress_reset(slot)` | `true` after removing that slot or if it was already absent. |
@@ -28,6 +29,13 @@ characters. Optional `data` is a NUL-free UTF-8 string, up to 1,024 bytes; it
 defaults to an empty string. The helper does not interpret your checkpoint
 or data and does not auto-migrate schemas. Success returns only the documented
 result; failures return `nil, error` without requiring you to parse logs.
+
+Use `progress_summaries()` when opening a Continue or Load menu. Rows are
+sorted by slot ID, with no payload data or timestamps. An empty array means
+no saved slots; a denied read, unknown format, or malformed record returns
+`nil, error`, not an empty or partial list. The whole bank is validated once
+per snapshot, including stored payloads. Call `progress_load(row.id)` only
+when the player chooses a slot and use that new result for restoration.
 
 Production storage writes the sorted slot bank as one scalar through its
 existing atomic replacement path, not a separate manifest and payload.
@@ -72,6 +80,25 @@ if saved and saved.version == 1 and saved.checkpoint == "after_bridge" then
 elseif not saved then
     -- No saved slot; begin at the normal start without overwriting anything.
 end
+```
+
+To build the entries for a Load menu without loading each slot separately:
+
+```lua
+local slots, err = dluma.std.progress_summaries()
+if not slots then
+    dluma.log("warn", "Can't list saved slots: " .. err.code)
+    return
+end
+local menu_rows = {}
+for _, slot in ipairs(slots) do
+    menu_rows[#menu_rows + 1] = {
+        id = slot.id,
+        label = slot.checkpoint, -- Or look up a display title for this checkpoint.
+        compatible = slot.version == 1,
+    }
+end
+-- Give menu_rows to your menu. No rows means Continue can be hidden.
 ```
 
 For an explicit "delete save" action, call

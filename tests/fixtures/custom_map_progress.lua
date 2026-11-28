@@ -12,7 +12,41 @@ end
 local function record()
     return {version=3, checkpoint='Courtyard: arrivée', data='{"ready":true}\nline:2'}
 end
-if mode == 'write' then
+if mode == 'summary_empty' then
+    local rows, err = p.progress_summaries()
+    assert(type(rows) == 'table' and next(rows) == nil and err == nil)
+elseif mode == 'summary_sorted' then
+    local rows, err = p.progress_summaries()
+    assert(rows and #rows == 2 and err == nil)
+    assert(rows[1].id == 'slot-a' and rows[1].version == 12 and rows[1].checkpoint == 'Gate')
+    assert(rows[2].id == 'slot-z' and rows[2].version == 3 and rows[2].checkpoint == 'Roof')
+    for _, row in ipairs(rows) do
+        for key in pairs(row) do assert(key == 'id' or key == 'version' or key == 'checkpoint') end
+    end
+    rows[1].id, rows[1].version, rows[1].checkpoint = 'changed', 99, 'Nowhere'
+    rows[2] = nil
+    local fresh = assert(p.progress_summaries())
+    assert(#fresh == 2 and fresh[1].id == 'slot-a' and fresh[1].version == 12 and fresh[1].checkpoint == 'Gate')
+    assert(fresh[2].id == 'slot-z')
+elseif mode == 'summary_owner' then
+    local rows = assert(p.progress_summaries())
+    assert(#rows == 1 and rows[1].id == 'slot-a' and rows[1].version == 7 and rows[1].checkpoint == 'Tunnel')
+elseif mode == 'summary_corrupt' then
+    code('progress_corrupt', p.progress_summaries())
+elseif mode == 'summary_format' then
+    code('progress_format_unsupported', p.progress_summaries())
+elseif mode == 'summary_readfail' then
+    code('storage_read_failed', p.progress_summaries())
+elseif mode == 'summary_denied' then
+    code('permission_denied', p.progress_summaries())
+elseif mode == 'summary_unsupported' then
+    code('unsupported_capability', p.progress_summaries())
+elseif mode == 'summary_global' then
+    code('progress_scope_not_supported', p.progress_summaries())
+elseif mode == 'summary_noproject' then
+    local rows, err = p.progress_summaries()
+    assert(rows == nil and err and err.code == 'progress_project_unavailable' and err.retryable)
+elseif mode == 'write' then
     assert(#assert(p.progress_list()) == 0)
     missing('first')
     assert(p.progress_reset('first'))
@@ -62,6 +96,9 @@ elseif mode == 'limit' then
     assert(p.progress_reset('extra6'))
     assert(p.progress_save('extra9', record()))
     assert(#assert(p.progress_list()) == 8)
+    local summaries = assert(p.progress_summaries())
+    assert(#summaries == 8 and summaries[1].id == 'extra1' and summaries[1].version == 2147483647)
+    assert(#summaries[1].checkpoint == 64 and summaries[8].id == 'extra9')
 elseif mode == 'blocked' then
     code('permission_denied', p.progress_list())
     code('permission_denied', p.progress_load('first'))

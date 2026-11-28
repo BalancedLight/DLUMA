@@ -60,7 +60,8 @@ static int run(const DlumaLua54Api* api, const char* source, size_t n,
     c.scope = scope;
     c.map_generation = 17;
     c.approved_permissions = permission;
-    c.capabilities = strcmp(mode, "unsupported") ? DLUMA_LUA54_CAP_STORAGE_MOD : 0;
+    c.capabilities = strcmp(mode, "unsupported") && strcmp(mode, "summary_unsupported")
+        ? DLUMA_LUA54_CAP_STORAGE_MOD : 0;
     c.owner_id = 123;
     c.source_fingerprint = 456;
     c.instruction_limit = 200000;
@@ -110,6 +111,7 @@ int main(int argc, char** argv)
 {
     DlumaLua54Api api = {0};
     TestStorage shared = {0}, separate = {0}, empty = {0};
+    TestStorage summary = {0}, summary_other = {0};
     FILE* fixture;
     char source[8192];
     size_t n;
@@ -135,7 +137,7 @@ int main(int argc, char** argv)
     RUN(empty, "unsupported", MAP, "Fixture", STORAGE, 0, 0);
     RUN(empty, "global", GLOBAL, "Fixture", STORAGE, 0, 0);
     RUN(empty, "noproject", MAP, "", STORAGE, 0, 0);
-    RUN(empty, "limit", PROJECT, "Fixture", STORAGE, 15, 11);
+    RUN(empty, "limit", PROJECT, "Fixture", STORAGE, 16, 11);
     shared.fail_read = 1;
     RUN(shared, "readfail", MAP, "Fixture", STORAGE, 3, 0);
     shared.fail_read = 0;
@@ -151,5 +153,25 @@ int main(int argc, char** argv)
     RUN(shared, "trailing", MAP, "Fixture", STORAGE, 4, 0);
     strcpy(shared.value, "DLP2\nfirst:1:4:0:Test");
     RUN(shared, "format", MAP, "Fixture", STORAGE, 4, 0);
+    RUN(summary, "summary_empty", MAP, "Fixture", STORAGE, 1, 0);
+    strcpy(summary.value, "DLP1\n0\n");
+    RUN(summary, "summary_empty", MAP, "Fixture", STORAGE, 1, 0);
+    strcpy(summary.value, "DLP1\n2\nslot-z:3:4:6:Roofsecretslot-a:12:4:3:Gate123");
+    RUN(summary, "summary_sorted", MAP, "Fixture", STORAGE, 2, 0);
+    strcpy(summary_other.value, "DLP1\n1\nslot-a:7:6:0:Tunnel");
+    RUN(summary_other, "summary_owner", PROJECT, "Other Fixture", STORAGE, 1, 0);
+    RUN(summary, "summary_sorted", MAP, "Fixture", STORAGE, 2, 0);
+    if (strcmp(summary.value, "DLP1\n2\nslot-z:3:4:6:Roofsecretslot-a:12:4:3:Gate123")) return 1;
+    strcpy(summary.value, "DLP1\n2\nslot-a:12:4:0:Gateslot-z:3:4:1:Roof\xFF");
+    RUN(summary, "summary_corrupt", MAP, "Fixture", STORAGE, 1, 0);
+    RUN(summary, "summary_denied", MAP, "Fixture", 0, 0, 0);
+    RUN(summary, "summary_unsupported", MAP, "Fixture", STORAGE, 0, 0);
+    RUN(summary, "summary_global", GLOBAL, "Fixture", STORAGE, 0, 0);
+    RUN(summary, "summary_noproject", MAP, "", STORAGE, 0, 0);
+    summary.fail_read = 1;
+    RUN(summary, "summary_readfail", MAP, "Fixture", STORAGE, 1, 0);
+    summary.fail_read = 0;
+    strcpy(summary.value, "DLP2\n0\n");
+    RUN(summary, "summary_format", MAP, "Fixture", STORAGE, 1, 0);
     return 0;
 }

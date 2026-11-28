@@ -252,6 +252,9 @@ const API = {
         std: [
             api('progress_list', 'dluma.std.progress_list() -> string[]|nil, error?',
                 'Lists the named progress slots in this Workshop script storage identity. Requires storage.mod.', { permission: 'storage.mod', capability: 'storage.mod' }),
+            api('progress_summaries', 'dluma.std.progress_summaries() -> {id, version, checkpoint}[]|nil, error?',
+                'Reads and validates this Workshop script’s progress bank once, returning sorted slot metadata without payloads. Requires storage.mod.',
+                { permission: 'storage.mod', capability: 'storage.mod' }),
             api('progress_load', 'dluma.std.progress_load(slot) -> record|nil, error?',
                 'Returns a copied progress record, or nil without an error for an absent slot. Requires storage.mod.',
                 { permission: 'storage.mod', capability: 'storage.mod', parameters: ['slot: string'] }),

@@ -128,6 +128,10 @@ assert.strictEqual(
 assert.strictEqual(
     API.namespaces.std.find(entry => entry.label === 'watch_marker_range').signature,
     'dluma.std.watch_marker_range(options) -> handle|nil, error?');
+const progressSummaries = API.namespaces.std.find(entry => entry.label === 'progress_summaries');
+assert.strictEqual(progressSummaries.permission, 'storage.mod');
+assert.strictEqual(progressSummaries.signature,
+    'dluma.std.progress_summaries() -> {id, version, checkpoint}[]|nil, error?');
 assert.strictEqual(
     API.namespaces.quests.find(entry => entry.label === 'start').status,
     'removed');

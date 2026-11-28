@@ -414,6 +414,16 @@ do
     table.sort(names)
     return names
   end
+  function std.progress_summaries()
+    local bank,names=read_bank(); if not bank then return nil,names end
+    table.sort(names)
+    local rows={}
+    for i,id in ipairs(names) do
+      local record=bank[id]
+      rows[i]={id=id,version=record.version,checkpoint=record.checkpoint}
+    end
+    return rows
+  end
   function std.progress_load(id)
     if not valid_slot(id) then return bad_slot() end
     local bank,e=read_bank(); if not bank then return nil,e end
