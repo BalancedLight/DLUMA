@@ -2033,8 +2033,10 @@ static int dluma_lua_parse_package_metadata(
                     DLUMA_ARRAY_COUNT(
                         out->config_schema_fingerprint),
                     config_schema->fingerprint);
-                if (!dluma_lua_config_publish(
-                        out, config_schema)) {
+                /* Local schema metadata survives discovery; its locked
+                 * schema bytes are owned by the activated script host. */
+                if (out->scope == DLUMA_LUA_SCOPE_GLOBAL &&
+                    !dluma_lua_config_publish(out, config_schema)) {
                     out->config_available = 0;
                     dluma_str_copy(
                         out->config_diagnostic,

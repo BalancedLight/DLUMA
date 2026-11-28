@@ -1,10 +1,12 @@
 #include "dlw_common.h"
 #include "dlw_key_edges.h"
+#include "dlw_frontend_level.h"
 #include "core/dlw_api_runtime.h"
 #include "core/dlw_mod_package_runtime.h"
 #include "game/dlw_game_backend.h"
 #include "game/dlw_hud_visibility_backend.h"
 #include "game/dlw_hud_visibility_service.h"
+#include "game/dlw_media_service.h"
 #include "game/dlw_quest_phase_service.h"
 #include "game/dlw_mod_handler_service.h"
 #include "game/dlw_xui_document_native.h"
@@ -13,6 +15,7 @@
 #include "dlw_animation_refresh_runtime.h"
 #include "dlw_path_security.h"
 #include "dlw_lua_config.h"
+#include "dlw_native_mod_config.h"
 #include "dlw_lua54_api.h"
 #include "dlw_native_gameplay.h"
 #include "dlw_boss_actions.h"
@@ -1096,28 +1099,15 @@ static void dluma_lua_runtime_module_release(
     dluma_free(artifact);
 }
 
-static int dluma_lua_runtime_config_get(
-    void* host_user,
-    const char* key,
-    uint32_t* value_type,
-    char* value,
-    uint32_t value_capacity,
-    DlumaLua54Error* error)
+/* Both Lua reads use the same approved schema and existing saved-value
+ * resolver. The caller owns the returned copied schema. */
+static DlumaLuaConfigSchema* dluma_lua_runtime_config_resolve(
+    DlumaLuaRuntimeSlot* slot, const char* key, unsigned int* setting_index,
+    DlumaLuaConfigValue* resolved, int* has_override, DlumaLua54Error* error)
 {
-    DlumaLuaRuntimeSlot* slot;
     DlumaLuaConfigSchema* schema;
-    DlumaLuaConfigValue resolved;
-    unsigned int setting_index;
-    char encoded[DLUMA_LUA_CONFIG_VALUE_CAPACITY];
+    int have_schema;
     char read_error[96];
-    int has_override = 0;
-    int result = 0;
-    if (value_type) *value_type = DLUMA_LUA54_VALUE_NONE;
-    if (value && value_capacity) value[0] = 0;
-    if (!value_type || !value || !value_capacity ||
-        !dluma_lua_runtime_host_slot(
-            host_user, &slot, error))
-        return 0;
     if (!slot->metadata.config_available ||
         !dluma_lua_config_identifier_valid(key)) {
         dluma_lua_runtime_host_error(
@@ -1136,13 +1126,20 @@ static int dluma_lua_runtime_config_get(
         return 0;
     }
     memset(schema, 0, sizeof(*schema));
-    if (!dluma_lua_config_snapshot(
+    if (slot->metadata.scope == DLUMA_LUA_SCOPE_GLOBAL) {
+        have_schema = dluma_lua_config_snapshot(
             slot->metadata.registry_key,
             slot->metadata.metadata_fingerprint,
             slot->metadata.config_schema_fingerprint,
-            schema) ||
-        !dluma_lua_config_find_setting(
-            schema, key, &setting_index)) {
+            schema);
+    } else {
+        DlumaModConfigIdentity expected;
+        dluma_mod_config_identity_from_lua(&slot->metadata, &expected);
+        have_schema = dluma_game_host_context_copy_local_config_schema(
+            &slot->api_host, &slot->api_owner, &expected, schema);
+    }
+    if (!have_schema || !dluma_lua_config_find_setting(
+            schema, key, setting_index)) {
         dluma_lua_runtime_host_error(
             error, "config_key_unknown",
             "the script did not declare this player preference",
@@ -1151,12 +1148,8 @@ static int dluma_lua_runtime_config_get(
     }
     read_error[0] = 0;
     if (!dluma_lua_config_read(
-            &slot->metadata, schema, setting_index,
-            &resolved, &has_override, read_error,
-            DLUMA_ARRAY_COUNT(read_error)) ||
-        !dluma_lua_config_value_to_text(
-            &resolved, encoded,
-            DLUMA_ARRAY_COUNT(encoded))) {
+            &slot->metadata, schema, *setting_index, resolved,
+            has_override, read_error, DLUMA_ARRAY_COUNT(read_error))) {
         dluma_lua_runtime_host_error(
             error,
             read_error[0] ? read_error
@@ -1165,12 +1158,47 @@ static int dluma_lua_runtime_config_get(
             "config.read", "", key);
         goto cleanup;
     }
+    return schema;
+cleanup:
+    dluma_free(schema);
+    return NULL;
+}
+
+static int dluma_lua_runtime_config_get(
+    void* host_user,
+    const char* key,
+    uint32_t* value_type,
+    char* value,
+    uint32_t value_capacity,
+    DlumaLua54Error* error)
+{
+    DlumaLuaRuntimeSlot* slot;
+    DlumaLuaConfigSchema* schema;
+    DlumaLuaConfigValue resolved;
+    unsigned int setting_index;
+    char encoded[DLUMA_LUA_CONFIG_VALUE_CAPACITY];
+    if (value_type) *value_type = DLUMA_LUA54_VALUE_NONE;
+    if (value && value_capacity) value[0] = 0;
+    if (!value_type || !value || !value_capacity ||
+        !dluma_lua_runtime_host_slot(host_user, &slot, error))
+        return 0;
+    schema = dluma_lua_runtime_config_resolve(
+        slot, key, &setting_index, &resolved, NULL, error);
+    if (!schema) return 0;
+    dluma_free(schema);
+    if (!dluma_lua_config_value_to_text(&resolved, encoded, DLUMA_ARRAY_COUNT(encoded))) {
+        dluma_lua_runtime_host_error(
+            error, "config_read_failed",
+            "the declared player preference record is invalid or unreadable",
+            "config.read", "", key);
+        return 0;
+    }
     if (strlen(encoded) + 1U > value_capacity) {
         dluma_lua_runtime_host_error(
             error, "config_value_too_long",
             "the declared player preference exceeds the helper buffer",
             "config.read", "", key);
-        goto cleanup;
+        return 0;
     }
     dluma_str_copy(value, value_capacity, encoded);
     if (resolved.kind == DLUMA_LUA_CONFIG_BOOLEAN)
@@ -1179,11 +1207,146 @@ static int dluma_lua_runtime_config_get(
         *value_type = DLUMA_LUA54_VALUE_INTEGER;
     else
         *value_type = DLUMA_LUA54_VALUE_STRING;
-    result = 1;
+    return 1;
+}
 
+static int dluma_lua_runtime_config_describe(
+    void* host_user, const char* key,
+    DlumaLua54ConfigOptionDescription* desc, DlumaLua54Error* error)
+{
+    DlumaLuaRuntimeSlot* slot;
+    DlumaLuaConfigSchema* schema;
+    const DlumaLuaConfigSetting* setting;
+    DlumaLuaConfigValue value, default_value;
+    unsigned int index, i;
+    int has_override = 0, ok = 0;
+    if (!desc || desc->struct_size < sizeof(*desc) ||
+        !dluma_lua_runtime_host_slot(host_user, &slot, error))
+        return 0;
+    if (!dluma_mod_owner_has_access(&slot->api_owner, DLUMA_ACCESS_CONFIGURATION_READ)) {
+        dluma_lua_runtime_host_error(error, "permission_denied",
+            "option descriptions require configuration.read",
+            "configuration.mod", "configuration.read", key);
+        return 0;
+    }
+    schema = dluma_lua_runtime_config_resolve(slot, key, &index, &value, &has_override, error);
+    if (!schema) return 0;
+    setting = &schema->settings[index];
+    memset(desc, 0, sizeof(*desc));
+    desc->struct_size = sizeof(*desc);
+    desc->has_saved_override = has_override ? 1u : 0u;
+    switch (setting->kind) {
+    case DLUMA_LUA_CONFIG_BOOLEAN: desc->kind = DLUMA_LUA54_CONFIG_BOOLEAN; break;
+    case DLUMA_LUA_CONFIG_INTEGER:
+        desc->kind = setting->editor == DLUMA_LUA_CONFIG_EDITOR_KEYBIND
+            ? DLUMA_LUA54_CONFIG_KEYBIND : DLUMA_LUA54_CONFIG_INTEGER;
+        desc->minimum = setting->minimum;
+        desc->maximum = setting->maximum;
+        desc->step = setting->step;
+        break;
+    case DLUMA_LUA_CONFIG_ENUM:
+        if (setting->option_count > DLUMA_LUA54_MAX_CONFIG_OPTIONS) goto cleanup;
+        desc->kind = DLUMA_LUA54_CONFIG_ENUM;
+        desc->option_count = setting->option_count;
+        for (i = 0; i < desc->option_count; ++i) {
+            dluma_str_copy(desc->options[i].value,
+                DLUMA_ARRAY_COUNT(desc->options[i].value), setting->options[i].value);
+            dluma_str_copy(desc->options[i].label,
+                DLUMA_ARRAY_COUNT(desc->options[i].label), setting->options[i].name);
+        }
+        break;
+    case DLUMA_LUA_CONFIG_TEXT:
+        desc->kind = DLUMA_LUA54_CONFIG_TEXT;
+        desc->max_length = setting->max_length;
+        break;
+    default: goto cleanup;
+    }
+    dluma_str_copy(desc->label, DLUMA_ARRAY_COUNT(desc->label), setting->name);
+    dluma_str_copy(desc->description, DLUMA_ARRAY_COUNT(desc->description), setting->description);
+    dluma_lua_config_default_value(setting, &default_value);
+    ok = dluma_lua_config_value_to_text(
+             &default_value, desc->default_value, DLUMA_ARRAY_COUNT(desc->default_value)) &&
+         dluma_lua_config_value_to_text(&value, desc->value, DLUMA_ARRAY_COUNT(desc->value));
 cleanup:
     dluma_free(schema);
-    return result;
+    if (!ok)
+        dluma_lua_runtime_host_error(error, "config_read_failed",
+            "the approved option description could not be copied",
+            "configuration.mod", "configuration.read", key);
+    return ok;
+}
+
+static int dluma_lua_runtime_xui_timeline_snapshot(
+    void* host_user, uint32_t map_generation,
+    const char* screen, const char* rooted_path,
+    DlumaLua54XuiTimelineSnapshot* snapshot, DlumaLua54Error* error)
+{
+    DlumaLuaRuntimeSlot* slot;
+    DlumaHudTimelineSample sample = {0};
+    DlumaStatus status;
+    if (!snapshot || snapshot->struct_size < sizeof(*snapshot) ||
+        !dluma_lua_runtime_host_slot(host_user, &slot, error))
+        return 0;
+    if (!dluma_mod_owner_has_access(&slot->api_owner, DLUMA_ACCESS_UI_OVERLAY)) {
+        dluma_lua_runtime_host_error(error, "permission_denied",
+            "XUI timeline samples require ui.overlay", "hud.visibility", "ui.overlay", rooted_path);
+        return 0;
+    }
+    if (!slot->api_owner.game_thread_id ||
+        slot->api_owner.game_thread_id != GetCurrentThreadId())
+        return dluma_lua_runtime_api_status(DLUMA_STATUS_WRONG_THREAD, error,
+            "hud.visibility", "ui.overlay", rooted_path);
+    if (!map_generation || !g_dluma_lua_runtime.current_map[0] ||
+        map_generation != g_dluma_lua_runtime.map_generation ||
+        dluma_atomic_compare_exchange(&g_dluma_map_exit_active, 0, 0))
+        return dluma_lua_runtime_api_status(DLUMA_STATUS_UNAVAILABLE, error,
+            "hud.visibility", "ui.overlay", rooted_path);
+    status = dluma_hud_visibility_timeline_sample(
+        dluma_lua_runtime_string_view(screen),
+        dluma_lua_runtime_string_view(rooted_path), &sample);
+    if (status == DLUMA_STATUS_OK &&
+        (map_generation != g_dluma_lua_runtime.map_generation ||
+         dluma_atomic_compare_exchange(&g_dluma_map_exit_active, 0, 0)))
+        status = DLUMA_STATUS_UNAVAILABLE;
+    if (!dluma_lua_runtime_api_status(status, error,
+            "hud.visibility", "ui.overlay", rooted_path))
+        return 0;
+    snapshot->struct_size = sizeof(*snapshot);
+    snapshot->map_generation = map_generation;
+    snapshot->playing = sample.playing;
+    snapshot->time = sample.time;
+    snapshot->speed = sample.speed;
+    return 1;
+}
+
+static int dluma_lua_runtime_music_sensor_status(void* host_user,
+    uint32_t map_generation, DlumaMusicSensorSample* sample, DlumaLua54Error* error)
+{
+    DlumaLuaRuntimeSlot* slot;
+    if (!sample || sample->struct_size < sizeof(*sample) ||
+        !dluma_lua_runtime_host_slot(host_user, &slot, error)) return 0;
+    if (!dluma_mod_owner_has_access(&slot->api_owner, DLUMA_ACCESS_AUDIO_PLAY))
+        return dluma_lua_runtime_api_status(DLUMA_STATUS_ACCESS_DENIED, error,
+            "audio.music_sequence", "audio.play", NULL);
+    if (slot->api_owner.scope != DLUMA_SCOPE_PROJECT && slot->api_owner.scope != DLUMA_SCOPE_MAP)
+        return dluma_lua_runtime_api_status(DLUMA_STATUS_SCOPE_DENIED, error,
+            "audio.music_sequence", "audio.play", NULL);
+    if (slot->api_owner.game_thread_id != GetCurrentThreadId() ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine))
+        return dluma_lua_runtime_api_status(DLUMA_STATUS_WRONG_THREAD, error,
+            "audio.music_sequence", "audio.play", NULL);
+    if (map_generation && map_generation == g_dluma_lua_runtime.map_generation &&
+        g_dluma_lua_runtime.current_project_root[0] && g_dluma_lua_runtime.current_map[0] &&
+        !dluma_frontend_level_name_is_frontend(g_dluma_lua_runtime.current_map) &&
+        !dluma_atomic_compare_exchange(&g_dluma_map_exit_active, 0, 0) &&
+        dluma_media_service_sensor_sample(map_generation, sample) &&
+        map_generation == g_dluma_lua_runtime.map_generation &&
+        !dluma_atomic_compare_exchange(&g_dluma_map_exit_active, 0, 0))
+        return 1;
+    dluma_lua_runtime_host_error(error, "not_ready",
+        "no current sensor music sample for this map", "audio.music_sequence", "audio.play", NULL);
+    if (error) error->retryable = 1U;
+    return 0;
 }
 
 static int dluma_lua_runtime_subscription_added(
@@ -1344,6 +1507,38 @@ static int dluma_lua_runtime_world_find(
     object->handle_id = result.handle.handle_id;
     object->map_generation = result.handle.generation;
     return 1;
+}
+
+static int dluma_lua_runtime_world_list_indexed(
+    void* host_user, uint32_t map_generation, const char* exact_class,
+    uint64_t index_epoch, uint32_t start_index, uint32_t limit,
+    DlumaLua54WorldIndexPage* page, DlumaLua54Error* error)
+{
+    DlumaLuaRuntimeSlot* slot;
+    if (!dluma_lua_runtime_host_slot(host_user, &slot, error)) return 0;
+    if (!(slot->approved_permissions & DLUMA_LUA54_PERMISSION_WORLD_QUERY)) {
+        dluma_lua_runtime_host_error(error, "permission_denied",
+            "world index pages require world.query", "world.find", "world.query", exact_class);
+        return 0;
+    }
+    if (!slot->api_owner.game_thread_id ||
+        slot->api_owner.game_thread_id != GetCurrentThreadId()) {
+        dluma_lua_runtime_host_error(error, "wrong_thread",
+            "world index pages require the script's current game thread",
+            "world.find", "world.query", exact_class);
+        if (error) error->retryable = 1U;
+        return 0;
+    }
+    if (map_generation != g_dluma_lua_runtime.map_generation ||
+        dluma_atomic_compare_exchange(&g_dluma_map_exit_active, 0, 0)) {
+        dluma_lua_runtime_host_error(error, "world_index_stale",
+            "the map is changing; start a new page",
+            "world.find", "world.query", exact_class);
+        if (error) error->retryable = 1U;
+        return 0;
+    }
+    return dluma_native_gameplay_world_list_indexed(map_generation,
+        exact_class, index_epoch, start_index, limit, page, error);
 }
 
 static int dluma_lua_runtime_world_get_info(
@@ -2856,6 +3051,40 @@ static int dluma_lua_runtime_api_invoke(
         status, error, capability, permission, "");
 }
 
+/* Re-read only the declared artifact, through the existing approved lock
+ * reader. The local schema belongs to its active owner, not discovery. */
+static DlumaLuaConfigSchema* dluma_lua_runtime_load_local_config_schema(
+    const DlumaModPackageSnapshot* package, const DlumaLuaMetadata* metadata)
+{
+    DlumaModArtifactSnapshot artifact = {0};
+    DlumaLuaConfigSchema* schema;
+    int valid;
+    if (!package || !package->valid || !metadata || !metadata->config_available ||
+        (metadata->scope != DLUMA_LUA_SCOPE_PROJECT && metadata->scope != DLUMA_LUA_SCOPE_MAP) ||
+        package->manifest.language != DLUMA_MOD_LANGUAGE_LUA ||
+        package->manifest.scope != metadata->scope ||
+        !package->manifest.configuration_schema[0] ||
+        dluma_stricmp(package->manifest_sha256, metadata->manifest_sha256) != 0 ||
+        dluma_stricmp(package->lock_sha256, metadata->lock_sha256) != 0 ||
+        dluma_stricmp(package->entry_sha256, metadata->content_sha256) != 0)
+        return NULL;
+    schema = (DlumaLuaConfigSchema*)dluma_alloc(sizeof(*schema));
+    if (!schema) return NULL;
+    artifact.struct_size = (unsigned int)sizeof(artifact);
+    valid = dluma_mod_package_read_artifact(package,
+        package->manifest.configuration_schema, DLUMA_MOD_ARTIFACT_CONFIGURATION,
+        DLUMA_NATIVE_MOD_CONFIG_MAX_JSON_BYTES, &artifact) == DLUMA_STATUS_OK &&
+        dluma_mod_config_parse_json((const char*)artifact.bytes, artifact.size,
+            schema, NULL, 0) &&
+        dluma_stricmp(schema->fingerprint, metadata->config_schema_fingerprint) == 0;
+    dluma_mod_artifact_release(&artifact);
+    if (!valid) {
+        dluma_free(schema);
+        return NULL;
+    }
+    return schema;
+}
+
 static int dluma_lua_runtime_initialize_api(
     DlumaLuaRuntimeSlot* slot,
     const DlumaLuaMetadata* metadata)
@@ -2863,6 +3092,8 @@ static int dluma_lua_runtime_initialize_api(
     DlumaModOwnerDefinition definition;
     DlumaGameHostContextDefinition host_definition;
     DlumaModConfigIdentity config_identity;
+    DlumaLuaConfigSchema* local_schema = NULL;
+    DlumaStatus host_status;
     if (!slot || !metadata) return 0;
     memset(&definition, 0, sizeof(definition));
     definition.struct_size = (uint32_t)sizeof(definition);
@@ -2901,11 +3132,19 @@ static int dluma_lua_runtime_initialize_api(
         &config_identity;
     host_definition.storage_key =
         metadata->storage_key;
+    if (metadata->scope != DLUMA_LUA_SCOPE_GLOBAL && config_identity.config_available) {
+        local_schema = dluma_lua_runtime_load_local_config_schema(&slot->api_package, metadata);
+        if (!local_schema) {
+            config_identity.config_available = 0;
+            dluma_log_pair("WARN", "local_lua_config_schema_unavailable", metadata->id);
+        }
+        host_definition.config_schema = local_schema;
+    }
     slot->api_host.struct_size =
         (uint32_t)sizeof(slot->api_host);
-    if (dluma_game_host_context_initialize(
-            &slot->api_host,
-            &host_definition) != DLUMA_STATUS_OK) {
+    host_status = dluma_game_host_context_initialize(&slot->api_host, &host_definition);
+    dluma_free(local_schema);
+    if (host_status != DLUMA_STATUS_OK) {
         dluma_mod_owner_begin_revoke(
             &slot->api_owner);
         dluma_mod_owner_finish_revoke(
@@ -3135,6 +3374,10 @@ static int dluma_lua_runtime_create_slot(const DlumaLuaMetadata* metadata)
         dluma_lua_runtime_capability_query;
     config.host.api_invoke =
         dluma_lua_runtime_api_invoke;
+    config.host.world_list_indexed = dluma_lua_runtime_world_list_indexed;
+    config.host.config_describe = dluma_lua_runtime_config_describe;
+    config.host.xui_timeline_snapshot = dluma_lua_runtime_xui_timeline_snapshot;
+    config.host.music_sensor_status = dluma_lua_runtime_music_sensor_status;
     slot->helper_script = g_dluma_lua_runtime.api.create_script(&config);
     if (!slot->helper_script ||
         !g_dluma_lua_runtime.api.load_script(slot->helper_script, source, source_size)) {
@@ -4301,12 +4544,28 @@ static void dluma_lua_runtime_refresh_api_capabilities(void)
     }
 }
 
+static int dluma_lua_runtime_sample_game_pause(void)
+{
+    int paused;
+    void* route;
+    if (!g_dluma_lua_runtime.map_generation ||
+        !g_dluma_lua_runtime.current_map[0] ||
+        dluma_frontend_level_name_is_frontend(g_dluma_lua_runtime.current_map))
+        return DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN;
+    route = dluma_engine_game_frame_route_subobject(&g_dluma.engine);
+    if (!dluma_engine_game_frame_pause_state(route, &paused))
+        return DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN;
+    return paused ? DLUMA_LUA54_UPDATE_PAUSE_PAUSED
+                  : DLUMA_LUA54_UPDATE_PAUSE_RUNNING;
+}
+
 void dluma_lua_runtime_game_thread_pump(void)
 {
     uint64_t now;
     double delta;
     unsigned int i;
     int lua_available;
+    int pause_sample;
     if (g_dluma.stop_requested || dluma_atomic_compare_exchange(&g_dluma_map_exit_active,0,0)) return;
     /* Editor playtests may migrate the serialized OnFrame route between
      * workers. Only that currently authoritative route can rebind owners;
@@ -4385,11 +4644,13 @@ void dluma_lua_runtime_game_thread_pump(void)
     dluma_lua_runtime_dispatch_config_events();
     dluma_lua_runtime_dispatch_queued_events();
     dluma_lua_runtime_dispatch_keys();
+    /* One copied exact-build observation for all Lua owners. */
+    pause_sample = dluma_lua_runtime_sample_game_pause();
     for (i = 0; i < DLUMA_LUA_RUNTIME_MAX_STATES; ++i) {
         DlumaLuaRuntimeSlot* slot = &g_dluma_lua_runtime.slots[i];
         if (slot->occupied)
             dluma_lua_runtime_dispatch_slot(slot, DLUMA_LUA54_EVENT_UPDATE,
-                                          "on_update", delta, 0);
+                                          "on_update", delta, pause_sample);
     }
     dluma_lua_runtime_publish_crash_context(now, 0);
     dluma_atomic_exchange(&g_dluma_lua_runtime.pump_active, 0);

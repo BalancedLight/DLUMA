@@ -120,6 +120,15 @@ assert.strictEqual(
     API.namespaces.configuration.find(entry => entry.label === 'get').signature,
     'dluma.configuration.get(key) -> scalar|nil, error?');
 assert.strictEqual(
+    API.namespaces.std.find(entry => entry.label === 'player_within_marker').signature,
+    'dluma.std.player_within_marker(name, radius, vertical_tolerance[, expected_class]) -> boolean|nil, error?');
+assert.strictEqual(
+    API.namespaces.std.find(entry => entry.label === 'periodic_choice').permission,
+    'game.read');
+assert.strictEqual(
+    API.namespaces.std.find(entry => entry.label === 'watch_marker_range').signature,
+    'dluma.std.watch_marker_range(options) -> handle|nil, error?');
+assert.strictEqual(
     API.namespaces.quests.find(entry => entry.label === 'start').status,
     'removed');
 assert.strictEqual(

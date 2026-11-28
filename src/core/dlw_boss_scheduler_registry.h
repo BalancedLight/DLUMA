@@ -17,6 +17,7 @@ typedef struct DlumaBossSchedulerRegistry {
  * The native host must invalidate it before owner destruction/reuse. Tokens
  * are unique only within this one process-lifetime registry. */
 DlumaBossSchedulerResult dluma_boss_registry_start(DlumaBossSchedulerRegistry *, uint64_t owner_key, uint64_t now_ms, uint32_t delay_random, uint64_t *token);
+DlumaBossSchedulerResult dluma_boss_registry_start_cadenced(DlumaBossSchedulerRegistry *, uint64_t owner_key, uint64_t now_ms, DlumaBossCadence, uint32_t delay_random, uint64_t *token);
 DlumaBossSchedulerResult dluma_boss_registry_tick(DlumaBossSchedulerRegistry *, uint64_t owner_key, uint64_t token, uint64_t now_ms, uint32_t choice_random, uint32_t delay_random, DlumaBossChoice *choice);
 DlumaBossSchedulerResult dluma_boss_registry_stop(DlumaBossSchedulerRegistry *, uint64_t owner_key, uint64_t token);
 #endif

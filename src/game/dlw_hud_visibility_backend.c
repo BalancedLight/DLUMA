@@ -1045,6 +1045,32 @@ int dluma_hud_visibility_backend_get_timeline(const char* screen,const char* tar
     return status;
 }
 
+static int dluma_hud_read_timeline_sample(void* user, void* element)
+{
+    DlumaHudTimelineSample* sample = (DlumaHudTimelineSample*)user;
+    /* All three existing readers use the same validated, borrowed timeline.
+     * They are leaf reads, with no setter, animation jump, or new binding. */
+    sample->playing = g_hud.animation_playing(element) != 0 ? 1u : 0u;
+    sample->time = g_hud.animation_tick(element);
+    sample->speed = g_hud.animation_speed(element);
+    return sample->time >= -FLT_MAX && sample->time <= FLT_MAX &&
+        sample->speed >= -FLT_MAX && sample->speed <= FLT_MAX;
+}
+
+int dluma_hud_visibility_backend_sample_timeline(const char* screen,
+    const char* rooted_path, DlumaHudTimelineSample* sample)
+{
+    DlumaHudTimelineSample copied = {0};
+    int status;
+    if (!sample || !g_hud.animation_playing ||
+        !g_hud.animation_tick || !g_hud.animation_speed)
+        return -2;
+    status = dluma_hud_visibility_backend_visit(screen, rooted_path,
+        "IUIElementTimeLine", dluma_hud_read_timeline_sample, &copied);
+    if (status == 1) *sample = copied;
+    return status;
+}
+
 static int dluma_hud_write_animation_speed(void* user, void* element)
 {
     const float speed = *(const float*)user;

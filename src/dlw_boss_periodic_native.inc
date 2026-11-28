@@ -244,7 +244,9 @@ static int dluma_boss_periodic_host_sample(void *owner, uint64_t *now, uint32_t 
         g_dluma_boss_borrow.generation && g_dluma_boss_borrow.generation == (unsigned int)dluma_atomic_compare_exchange(&g_dluma_boss.map_generation, 0, 0);
     dluma_boss_periodic_leave();
     if (!valid || !g_dluma_boss_borrow.random || g_dluma_boss_borrow.random(0, (BYTE *)random, sizeof(random), 2U) < 0) return 0;
-    *delay = random[0] % 20001U; *choice = random[1] & 1U;
+    /* The owning schedule reduces the raw sample into its authored range.
+     * The legacy 10..30 second range still reduces modulo 20001. */
+    *delay = random[0]; *choice = random[1] & 1U;
     *flash = (BYTE *)g_dluma_boss.module + 0x17C23A8U; *chatter = (BYTE *)g_dluma_boss.module + 0x17C2268U;
     *transition = (BYTE *)g_dluma_boss.module + 0x17C2D48U;
     return 1;

@@ -11,7 +11,10 @@ void dluma_music_sensor_lifecycle_reset(void) {}
 void dluma_music_sensor_lifecycle_leave(void) { sensor_owner = 0; }
 int dluma_music_sensor_begin_close(void) { return 1; }
 int dluma_music_sensor_drain_for_close(void) { return 1; }
-void dluma_music_sensor_tick(uint64_t now, int exclusive) { (void)now; (void)exclusive; }
+void dluma_music_sensor_tick(uint64_t now, int exclusive, uint32_t generation)
+{ (void)now; (void)exclusive; (void)generation; }
+int dluma_music_sensor_sample(uint32_t generation, DlumaMusicSensorSample* out)
+{ (void)generation; (void)out; return 0; }
 int dluma_music_sensor_has_sequence(void) { return 0; }
 int dluma_music_sensor_command(unsigned int command, unsigned int phase, unsigned int fade_ms)
 { (void)command; (void)phase; (void)fade_ms; return 0; }
@@ -44,6 +47,12 @@ static unsigned int g_bank_open_calls;
 static int g_bank_open_result;
 static DlumaMediaToken g_bank_adapter_token;
 static int g_wave_playing;
+static DlumaMediaToken g_ended_wave, g_stale_wave, g_unavailable_wave;
+static DlumaMediaToken g_last_stopped_wave;
+static unsigned int g_last_stop_fade;
+static unsigned int g_wave_state_calls;
+static int g_state_starts_transition;
+static int g_state_transition_result;
 static uint64_t g_wave_start_position;
 
 int dluma_stricmp(const char* left, const char* right)
@@ -161,7 +170,16 @@ int dluma_player_media_adapter_play(
 int dluma_player_media_adapter_wave_state(
     DlumaMediaToken wave, DlumaMediaCueState* state)
 {
-    (void)wave; state->playing = g_wave_playing ? 1U : 0U; state->position_ms = 250U;
+    ++g_wave_state_calls;
+    if (g_state_starts_transition) {
+        g_state_starts_transition = 0;
+        g_state_transition_result = dluma_media_service_begin_transition(7U, &g_reenter_level);
+    }
+    if (wave == g_stale_wave || wave == g_last_stopped_wave)
+        return DLUMA_MEDIA_RESULT_STALE;
+    if (wave == g_unavailable_wave) return DLUMA_MEDIA_RESULT_UNAVAILABLE;
+    state->playing = g_wave_playing && wave != g_ended_wave ? 1U : 0U;
+    state->position_ms = state->playing ? 250U : 0U;
     state->duration_ms = 1000U; return DLUMA_MEDIA_RESULT_SUCCESS;
 }
 int dluma_player_media_adapter_seek(DlumaMediaToken wave, DlumaMediaToken position)
@@ -172,10 +190,19 @@ int dluma_player_media_adapter_wave_filter(
     DlumaMediaToken wave, float wet, float cutoff)
 { (void)wave; (void)wet; (void)cutoff; return DLUMA_MEDIA_RESULT_SUCCESS; }
 int dluma_player_media_adapter_stop_wave(DlumaMediaToken wave)
-{ (void)wave; ++g_stop_calls; return g_stop_result; }
+{ return dluma_player_media_adapter_stop_wave_fade(wave, 0U); }
 int dluma_player_media_adapter_stop_wave_fade(
     DlumaMediaToken wave, unsigned int fade)
-{ (void)wave; (void)fade; ++g_stop_calls; return g_stop_result; }
+{
+    ++g_stop_calls;
+    if (wave == g_stale_wave || wave == g_last_stopped_wave)
+        return DLUMA_MEDIA_RESULT_STALE;
+    if (g_stop_result == DLUMA_MEDIA_RESULT_SUCCESS) {
+        g_last_stopped_wave = wave;
+        g_last_stop_fade = fade;
+    }
+    return g_stop_result;
+}
 int dluma_player_media_adapter_music_acquire(
     unsigned int fade, DlumaMediaToken* token)
 { (void)fade; *token = 500U; return DLUMA_MEDIA_RESULT_SUCCESS; }
@@ -228,16 +255,22 @@ static uint64_t open_bank(DlumaModOwner* mod_owner)
     return result.token;
 }
 
-static uint64_t play_cue(DlumaModOwner* mod_owner, uint64_t bank)
+static uint64_t play_cue_with_loop(
+    DlumaModOwner* mod_owner, uint64_t bank, unsigned int loop)
 {
     DlumaAudioCuePlayRequest request;
     DlumaTokenResult result;
     memset(&request, 0, sizeof(request)); memset(&result, 0, sizeof(result));
     request.bank_token = bank; request.cue = view("Main");
-    request.initial_gain = 1.0f; request.loop = 1U;
+    request.initial_gain = 1.0f; request.loop = loop;
     if (dluma_media_service_invoke(0, mod_owner, 6002U, &request, &result) !=
         DLUMA_STATUS_OK) return 0;
     return result.token;
+}
+
+static uint64_t play_cue(DlumaModOwner* mod_owner, uint64_t bank)
+{
+    return play_cue_with_loop(mod_owner, bank, 1U);
 }
 
 static void reset_fixture(void)
@@ -261,6 +294,11 @@ static void reset_fixture(void)
     g_bank_adapter_token = 100U;
     g_vehicle_available = 1;
     g_wave_playing = 1;
+    g_ended_wave = g_stale_wave = g_unavailable_wave = 0U;
+    g_last_stopped_wave = 0U;
+    g_last_stop_fade = g_wave_state_calls = 0U;
+    g_state_starts_transition = 0;
+    g_state_transition_result = -1;
     g_wave_start_position = 0;
     g_map_generation = 0U;
     g_session_level = 0;
@@ -322,6 +360,169 @@ static int test_cue_lifecycle_and_ownership(void)
     memset(&stop_request, 0, sizeof(stop_request)); stop_request.cue_token = wave; stop_request.fade_out_ms = 60000U;
     CHECK(dluma_media_service_invoke(0, &first, 6003U, &stop_request, &bool_result) == DLUMA_STATUS_OK);
     CHECK(dluma_media_service_invoke(0, &first, 6006U, &state_request, &state_result) == DLUMA_STATUS_STALE_HANDLE);
+    return 1;
+}
+
+static int test_exact_same_cue_stop(void)
+{
+    DlumaModOwner first = owner(1U, 1U), second = owner(2U, 1U);
+    DlumaModOwner later = owner(1U, 2U);
+    DlumaAudioCueStopRequest stop = {0};
+    DlumaTokenRequest state = {0};
+    DlumaAudioCueStateResult snapshot = {0};
+    DlumaBoolResult stopped = {0};
+    DlumaMediaToken a_handle, b_handle, c_handle;
+    uint64_t first_bank, second_bank, a, b, c;
+    reset_fixture();
+    first_bank = open_bank(&first);
+    second_bank = open_bank(&second);
+    a = play_cue(&first, first_bank);
+    a_handle = g_next_wave;
+    b = play_cue(&first, first_bank);
+    b_handle = g_next_wave;
+    c = play_cue(&second, second_bank);
+    c_handle = g_next_wave;
+    CHECK(a && b && c && a != b && b != c && a != c);
+    CHECK(a_handle != b_handle && b_handle != c_handle);
+    stop.cue_token = a;
+    stop.fade_out_ms = 173U;
+    CHECK(dluma_media_service_invoke(0, &second, 6003U, &stop, &stopped) ==
+        DLUMA_STATUS_FOREIGN_HANDLE);
+    CHECK(dluma_media_service_invoke(0, &later, 6003U, &stop, &stopped) ==
+        DLUMA_STATUS_FOREIGN_HANDLE);
+    CHECK(g_stop_calls == 0U);
+    CHECK(dluma_media_service_invoke(0, &first, 6003U, &stop, &stopped) ==
+        DLUMA_STATUS_OK && stopped.value);
+    CHECK(g_stop_calls == 1U && g_last_stopped_wave == a_handle &&
+        g_last_stop_fade == 173U);
+    CHECK(dluma_media_service_invoke(0, &first, 6003U, &stop, &stopped) ==
+        DLUMA_STATUS_STALE_HANDLE && g_stop_calls == 1U);
+    state.token = b;
+    CHECK(dluma_media_service_invoke(0, &first, 6006U, &state, &snapshot) ==
+        DLUMA_STATUS_OK && snapshot.playing);
+    state.token = c;
+    CHECK(dluma_media_service_invoke(0, &second, 6006U, &state, &snapshot) ==
+        DLUMA_STATUS_OK && snapshot.playing);
+    return 1;
+}
+
+static int test_completed_one_shot_reclaims_only_own_quota(void)
+{
+    DlumaModOwner first = owner(1U, 1U), second = owner(2U, 1U);
+    DlumaAudioCueStopRequest stop = {0};
+    DlumaTokenRequest state = {0};
+    DlumaAudioCueStateResult snapshot = {0};
+    DlumaBoolResult stopped = {0};
+    DlumaMediaToken foreign_handle;
+    uint64_t bank, foreign_bank, foreign_token, ended_token, unavailable_token;
+    uint64_t stale_token, still_playing_token, replacement;
+    unsigned int i, state_checks_before;
+    reset_fixture();
+    bank = open_bank(&first);
+    foreign_bank = open_bank(&second);
+    foreign_token = play_cue_with_loop(&second, foreign_bank, 0U);
+    foreign_handle = g_next_wave;
+    ended_token = play_cue_with_loop(&first, bank, 0U);
+    g_ended_wave = g_next_wave;
+    stale_token = play_cue_with_loop(&first, bank, 0U);
+    g_stale_wave = g_next_wave;
+    unavailable_token = play_cue_with_loop(&first, bank, 0U);
+    g_unavailable_wave = g_next_wave;
+    still_playing_token = play_cue_with_loop(&first, bank, 1U);
+    CHECK(foreign_token && ended_token && stale_token &&
+        unavailable_token && still_playing_token);
+    for (i = 4U; i < DLUMA_MEDIA_MAX_WAVES_PER_OWNER; ++i)
+        CHECK(play_cue_with_loop(&first, bank, 0U));
+    CHECK(g_wave_state_calls == 0U && g_stop_calls == 0U);
+    replacement = play_cue_with_loop(&first, bank, 0U);
+    CHECK(replacement && replacement != ended_token && replacement != stale_token);
+    CHECK(g_wave_state_calls == DLUMA_MEDIA_MAX_WAVES_PER_OWNER &&
+        g_stop_calls == 0U && g_last_stopped_wave != foreign_handle);
+    CHECK(play_cue_with_loop(&first, bank, 0U));
+    CHECK(!play_cue_with_loop(&first, bank, 0U));
+    CHECK(g_stop_calls == 0U);
+    state.token = ended_token;
+    CHECK(dluma_media_service_invoke(0, &first, 6006U, &state, &snapshot) ==
+        DLUMA_STATUS_STALE_HANDLE);
+    state.token = stale_token;
+    CHECK(dluma_media_service_invoke(0, &first, 6006U, &state, &snapshot) ==
+        DLUMA_STATUS_STALE_HANDLE);
+    state.token = unavailable_token;
+    CHECK(dluma_media_service_invoke(0, &first, 6006U, &state, &snapshot) ==
+        DLUMA_STATUS_UNAVAILABLE);
+    state.token = still_playing_token;
+    CHECK(dluma_media_service_invoke(0, &first, 6006U, &state, &snapshot) ==
+        DLUMA_STATUS_OK && snapshot.playing);
+    state.token = foreign_token;
+    CHECK(dluma_media_service_invoke(0, &second, 6006U, &state, &snapshot) ==
+        DLUMA_STATUS_OK && snapshot.playing);
+    stop.cue_token = ended_token;
+    CHECK(dluma_media_service_invoke(0, &first, 6003U, &stop, &stopped) ==
+        DLUMA_STATUS_STALE_HANDLE && g_stop_calls == 0U);
+    state_checks_before = g_wave_state_calls;
+    CHECK(dluma_media_service_begin_transition(7U, &foreign_handle));
+    g_map_generation = 8U;
+    /* No new level/manager yet: neither the old nor a new owner's play can
+       trigger the quota sweep, and the old tokens stay stale. */
+    dluma_media_service_tick(0, 0, 0.0f);
+    CHECK(!open_bank(&first));
+    CHECK(!play_cue_with_loop(&first, bank, 0U));
+    CHECK(g_wave_state_calls == state_checks_before && g_stop_calls == 0U);
+    stop.cue_token = replacement;
+    CHECK(dluma_media_service_invoke(0, &first, 6003U, &stop, &stopped) ==
+        DLUMA_STATUS_STALE_HANDLE && g_stop_calls == 0U);
+    return 1;
+}
+
+static int test_cue_retry_vetoed_by_transition_during_sweep(void)
+{
+    DlumaModOwner first = owner(1U, 1U);
+    DlumaTokenRequest state = {0};
+    DlumaAudioCueStateResult snapshot = {0};
+    DlumaMediaToken before;
+    uint64_t bank;
+    unsigned int i;
+    reset_fixture();
+    bank = open_bank(&first);
+    CHECK(bank);
+    state.token = play_cue_with_loop(&first, bank, 0U);
+    CHECK(state.token);
+    for (i = 1U; i < DLUMA_MEDIA_MAX_WAVES_PER_OWNER; ++i)
+        CHECK(play_cue_with_loop(&first, bank, 0U));
+    CHECK(!play_cue_with_loop(&first, bank, 0U) &&
+        g_wave_state_calls == DLUMA_MEDIA_MAX_WAVES_PER_OWNER);
+    g_wave_state_calls = 0U;
+    g_state_starts_transition = 1;
+    before = g_next_wave;
+    CHECK(!play_cue_with_loop(&first, bank, 0U));
+    CHECK(g_state_transition_result == 1 && g_dluma_media.transitioning);
+    CHECK(g_next_wave == before && g_wave_state_calls == 1U && g_stop_calls == 0U);
+    CHECK(dluma_media_service_invoke(0, &first, 6006U, &state, &snapshot) ==
+        DLUMA_STATUS_STALE_HANDLE);
+    CHECK(dluma_media_service_all_drained());
+    return 1;
+}
+
+static int test_retired_adapter_cue_does_not_pin_owner(void)
+{
+    DlumaModOwner first = owner(1U, 5U), second = owner(2U, 5U);
+    DlumaTokenRequest state = {0};
+    DlumaAudioCueStateResult snapshot = {0};
+    uint64_t bank, replacement_bank;
+    reset_fixture();
+    bank = open_bank(&first);
+    CHECK(bank && play_cue_with_loop(&first, bank, 0U));
+    g_stale_wave = g_next_wave;
+    replacement_bank = open_bank(&second);
+    CHECK(replacement_bank);
+    state.token = play_cue_with_loop(&second, replacement_bank, 0U);
+    CHECK(state.token);
+    CHECK(dluma_media_service_revoke_owner(first.owner_id, first.generation));
+    CHECK(!g_dluma_media.retained && g_stop_calls == 1U);
+    CHECK(dluma_media_service_invoke(0, &second, 6006U, &state, &snapshot) ==
+        DLUMA_STATUS_OK && snapshot.playing);
+    CHECK(dluma_media_service_revoke_owner(second.owner_id, second.generation));
+    CHECK(dluma_media_service_all_drained());
     return 1;
 }
 
@@ -554,6 +755,14 @@ int main(void)
     ++passed; puts("[PASS] transition drain, gate, and retry");
     if (!test_sequence_end_to_end()) return 1;
     ++passed; puts("[PASS] music sequence API, contention, interruption, and owner drain");
+    if (!test_exact_same_cue_stop()) return 1;
+    ++passed; puts("[PASS] exact same-cue stop within and across owners, with no foreign stop");
+    if (!test_completed_one_shot_reclaims_only_own_quota()) return 1;
+    ++passed; puts("[PASS] finished one-shots release own quota, unknown/live remain, stale/no-map blocked");
+    if (!test_cue_retry_vetoed_by_transition_during_sweep()) return 1;
+    ++passed; puts("[PASS] transition during quota sweep vetoes play and retires old tokens");
+    if (!test_retired_adapter_cue_does_not_pin_owner()) return 1;
+    ++passed; puts("[PASS] adapter-stale cue does not pin owner retirement or affect another owner");
     printf("media service fake cases passed: %u\n", passed);
     return 0;
 }

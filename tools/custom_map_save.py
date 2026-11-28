@@ -19,6 +19,8 @@ import sys
 import threading
 import time
 import uuid
+import xml.etree.ElementTree as ET
+from typing import Callable
 
 
 SAFE_MAP = re.compile(r"[a-z0-9_-]{1,64}", re.ASCII)
@@ -118,7 +120,9 @@ def stages(raw: bytes) -> list[tuple[str, str, str]]:
     return rows
 
 
-def map_content(project: Path, name: str) -> tuple[bytes, list[tuple[str, str, str]]]:
+def _map_content(
+    project: Path, name: str, visit_quest: Callable[[Path, bytes], None] | None = None
+) -> tuple[bytes, list[tuple[str, str, str]]]:
     if not SAFE_MAP.fullmatch(name):
         raise ValueError("Invalid map name")
     plain_path(project / "data" / "maps" / name / (name + ".map"))
@@ -138,7 +142,120 @@ def map_content(project: Path, name: str) -> tuple[bytes, list[tuple[str, str, s
         data = bounded_read(plain_path(path), min(remaining, MAP_BYTES_LIMIT))
         remaining -= len(data)
         fields.extend((filename, hashlib.sha256(data).hexdigest()))
+        if visit_quest is not None:
+            visit_quest(path, data)
     return fields_hash("DLUMA_CHAPTER_CONTENT_V1", fields), stages(invoke)
+
+
+def map_content(project: Path, name: str) -> tuple[bytes, list[tuple[str, str, str]]]:
+    return _map_content(project, name)
+
+
+@dataclass(frozen=True)
+class ChapterPreflightRow:
+    stage_index: int
+    checkpoint: str
+    quest: str
+    entry_phase: str
+    save_phases: tuple[str, ...]
+
+
+def _chapter_arguments(arguments: dict) -> str:
+    def valid_text(value, *, empty: bool) -> bool:
+        return (isinstance(value, str) and (empty or bool(value))
+                and len(value.encode("utf-8")) <= 128
+                and not any(ord(c) < 32 or ord(c) == 127 for c in value))
+
+    if (arguments.keys() - {"checkpoint", "chapter"}
+            or not valid_text(arguments.get("checkpoint"), empty=False)
+            or not valid_text(arguments.get("chapter", ""), empty=True)):
+        raise ValueError("invalid checkpoint arguments: use checkpoint and optional chapter text")
+    return arguments["checkpoint"]
+
+
+def preflight_chapters(project: Path, name: str) -> list[ChapterPreflightRow]:
+    """Check authored bookmark-to-entry interop without accessing saves or Player."""
+    if __package__:
+        from . import dluma_quest_phase_authoring as authoring
+    else:
+        import dluma_quest_phase_authoring as authoring
+
+    project = plain_path(project)
+    quests: dict[str, list[dict[str, int]]] = {}
+    markers: list[tuple[str, str, str]] = []
+    paired: set[Path] = set()
+
+    def visit(path: Path, data: bytes) -> None:
+        sidecar = authoring.sidecar_path_for(path)
+        if os.path.lexists(sidecar):
+            paired.add(sidecar)
+            try:
+                document = authoring.validate_sidecar(
+                    sidecar_path=sidecar, output_path=path, project_root=project)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"{sidecar.name}: {exc}") from exc
+            if hashlib.sha256(data).hexdigest() != document["output"]["sha256"].lower():
+                raise ValueError(f"{path.name}: compiled XML changed during preflight")
+            directives = []
+            routes = []
+            for binding in document["bindings"]:
+                if (binding["runtime_kind"], binding["provider_mod"], binding["handler"]) != (
+                        "mod", "dluma.chapters", "save"):
+                    continue
+                arguments = binding["arguments"]
+                key = _chapter_arguments(arguments)
+                directives.append(authoring.Directive(
+                    binding["source_line"], "mod", binding["phase"], "dluma.chapters", "save",
+                    binding["contract_id"], arguments, b"", binding["wait"], binding["completion"]))
+                routes.append((key, binding["quest"], binding["phase"]))
+            for (_, found_quest), (_, declared_quest, phase) in zip(
+                    authoring.match_directives_to_xml(directives, data) if directives else (),
+                    routes, strict=True):
+                if found_quest != declared_quest:
+                    raise ValueError(f"{path.name}: save phase {phase!r} is bound to the wrong quest")
+            markers.extend(routes)
+        try:
+            xml = ET.fromstring(data)
+        except ET.ParseError as exc:
+            raise ValueError(f"{path.name}: malformed compiled quest XML: {exc}") from exc
+        for quest in xml.iter("Quest"):
+            qid = quest.get("name")
+            if not qid:
+                continue
+            phases: dict[str, int] = {}
+            for phase in quest.iter("Phase"):
+                pid = phase.get("name")
+                if pid:
+                    phases[pid] = phases.get(pid, 0) + 1
+            quests.setdefault(qid, []).append(phases)
+
+    _, rows = _map_content(project, name, visit)
+    directory = project / "data" / "quests" / name
+    for path in sorted(directory.glob("*_quest.dlumaq.json")):
+        if path not in paired:
+            raise ValueError(f"{path.name}: no matching compiled quest XML")
+    by_key = {key: (quest, phase) for key, quest, phase in rows}
+    for key, (quest, phase) in by_key.items():
+        candidates = quests.get(quest, [])
+        if len(candidates) != 1 or candidates[0].get(phase, 0) != 1:
+            raise ValueError(f"QuestStage {key!r}: restart phase {quest}/{phase} must resolve exactly once")
+    reached: dict[str, list[str]] = {}
+    for key, quest, phase in markers:
+        # The runtime observes a quest/phase identity, not a file offset.
+        candidates = quests.get(quest, [])
+        if len(candidates) != 1 or candidates[0].get(phase, 0) != 1:
+            raise ValueError(f"{quest}/{phase}: save marker must resolve exactly once")
+        entry = by_key.get(key)
+        if entry is None:
+            raise ValueError(f"{quest}/{phase}: {key!r} has no matching QuestStage")
+        if entry[0] != quest:
+            raise ValueError(f"{quest}/{phase}: QuestStage {key!r} must be in the same quest")
+        reached.setdefault(key, []).append(phase)
+    if not reached:
+        raise ValueError("no built-in save marker found; compile a call-mod to dluma.chapters:save")
+
+    return [ChapterPreflightRow(i, key, quest, phase, tuple(reached.get(key, ())))
+            for i, (key, quest, phase) in enumerate(rows)]
 
 
 def unpack_text(raw: bytes, optional: bool = False) -> str:
@@ -304,7 +421,7 @@ def launch(player: Path, loader: Path, project: Path, name: str, chapter: Chapte
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "resume"))
+    parser.add_argument("action", choices=("preflight", "status", "resume"))
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--map", required=True, dest="map_name")
     parser.add_argument("--profile", default="default", help="DLUMA save profile")
@@ -317,6 +434,12 @@ def main() -> int:
     try:
         project = plain_path(args.project)
         name = args.map_name.lower()
+        if args.action == "preflight":
+            for row in preflight_chapters(project, name):
+                markers = ", ".join(row.save_phases) or "entry only"
+                print(f"{row.stage_index}: {row.checkpoint} -> {row.quest}/{row.entry_phase} (save: {markers})")
+            print("Authored chapter wiring checked. This is not a Player or Retry test.")
+            return 0
         chapter = current_chapter(project, name, args.profile, args.slot)
         print(f"{chapter.name or chapter.checkpoint} ({chapter.quest} / {chapter.phase}, save {chapter.revision})", flush=True)
         if args.action == "resume":

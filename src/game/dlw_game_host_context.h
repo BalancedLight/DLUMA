@@ -64,6 +64,14 @@ void dluma_game_host_context_notify_config_changed(
     const char* key);
 void* dluma_game_host_context_expert_user(
     DlumaGameHostContext* context);
+/* Copies local Lua's owner-bound approved schema; never looks up a global
+ * registry entry or lends a pointer beyond the owning host's lifetime. */
+int dluma_game_host_context_copy_local_config_schema(
+    DlumaGameHostContext* context, const DlumaModOwner* owner,
+    const DlumaModConfigIdentity* expected, DlumaLuaConfigSchema* out);
+struct DlumaAppearanceDiagnosticState;
+struct DlumaAppearanceDiagnosticState* dluma_game_host_context_appearance_diagnostics(
+    DlumaGameHostContext* context, const DlumaModOwner* owner);
 
 void dluma_game_host_context_prepare_capabilities(
     DlumaGameHostContext* context,

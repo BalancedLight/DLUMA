@@ -19,6 +19,11 @@ typedef enum DlumaHudTimelineProperty {
     DLUMA_HUD_TIMELINE_TIME,
     DLUMA_HUD_TIMELINE_SPEED
 } DlumaHudTimelineProperty;
+typedef struct DlumaHudTimelineSample {
+    uint32_t playing;
+    float time;
+    float speed;
+} DlumaHudTimelineSample;
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -31,6 +36,8 @@ int dluma_hud_visibility_backend_get_opacity(const char* screen, const char* tar
     float* opacity);
 int dluma_hud_visibility_backend_get_timeline(const char* screen,const char* target,
     DlumaHudTimelineProperty property,float* value);
+int dluma_hud_visibility_backend_sample_timeline(const char* screen,
+    const char* rooted_path, DlumaHudTimelineSample* sample);
 int dluma_hud_visibility_backend_set_animation_speed(const char* screen,
     const char* target, float speed);
 int dluma_hud_visibility_backend_get_vector(const char* screen, const char* target,

@@ -70,7 +70,16 @@ values. Lua returns the corresponding `err.code` on a failed operation.
 
 The API can also return ordinary loader errors for permission, capability,
 thread, or buffer failures. The setter logs the requested key when valid, the
-outcome, and the numeric reason in the DLUMA runtime log.
+outcome, and the numeric reason in the DLUMA runtime log. For scoped project
+and map Lua, the log keeps the first ordinary refusal per case-sensitive
+character, outfit and reason, then suppresses identical repeats in that
+owner and map generation. The last eight different entries are remembered; a
+new key always logs, even at capacity. Invalid, unprintable keys are logged
+without their raw values, as before. New maps and reloaded owners start a new
+history. Each Lua call still returns its own error. Successful selections,
+`uncertain` outcomes, explicit `dluma.log` calls, and other API scopes are
+unchanged. This affects only diagnostics; handle `err.retryable` and don't
+turn a nonretryable refusal into an update loop.
 
 The [disposable probe](../../../examples/appearance-probe/README.md) includes
 quest actions that use the existing `call-mod` bridge. Put the phase name

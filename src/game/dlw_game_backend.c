@@ -729,8 +729,10 @@ static DlumaStatus dluma_game_backend_invoke(
             operation_id, request, result);
     case 3013U:
     case 3014U:
+        return dluma_player_appearance_invoke(owner, operation_id, request, result, NULL);
     case 3015U:
-        return dluma_player_appearance_invoke(owner, operation_id, request, result);
+        return dluma_player_appearance_invoke(owner, operation_id, request, result,
+            dluma_game_host_context_appearance_diagnostics((DlumaGameHostContext*)user, owner));
     case 4002U:
         return dluma_game_sensor_inside(
             owner,

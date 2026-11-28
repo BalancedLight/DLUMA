@@ -107,5 +107,32 @@ int main(void)
     dluma_boss_actions_on_map_generation_changed(2);
     start->vtable->execute(start); assert(!start->periodic_token);
     start->vtable->destroy(start, 1);
+    {
+        Argument max = { NULL, "1.25", NULL }, min = { &max, "1.25", NULL };
+        const unsigned int before = effects;
+        g_dluma_boss.map_generation = 1;
+        c.next = &min;
+        start = make_instruction("DLUMAPeriodicChoiceStart", 5, &a, NULL);
+        assert(start && start->valid); setup(&one, start);
+        fake_now = g_dluma_boss_active_ms = 200000;
+        start->vtable->execute(start); assert(start->periodic_token);
+        dluma_boss_clock_observe(300000, 1);
+        dluma_boss_clock_observe(300500, 1);
+        dluma_boss_clock_observe(300516, 0);
+        dluma_boss_clock_observe(350000, 0);
+        fake_now = g_dluma_boss_active_ms;
+        dluma_boss_periodic_native_update(&one.boss);
+        assert(fake_now == 200500 && effects == before);
+        dluma_boss_clock_observe(360000, 1); /* resume, no elapsed pause */
+        dluma_boss_periodic_native_update(&one.boss); assert(effects == before);
+        dluma_boss_clock_observe(360749, 1);
+        fake_now = g_dluma_boss_active_ms;
+        dluma_boss_periodic_native_update(&one.boss); assert(effects == before);
+        dluma_boss_clock_observe(360750, 1);
+        fake_now = g_dluma_boss_active_ms;
+        dluma_boss_periodic_native_update(&one.boss); assert(effects == before + 1);
+        dluma_boss_periodic_native_update(&one.boss); assert(effects == before + 1);
+        start->vtable->destroy(start, 1);
+    }
     puts("PASS: boss periodic native effects"); return 0;
 }

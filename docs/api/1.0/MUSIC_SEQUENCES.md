@@ -50,6 +50,34 @@ When the native `musicmanager` debug page is open, the DLUMA row shows the
 active sensor phase, playback state, and cue. The stock section continues to
 show the engine's wanted category, forced type, and three native music slots.
 
+## Check the named cue in a copied bank
+
+Run this from the DLUMA source directory with the bank files that the
+project is intended to load and the exact cue strings from its Music calls:
+
+```powershell
+python tools/check_music_cue.py --bank "D:\MapCopy\Encounter.csb" --cue "EncounterLoop.ogg"
+```
+
+Repeat `--bank` or `--cue` to inspect multiple known inputs. The read-only
+report gives each bank's SHA-256 and each matching cue's stored spelling
+and duration metadata. It mirrors the sensor's probe order: try the
+authored name first, then strip a final `.ogg` if that probe fails.
+An exact candidate is not proof of an active sound; a case-only match
+or duplicate across supplied banks is flagged instead of assuming
+which asset Player would resolve. An unrecognized bank format is
+reported as unverifiable, not as a missing cue. The tool accepts the
+bounded CSB/FSB5 inventory shape used by the loader's bank validator,
+not arbitrary stock bank formats.
+
+This authoring check describes the existing `sensor-music` path: the
+qualified Player music manager submits a 2D cue to the fixed music route.
+It does not test positional/SFX playback, the active bank mount, matching
+Player build, or audibility. In Player, **waiting for stock selector**
+is distinct from a missing cue: check the selected stock preset and
+wanted/forced category and whether another sequence owns music. Verify
+`music_sensor_missing_main` separately from the selector state.
+
 ## Define a sequence through the API
 
 The `audio.music_sequence` capability requires the Player's companion cue
@@ -161,6 +189,8 @@ Running this music handler from compiled quest data remains unverified.
 
 The stock sensor path is gated to the exact DevTools Player build. The Lua
 and native example below the authoring section uses API-defined presets.
+To diagnose an existing sensor sequence from Lua, see
+[Sensor music status](SENSOR_MUSIC_STATUS.md).
 Starting an SCR-defined preset by name from those APIs remains pending.
 The stock `NoBlockingByEvents()` flag belongs to the game's day/night selection logic.
 It bypasses the selector's audio-effect, safe-zone, dialog, and threat blocking

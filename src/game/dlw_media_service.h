@@ -1,6 +1,8 @@
 #ifndef DLUMA_MEDIA_SERVICE_H
 #define DLUMA_MEDIA_SERVICE_H
 
+#include "../core/dlw_music_sensor_sample.h"
+
 #include "dlw_game_host_context.h"
 
 #ifdef __cplusplus
@@ -11,6 +13,7 @@ void dluma_media_service_start(void);
 void dluma_media_service_bind(
     HMODULE original_gamedll,
     void* game_script_manager);
+int dluma_media_service_sensor_sample(uint32_t map_generation, DlumaMusicSensorSample* out);
 void dluma_media_service_tick(
     void* game_subobject,
     void* observed_level,

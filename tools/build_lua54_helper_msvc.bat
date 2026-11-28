@@ -29,6 +29,8 @@ if /I "%DLUMA_LUA_CONFIG%"=="Debug" (
   set "DLUMA_LUA_PDBFLAGS=/Fd"%DLUMA_LUA_OBJ%\vc140.pdb""
   set "DLUMA_LUA_LINKFLAGS=/debug"
 )
+python tools\generate_lua54_stdlib.py --check || exit /b 1
+
 if exist "%DLUMA_LUA_OBJ%" rmdir /S /Q "%DLUMA_LUA_OBJ%"
 mkdir "%DLUMA_LUA_OBJ%" || exit /b 1
 if not exist "%DLUMA_LUA_OUT%" mkdir "%DLUMA_LUA_OUT%"

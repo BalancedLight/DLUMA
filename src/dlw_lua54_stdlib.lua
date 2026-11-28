@@ -1,0 +1,993 @@
+local function error_of(code, message, capability, permission, object_name, retryable)
+  return nil, { code=code, message=message, capability=capability or '', permission=permission or '', object_name=object_name or '', retryable=retryable == true }
+end
+local function finite(value) return type(value) == 'number' and value == value and value ~= math.huge and value ~= -math.huge end
+local random_state = dluma._source_fingerprint() % 2147483647; if random_state == 0 then random_state=1 end
+local rule_every = dluma._rule_every
+local function random_unit() random_state=(random_state*1103515245+12345)%2147483648; return random_state/2147483648 end
+local function predicate(value, name)
+  if type(value) ~= 'function' then return nil, error_of('invalid_predicate', (name or 'predicate') .. ' must be a function', 'lua.runtime') end
+  return value
+end
+local function run(predicate_fn)
+  local ok, value, problem = pcall(predicate_fn)
+  if not ok then return error_of('predicate_failed', tostring(value), 'lua.runtime', '', '', true) end
+  if value == nil then return nil, problem or { code='predicate_failed', message='predicate returned nil', capability='lua.runtime', retryable=true } end
+  if type(value) ~= 'boolean' then return error_of('invalid_predicate_result', 'predicate must return true, false, or nil, error', 'lua.runtime') end
+  return value
+end
+local cond = {}
+function cond.true_() return function() return true end end
+function cond.false_() return function() return false end end
+function cond.all(...)
+  local values={...}; for i=1,#values do local _,e=predicate(values[i], 'all predicate'); if e then error(e.message, 2) end end
+  return function() for i=1,#values do local v,e=run(values[i]); if v == nil then return nil,e end; if not v then return false end end; return true end
+end
+function cond.any(...)
+  local values={...}; for i=1,#values do local _,e=predicate(values[i], 'any predicate'); if e then error(e.message, 2) end end
+  return function() for i=1,#values do local v,e=run(values[i]); if v == nil then return nil,e end; if v then return true end end; return false end
+end
+function cond.not_(value)
+  local fn,e=predicate(value); if not fn then error(e.message, 2) end
+  return function() local v,problem=run(fn); if v == nil then return nil,problem end; return not v end
+end
+function cond.inside_sensor(name)
+  if type(name) ~= 'string' or name == '' then error('inside_sensor requires an exact name', 2) end
+  return function() local v,e=dluma.events.sensor.is_inside(name); if v == nil then return nil,e end; return v == true end
+end
+function cond.object_enabled(value)
+  return function()
+    local object,err=value,nil
+    if type(value) == 'string' then object,err=dluma.world.find(value) end
+    if not object then return nil,err end
+    local enabled,problem=object:is_enabled(); if enabled == nil then return nil,problem end; return enabled == true
+  end
+end
+local function health_fraction(value)
+  if not finite(value) or value < 0 or value > 1 then error('health fraction must be finite and in 0..1', 3) end
+end
+local function player_ratio()
+  local player,err=dluma.player.local_player(); if not player then return nil,err end
+  local health,problem=player:health(); if health == nil then return nil,problem end
+  local maximum,maximum_problem=player:max_health(); if maximum == nil then return nil,maximum_problem end
+  if not finite(maximum) or maximum <= 0 then return error_of('invalid_max_health','player maximum health is invalid','player.vitals','player.read') end
+  return health/maximum
+end
+function cond.player_health_below(value) health_fraction(value); return function() local r,e=player_ratio(); if r==nil then return nil,e end; return r < value end end
+function cond.player_health_above(value) health_fraction(value); return function() local r,e=player_ratio(); if r==nil then return nil,e end; return r > value end end
+function cond.player_health_between(low, high) health_fraction(low); health_fraction(high); if low > high then error('minimum health fraction exceeds maximum', 2) end; return function() local r,e=player_ratio(); if r==nil then return nil,e end; return r >= low and r <= high end end
+function cond.storage_equals(key, expected)
+  if type(key) ~= 'string' or key == '' or (type(expected) ~= 'string' and type(expected) ~= 'number' and type(expected) ~= 'boolean') then error('storage_equals requires a key and scalar', 2) end
+  return function() local v,e=dluma.storage.get(key); if v == nil and e then return nil,e end; return v == expected end
+end
+function cond.elapsed(seconds, options)
+  if not finite(seconds) or seconds < 0 then error('elapsed seconds must be finite and nonnegative', 2) end
+  options=options or {}; if type(options) ~= 'table' then error('elapsed options must be a table', 2) end
+  if options.restart ~= nil and type(options.restart)~='boolean' then error('elapsed restart must be boolean',2) end
+  local random_add=options.random_add or 0; if not finite(random_add) or random_add < 0 or random_add > 3600 then error('elapsed random_add must be finite and in 0..3600 seconds',2) end
+  local started,threshold=nil,nil; local restart=options.restart == true
+  return function() local now=dluma.clock.monotonic_ms(); if not started then started=now; threshold=seconds+random_unit()*random_add; return threshold==0 end; if now-started <= threshold*1000 then return false end; if restart then started=nil; threshold=nil end; return true end
+end
+local function endpoint_position(value)
+  local endpoint,err=value,nil
+  if type(value) == 'string' then endpoint,err=dluma.world.find(value) end
+  if not endpoint then return nil,err end
+  local pos,problem=endpoint:position(); if not pos then return nil,problem end
+  return pos
+end
+local function endpoint_direction(value)
+  local endpoint,err=value,nil
+  if type(value) == 'string' then endpoint,err=dluma.world.find(value) end
+  if not endpoint then return nil,err end
+  local direction,problem
+  if type(endpoint.body_direction)=='function' then direction,problem=endpoint:body_direction() else direction,problem=endpoint:forward_direction() end
+  if not direction then return nil,problem end
+  local length=math.sqrt(direction.x*direction.x+direction.y*direction.y+direction.z*direction.z); if not finite(length) or length<0.0001 then return error_of('invalid_forward_direction','endpoint forward direction is invalid','world.position') end
+  return {x=direction.x/length,y=direction.y/length,z=direction.z/length}
+end
+function cond.distance(left, right, options)
+  options=options or {}; local relation=options.relation or 'less'; local target=options.distance; local dimensions=options.dimensions or 3; local epsilon=options.epsilon or 0
+  if not finite(target) or target < 0 or not finite(epsilon) or epsilon < 0 or epsilon > 100000 or (dimensions ~= 1 and dimensions ~= 2 and dimensions ~= 3) then error('invalid distance options', 2) end
+  if relation ~= 'less' and relation ~= 'less_equal' and relation ~= 'greater' and relation ~= 'greater_equal' and relation ~= 'equal' then error('unknown distance relation', 2) end
+  return function() local a,e=endpoint_position(left); if not a then return nil,e end; local b,problem=endpoint_position(right); if not b then return nil,problem end; local dx,dy,dz=b.x-a.x,b.y-a.y,b.z-a.z; local value; if dimensions==3 then value=math.sqrt(dx*dx+dy*dy+dz*dz) elseif dimensions==2 then value=math.sqrt(dx*dx+dz*dz) else local forward,forward_problem=endpoint_direction(left); if not forward then return nil,forward_problem end; value=dx*forward.x+dy*forward.y+dz*forward.z end; if relation=='less' then return value < target elseif relation=='less_equal' then return value <= target elseif relation=='greater' then return value > target elseif relation=='greater_equal' then return value >= target else return math.abs(value-target) <= epsilon end end
+end
+local active_mod, flow_tokens, watch_tokens = nil, {}, {}
+-- Retry an author-owned ready check on the existing game-frame timer.
+local readiness_generation,pending_readiness=dluma._readiness_generation,{}
+local function wait_ready(context,probe,on_ready,options)
+  local function invalid()
+    return error_of('invalid_readiness_request','expected two callbacks and finite interval/timeout options','core.timers')
+  end
+  local mod=active_mod
+  if type(context)~='table' or not mod then
+    return error_of('invalid_readiness_context','pass the current map callback context','core.timers')
+  end
+  local map,project,generation=context.map,context.project,context.map_generation
+  if type(map)~='string' or map=='' or type(project)~='string' or
+     not finite(generation) or generation%1~=0 or generation<1 or generation>4294967295 or
+     readiness_generation()~=generation or dluma.current_map()~=map or (dluma.current_project() or '')~=project then
+    return error_of('invalid_readiness_context','pass the current map callback context','core.timers')
+  end
+  if type(probe)~='function' or type(on_ready)~='function' then return invalid() end
+  if options==nil then options={} end
+  if type(options)~='table' then return invalid() end
+  for key in next,options do
+    if key~='interval' and key~='timeout' and key~='on_error' then return invalid() end
+  end
+  local interval,timeout,on_error=options.interval,options.timeout,options.on_error
+  if interval==nil then interval=0.1 end
+  if timeout==nil then timeout=5 end
+  if not finite(interval) or interval<0.05 or interval>5 or not finite(timeout)
+     or timeout<=interval or timeout>120 or (on_error~=nil and type(on_error)~='function') then return invalid() end
+  local deadline=dluma.clock.monotonic_ms()+timeout*1000
+  -- A budget-limited unload callback can be skipped; release requests
+  -- from departed scopes before they can take the new owner's quota.
+  for retire in next,pending_readiness do retire(map,project,generation) end
+  local state,token,unload,retire='pending',nil,nil,nil
+  local function finish(result)
+    if state~='pending' then return false end
+    state=result
+    if retire then pending_readiness[retire]=nil end
+    if token then dluma.timer.cancel(token); token=nil end
+    if unload then mod:off(unload); unload=nil end
+    return true
+  end
+  retire=function(current_map,current_project,current_generation)
+    if current_map~=map or current_project~=project or current_generation~=generation then finish('scope_ended') end
+  end
+  local function refresh_scope()
+    retire(dluma.current_map(),dluma.current_project() or '',readiness_generation())
+  end
+  local function fail(context,result,problem)
+    if finish(result) and on_error then on_error(context,problem) end
+  end
+  local function tick(current)
+    retire(current.map,current.project,readiness_generation())
+    if state~='pending' then return end
+    if dluma.clock.monotonic_ms()>=deadline then
+      local _,problem=error_of('readiness_timeout','the readiness deadline elapsed','core.timers')
+      fail(current,'timed_out',problem); return
+    end
+    local ok,value,problem=pcall(probe,current)
+    if not ok or (problem~=nil and type(problem)~='table') then
+      local _,failure=error_of('readiness_probe_failed','the readiness probe threw or returned an invalid error','core.timers')
+      fail(current,'failed',failure); return
+    end
+    if problem~=nil then
+      if problem.retryable~=true then fail(current,'failed',problem) end
+      return
+    end
+    if value~=nil and value~=false and finish('ready') then on_ready(current,value) end
+  end
+  local e
+  token,e=dluma.timer.every(interval,tick)
+  if not token then return nil,e end
+  unload,e=mod:on_map_unload(function() finish('scope_ended') end)
+  if not unload then finish('failed'); return nil,e end
+  pending_readiness[retire]=true
+  return {status=function() refresh_scope(); return state end,
+          cancel=function() refresh_scope(); return finish('cancelled') end}
+end
+local flow = {}
+local max_active_flows, max_pending_steps = 8, 16
+local active_flow_count, pending_step_count, next_flow_id = 0, 0, 0
+local script_random_seed = random_state
+local function scalar(value) return type(value)=='string' or type(value)=='number' or type(value)=='boolean' end
+local function flow_step(kind, fields) fields=fields or {}; fields.kind=kind; return fields end
+function flow.wait(seconds) if not finite(seconds) or seconds<0 then error('wait seconds must be finite and nonnegative',2) end; return flow_step('wait',{delay=seconds,waits=true}) end
+function flow.enable(names, enabled, options) if type(names)~='table' or #names==0 or type(enabled)~='boolean' then error('enable requires a nonempty name list and a boolean',2) end; for i=1,#names do if type(names[i])~='string' or names[i]=='' then error('enable names must be exact strings',2) end end; return flow_step('enable',{names=names,enabled=enabled,options=options}) end
+function flow.run_chain(name) if type(name)~='string' or name=='' then error('run_chain requires an exact name',2) end; return flow_step('run_chain',{name=name}) end
+function flow.subtitle(text,duration,force) if type(text)~='string' or not finite(duration) or duration<0 then error('subtitle requires text and finite duration',2) end; return flow_step('subtitle',{text=text,duration=duration,force=force==true}) end
+function flow.radio_dialog(speaker,group) if type(speaker)~='string' or type(group)~='string' or speaker=='' or group=='' then error('radio_dialog requires speaker and group',2) end; return flow_step('radio_dialog',{speaker=speaker,group=group}) end
+function flow.storage_set(key,value) if type(key)~='string' or key=='' or not scalar(value) then error('storage_set requires key and scalar',2) end; return flow_step('storage_set',{key=key,value=value}) end
+function flow.quest_start(id) if type(id)~='string' or id=='' then error('quest_start requires an id',2) end; return flow_step('quest_start',{id=id}) end
+function flow.quest_advance(id,phase) if type(id)~='string' or type(phase)~='string' or id=='' or phase=='' then error('quest_advance requires id and phase',2) end; return flow_step('quest_advance',{id=id,phase=phase}) end
+function flow.call(fn) if type(fn)~='function' then error('flow.call requires a function',2) end; return flow_step('call',{fn=fn}) end
+function flow.nested(sequence) if type(sequence)~='table' or type(sequence.start)~='function' or type(sequence.cancel)~='function' then error('nested requires a flow sequence',2) end; return flow_step('nested',{sequence=sequence}) end
+function flow.random(steps,options) if type(steps)~='table' or #steps==0 then error('random requires nonempty steps',2) end; options=options or {}; if type(options)~='table' then error('random options must be a table',2) end; return flow_step('random',{steps=steps,no_repeat=options.no_repeat==true}) end
+local function validate_step(step)
+  if type(step)~='table' or type(step.kind)~='string' then return error_of('flow_step_invalid','every flow step must be a typed constructor result','lua.runtime') end
+  if step.when and type(step.when)~='function' then return error_of('flow_step_when_invalid','step when must be a predicate','lua.runtime') end
+  if step.delay~=nil and (not finite(step.delay) or step.delay<0) then return error_of('flow_delay_invalid','step delay must be finite and nonnegative','lua.runtime') end
+  if step.waits~=nil and type(step.waits)~='boolean' then return error_of('flow_waits_invalid','step waits must be boolean','lua.runtime') end
+  if step.timeout~=nil and (not finite(step.timeout) or step.timeout<0 or step.timeout>3600) then return error_of('flow_timeout_invalid','step timeout must be finite and in 0..3600 seconds','lua.runtime') end
+  if step.on_error and step.on_error~='stop' and step.on_error~='continue' then return error_of('flow_error_policy_invalid','step on_error must be stop or continue','lua.runtime') end
+  if step.kind=='random' then for i=1,#step.steps do local ok,e=validate_step(step.steps[i]); if not ok then return ok,e end end end
+  return true
+end
+local sequence_methods = {}
+local function flow_context(sequence) return {flow_token=sequence.token, sequence_id=sequence.sequence_id} end
+local function remove_pending(sequence, token)
+  for i=1,#sequence.pending do if sequence.pending[i]==token then sequence.pending[i]=sequence.pending[#sequence.pending]; sequence.pending[#sequence.pending]=nil; if pending_step_count>0 then pending_step_count=pending_step_count-1 end; return end end
+end
+local function flow_error(sequence, problem, step)
+  local policy=(step and step.on_error) or sequence.options.on_error or 'stop'
+  if policy=='continue' then return true end
+  sequence:cancel(problem and problem.code or 'flow_error'); return false
+end
+local function advance(sequence) sequence.active_step=nil; sequence.index=sequence.index+1 end
+local function call_step(sequence, step)
+  if step.kind=='wait' then return true,'wait' end
+  if step.kind=='enable' then return dluma.world.set_enabled_many(step.names,step.enabled,step.options) end
+  if step.kind=='run_chain' then return dluma.actions.run_chain(step.name) end
+  if step.kind=='subtitle' then return dluma.ui.send_subtitle(step.text,step.duration,step.force) end
+  if step.kind=='radio_dialog' then return dluma.audio.play_radio_dialog(step.speaker,step.group) end
+  if step.kind=='storage_set' then return dluma.storage.set(step.key,step.value) end
+  if step.kind=='quest_start' then return dluma.quests.start(step.id) end
+  if step.kind=='quest_advance' then return dluma.quests.advance_to_phase(step.id,step.phase) end
+  if step.kind=='call' then local ok,v,e=pcall(step.fn,flow_context(sequence)); if not ok then return error_of('flow_call_failed',tostring(v),'lua.runtime') end; return v~=false,e end
+  if step.kind=='nested' then local token,e=step.sequence:start(); if not token then return nil,e end; sequence.waiting_child=step.sequence; sequence.waiting_step=step; sequence.waiting_deadline=step.timeout and dluma.clock.monotonic_ms()+step.timeout*1000 or nil; return true,'nested' end
+  return error_of('flow_step_invalid','unknown flow step','lua.runtime')
+end
+local function complete(sequence)
+  if not sequence.active or #sequence.pending>0 then return end; sequence.active=false; sequence.completed=true; flow_tokens[sequence.token]=nil; if sequence.token then dluma.timer.cancel(sequence.token) end; if active_flow_count>0 then active_flow_count=active_flow_count-1 end; dluma.log('info','flow_completed'); if sequence.options.on_complete then pcall(sequence.options.on_complete,flow_context(sequence)) end
+end
+function sequence_methods:cancel(reason)
+  if not self.active then return false end; self.active=false; self.cancelled=true; self.cancel_reason=reason or 'cancelled'; flow_tokens[self.token]=nil
+  if self.waiting_child and self.waiting_child.active then self.waiting_child:cancel('parent_cancelled') end
+  for i=1,#self.pending do dluma.timer.cancel(self.pending[i]); if pending_step_count>0 then pending_step_count=pending_step_count-1 end end; self.pending={}
+  if self.token then dluma.timer.cancel(self.token) end; if active_flow_count>0 then active_flow_count=active_flow_count-1 end
+  dluma.log('info','flow_cancelled'); if self.options.on_cancel then pcall(self.options.on_cancel,flow_context(self),self.cancel_reason) end; return true
+end
+function sequence_methods:start()
+  if self.active then return error_of('flow_active','flow is already active','lua.runtime') end
+  if not active_mod then return error_of('flow_mod_unavailable','declare dluma.mod before starting a flow','lua.runtime') end
+  if active_flow_count>=max_active_flows then return error_of('flow_limit','active flow limit reached','lua.runtime') end
+  self.active=true; self.completed=false; self.cancelled=false; self.index=1; self.pending={}; self.due=nil; self.due_index=0; self.waiting_child=nil; self.active_step=nil; self.finished_steps=false; self.random_last={}; next_flow_id=next_flow_id+1; self.sequence_id=next_flow_id; self.random_state=(script_random_seed+self.sequence_id*1103515245)%2147483647; if self.random_state==0 then self.random_state=1 end; active_flow_count=active_flow_count+1
+  local function tick()
+    if not self.active then return end
+    if self.options.when then local v,e=run(self.options.when); if v==nil then flow_error(self,e); return end; if not v then return end end
+    if self.waiting_child then local child=self.waiting_child; if child.active then if self.waiting_deadline and dluma.clock.monotonic_ms()>=self.waiting_deadline then child:cancel('nested_timeout'); self.waiting_child=nil; if flow_error(self,{code='nested_timeout'},self.waiting_step) then advance(self) end end; return end; self.waiting_child=nil; if child.cancelled then if flow_error(self,{code='nested_flow_cancelled'},self.waiting_step) then advance(self) end; return end; dluma.log('info','flow_step_completed'); advance(self); return end
+    if self.finished_steps then complete(self); return end
+    local step=self.active_step or self.options.steps[self.index]; if not step then self.finished_steps=true; complete(self); return end
+    if step.kind=='random' then self.random_state=(self.random_state*1103515245+12345)%2147483648; local pick=(self.random_state%#step.steps)+1; local last=self.random_last[step]; if step.no_repeat and #step.steps>1 and pick==last then pick=(pick%#step.steps)+1 end; self.random_last[step]=pick; self.active_step=step.steps[pick]; return end
+    if step.when then local v,e=run(step.when); if v==nil then if flow_error(self,e,step) then advance(self) end; return end; if not v then dluma.log('info','flow_step_skipped'); advance(self); return end end
+    local delay=step.delay or 0; if step.timeout and delay>step.timeout then if flow_error(self,{code='flow_timeout'},step) then advance(self) end; return end
+    if step.waits==false and delay>0 then if pending_step_count>=max_pending_steps then if flow_error(self,{code='flow_pending_limit'},step) then advance(self) end; return end; local pending,e; dluma.log('info','flow_step_started'); pending,e=dluma.timer.after(delay,function() remove_pending(self,pending); if self.active then local ok,problem=call_step(self,step); if ok==nil then flow_error(self,problem,step) else dluma.log('info','flow_step_completed') end; if self.active and self.finished_steps then complete(self) end end end); if not pending then if flow_error(self,e,step) then advance(self) end; return end; self.pending[#self.pending+1]=pending; pending_step_count=pending_step_count+1; advance(self); return end
+    if delay>0 and self.due_index~=self.index then self.due_index=self.index; self.due=dluma.clock.monotonic_ms()+delay*1000; return end
+    if self.due_index==self.index and dluma.clock.monotonic_ms()<self.due then return end; self.due=nil; self.due_index=0
+    dluma.log('info','flow_step_started'); local ok,detail=call_step(self,step); if ok==nil then if flow_error(self,detail,step) then advance(self) end; return end; if detail=='nested' then return end; dluma.log('info','flow_step_completed'); advance(self)
+  end
+  local token,e=rule_every(0.05,tick); if not token then self.active=false; if active_flow_count>0 then active_flow_count=active_flow_count-1 end; return nil,e end; self.token=token; flow_tokens[token]=self; dluma.log('info','flow_started'); return token
+end
+function flow.sequence(options)
+  if type(options)~='table' or type(options.steps)~='table' or #options.steps==0 then error('flow.sequence requires nonempty steps',2) end
+  if options.when and type(options.when)~='function' then error('flow when must be a predicate',2) end; if options.on_complete and type(options.on_complete)~='function' then error('flow on_complete must be a function',2) end; if options.on_cancel and type(options.on_cancel)~='function' then error('flow on_cancel must be a function',2) end
+  if options.on_error and options.on_error~='stop' and options.on_error~='continue' then error('flow on_error must be stop or continue',2) end
+  for i=1,#options.steps do local ok,e=validate_step(options.steps[i]); if not ok then error(e.message,2) end end
+  return {options=options,active=false,start=sequence_methods.start,cancel=sequence_methods.cancel}
+end
+local function track_phase(mod,context,contract)
+  local function invalid()
+    return error_of('invalid_phase_trace','expected a current map callback context and exact provider:handler contract','quests.phase_handlers','quest.phase.observe')
+  end
+  if type(context)~='table' or type(contract)~='string' or #contract>256
+     or contract:find('%c') or not contract:match('^[^:]+:[^:]+$') then return invalid() end
+  local map,project,generation=context.map,context.project,context.map_generation
+  if type(map)~='string' or map=='' or type(project)~='string'
+     or not finite(generation) or generation%1~=0 or generation<1 or generation>4294967295
+     or dluma.current_map()~=map or (dluma.current_project() or '')~=project then return invalid() end
+  local tokens,latest,status={},nil,'waiting'
+  local listening=true
+  local function stop(reason)
+    local was_listening=listening
+    if listening then listening,latest,status=false,nil,reason end
+    local failure
+    for i=#tokens,1,-1 do
+      local token=tokens[i]
+      if token then
+        local ok,problem=mod:off(token)
+        if ok or (problem and problem.code=='unknown_subscription') then tokens[i]=false
+        elseif not failure then failure=problem end
+      end
+    end
+    if failure then return nil,failure end
+    return was_listening
+  end
+  local function same(current)
+    return current.map_generation==generation and current.map==map and current.project==project
+  end
+  local function observe(current,phase)
+    if not listening then return end
+    if not same(current) then stop('scope_ended'); return end
+    if phase.contract_id~=contract or phase.map_generation~=generation then return end
+    latest={contract_id=phase.contract_id,quest_id=phase.quest_id,phase_id=phase.phase_id,
+      provider=phase.provider,handler=phase.handler,binding_hash=phase.binding_hash,
+      sequence=phase.sequence,wait=phase.wait,completion=phase.completion,
+      local_peer=phase.local_peer,runtime_kind=phase.runtime_kind,
+      shared_context=phase.shared_context,map_generation=phase.map_generation}
+    status='observed'
+  end
+  local observer,problem=mod:observe_quest_phase(contract,observe)
+  if not observer then return nil,problem end
+  tokens[1]=observer
+  local unload,e=mod:on_map_unload(function() stop('scope_ended') end)
+  if not unload then stop('cancelled'); return nil,e end
+  tokens[2]=unload
+  local load,err=mod:on_map_load(function(current) if not same(current) then stop('scope_ended') end end)
+  if not load then stop('cancelled'); return nil,err end
+  tokens[3]=load
+  return {
+    status=function() return status end,
+    latest=function()
+      if not latest then return nil end
+      local copied={}
+      for key,value in next,latest do copied[key]=value end
+      return copied
+    end,
+    cancel=function() return stop('cancelled') end
+  }
+end
+local function install_mod(mod)
+  active_mod=mod; local native_off=mod.off
+  function mod:track_phase(ctx,contract) return track_phase(mod,ctx,contract) end
+  function mod:off(token) local sequence=flow_tokens[token]; if sequence then return sequence:cancel('mod_off') end; local watch=watch_tokens[token]; if watch then watch.active=false; watch_tokens[token]=nil; dluma.log('info','watch_removed') end; return native_off(self,token) end
+  function mod:watch(predicate_fn, options)
+    local fn,e=predicate(predicate_fn); if not fn then return nil,e end; options=options or {}; if type(options) ~= 'table' then return error_of('invalid_watch_options', 'watch options must be a table', 'lua.runtime') end
+    local interval=options.interval or 0.10; if not finite(interval) or interval < 0.05 or interval > 60 then return error_of('watch_interval_invalid', 'watch interval must be 0.05..60 seconds', 'lua.runtime') end
+    local policy=options.on_error or 'pause'; if policy~='pause' and policy~='stop' and policy~='log' then return error_of('invalid_watch_error_policy','watch on_error must be pause, stop, or log','lua.runtime') end
+    for _,name in ipairs({'on_enter','on_leave','on_change'}) do if options[name] ~= nil and type(options[name]) ~= 'function' then return error_of('watch_callback_invalid',name .. ' must be a function','lua.runtime') end end
+    local watch={active=true,previous=false,initialized=false,paused=false,last_error_ms=0}; local token
+    local function fail(problem) if policy == 'stop' then dluma.log('warn','watch_error: ' .. tostring(problem and problem.code or problem)); watch.active=false; watch_tokens[token]=nil; if token then dluma.timer.cancel(token) end elseif policy == 'log' then local now=dluma.clock.monotonic_ms(); if now-watch.last_error_ms>=1000 then watch.last_error_ms=now; dluma.log('warn', 'watch_error: ' .. tostring(problem and problem.code or problem)) end else dluma.log('warn','watch_error: ' .. tostring(problem and problem.code or problem)); watch.paused=true end end
+    token,e=rule_every(interval, function() if not watch.active or watch.paused then return end; local current,problem=run(fn); if current == nil then fail(problem); return end; if not watch.initialized then watch.initialized,watch.previous=true,current; dluma.log('info','watch_baseline'); if current and options.immediate == true and options.on_enter then dluma.log('info','watch_enter'); options.on_enter({watch_token=token}) end; return end; if current ~= watch.previous then local before=watch.previous; watch.previous=current; if options.on_change then options.on_change({watch_token=token}, current, before) end; if not watch.active then return end; if current and options.on_enter then dluma.log('info','watch_enter'); options.on_enter({watch_token=token}) elseif not current and options.on_leave then dluma.log('info','watch_leave'); options.on_leave({watch_token=token}) end end end)
+    if token then watch.token=token; watch_tokens[token]=watch; dluma.log('info','watch_registered') end; return token,e
+  end
+end
+local std={ once=function(fn) local fired=false; return function(...) if fired then return nil end; fired=true; return fn(...) end end, cooldown=function(seconds,fn) if not finite(seconds) or seconds<0 or type(fn)~='function' then error('invalid cooldown',2) end; local ready=true; return function(...) if not ready then return false end; ready=false; local result=fn(...); dluma.timer.after(seconds,function() ready=true end); return result end end, all=cond.all, any=cond.any, not_=cond.not_, player_health_below=cond.player_health_below, inside_sensor=cond.inside_sensor, object_enabled=cond.object_enabled, require_object=function(name,class_name) return function() return dluma.world.find(name,class_name) end end }
+-- One bounded scalar in the caller's existing host storage namespace.
+do
+  local bank_key, header, max_slots = 'dlw.progress.slots', 'DLP1\n', 8
+  local function progress_error(code, message, slot, retryable)
+    return error_of(code, message, 'storage.mod', 'storage.mod', slot, retryable)
+  end
+  local function valid_slot(id)
+    return type(id)=='string' and #id<=32 and id:match('^[a-z0-9][a-z0-9_-]*$')~=nil
+  end
+  local function bad_slot()
+    return progress_error('invalid_progress_slot', 'slot must be 1..32 lowercase letters, digits, _ or - and start with a letter or digit')
+  end
+  local function valid_text(text, limit)
+    return type(text)=='string' and #text<=limit and not text:find('\0',1,true) and utf8.len(text)~=nil
+  end
+  local function valid_record(version, checkpoint, data)
+    return finite(version) and version>=1 and version<=2147483647 and version%1==0
+      and valid_text(checkpoint,64) and checkpoint~='' and not checkpoint:find('%c')
+      and valid_text(data,1024)
+  end
+  local function corrupt()
+    return progress_error('progress_corrupt','stored progress is malformed; no slot was changed')
+  end
+  local function read_bank()
+    local scope=dluma.script_scope()
+    if scope~='project' and scope~='map' then
+      return progress_error('progress_scope_not_supported','progress slots require project or map scope')
+    end
+    local project=dluma.current_project()
+    if type(project)~='string' or project=='' then
+      return progress_error('progress_project_unavailable','wait for the Workshop project context',nil,true)
+    end
+    local raw,e=dluma.storage.get(bank_key)
+    if e then return nil,e end
+    if raw==nil then return {},{} end
+    if type(raw)~='string' or #raw>10000 then return corrupt() end
+    if raw:sub(1,#header)~=header then
+      if raw:match('^DLP[0-9]+\n') then
+        return progress_error('progress_format_unsupported','stored progress uses a different format; no slot was changed')
+      end
+      return corrupt()
+    end
+    local count=raw:byte(#header+1)
+    if not count or count<48 or count>48+max_slots or raw:sub(#header+2,#header+2)~='\n' then return corrupt() end
+    local bank, names, pos = {}, {}, #header+3
+    for i=1,count-48 do
+      local first,last,id,v,c,d=raw:find('^([a-z0-9_-]+):([0-9]+):([0-9]+):([0-9]+):',pos)
+      if not first or not valid_slot(id) or bank[id] or #v>10 or #c>2 or #d>4 then return corrupt() end
+      local version, checkpoint_size, data_size=tonumber(v),tonumber(c),tonumber(d)
+      local next_record=last+checkpoint_size+data_size+1
+      if next_record>#raw+1 then return corrupt() end
+      local checkpoint=raw:sub(last+1,last+checkpoint_size)
+      local data=raw:sub(last+checkpoint_size+1,next_record-1)
+      if not valid_record(version,checkpoint,data) then return corrupt() end
+      bank[id]={version=version,checkpoint=checkpoint,data=data}
+      names[i],pos=id,next_record
+    end
+    if pos~=#raw+1 then return corrupt() end
+    return bank,names
+  end
+  local function write_bank(bank, names, slot)
+    table.sort(names)
+    local chunks={header,tostring(#names),'\n'}
+    for i=1,#names do
+      local id=names[i]
+      local record=bank[id]
+      chunks[#chunks+1]=string.format('%s:%d:%d:%d:',id,record.version,#record.checkpoint,#record.data)
+      chunks[#chunks+1]=record.checkpoint
+      chunks[#chunks+1]=record.data
+    end
+    local ok,e=dluma.storage.set(bank_key,table.concat(chunks))
+    if e then return nil,e end
+    if not ok then return progress_error('progress_write_failed','storage did not accept the updated slots',slot) end
+    return true
+  end
+  function std.progress_list()
+    local bank,names=read_bank(); if not bank then return nil,names end
+    table.sort(names)
+    return names
+  end
+  function std.progress_load(id)
+    if not valid_slot(id) then return bad_slot() end
+    local bank,e=read_bank(); if not bank then return nil,e end
+    return bank[id]
+  end
+  function std.progress_save(id, record)
+    if not valid_slot(id) then return bad_slot() end
+    local function invalid()
+      return progress_error('invalid_progress_record','expected version, checkpoint and optional UTF-8 data (max 1024 bytes)',id)
+    end
+    if type(record)~='table' then return invalid() end
+    for key in next,record do
+      if key~='version' and key~='checkpoint' and key~='data' then return invalid() end
+    end
+    local version,checkpoint,data=record.version,record.checkpoint,record.data
+    if data==nil then data='' end
+    if not valid_record(version,checkpoint,data) then return invalid() end
+    local bank,names=read_bank(); if not bank then return nil,names end
+    if not bank[id] then
+      if #names>=max_slots then return progress_error('progress_slot_limit','reset a named slot before adding another',id) end
+      names[#names+1]=id
+    end
+    bank[id]={version=version,checkpoint=checkpoint,data=data}
+    return write_bank(bank,names,id)
+  end
+  function std.progress_reset(id)
+    if not valid_slot(id) then return bad_slot() end
+    local bank,names=read_bank(); if not bank then return nil,names end
+    if not bank[id] then return true end
+    bank[id]=nil
+    for i=1,#names do if names[i]==id then table.remove(names,i); break end end
+    return write_bank(bank,names,id)
+  end
+end
+std.rule=function(mod,specification) if type(mod)~='table' or type(specification)~='table' then error('rule expects mod and specification',2) end; return mod:watch(specification.when or specification.predicate, specification) end
+local xui, hud = {}, dluma.hud
+xui.timeline=hud.timeline_snapshot
+local function path_error(path) return error_of('invalid_argument', 'Expected a bounded XUI screen and ancestry path', 'hud.visibility', 'ui.overlay', tostring(path)) end
+-- A copied preference binding over the existing owner-scoped read and event.
+function std.bind_options(keys,on_change,on_error)
+  local function invalid()
+    return error_of('invalid_config_binding','expected 1..16 distinct config keys and callback functions','configuration.mod','configuration.read')
+  end
+  if dluma.script_scope()~='global' then
+    return error_of('config_live_scope_unsupported','this preview delivers live configuration events to global Lua mods','configuration.mod','configuration.read')
+  end
+  local mod=active_mod
+  if not mod then
+    return error_of('config_binding_mod_unavailable','declare dluma.mod before binding options','configuration.mod','configuration.read')
+  end
+  if type(keys)~='table' or type(on_change)~='function'
+    or (on_error~=nil and type(on_error)~='function') then return invalid() end
+  local count=#keys
+  if count<1 or count>16 then return invalid() end
+  local order,wanted,n={},{},0
+  for index,key in next,keys do
+    if type(index)~='number' or index%1~=0 or index<1 or index>count or
+       type(key)~='string' or #key<1 or #key>64 or not key:match('^[A-Za-z0-9_.-]+$')
+       or key:sub(-1)=='.' or wanted[key] then return invalid() end
+    order[index],wanted[key],n=key,true,n+1
+  end
+  if n~=count then return invalid() end
+  local values={}
+  local function read(key)
+    local value,problem=dluma.configuration.get(key)
+    if problem then return nil,problem end
+    if value==nil then return error_of('config_read_failed','the current option value could not be read','configuration.mod','configuration.read',key) end
+    return value
+  end
+  for i=1,count do
+    local key=order[i]
+    local value,problem=read(key)
+    if problem then return nil,problem end
+    values[key]=value
+  end
+  local function snapshot()
+    local copy={}
+    for i=1,count do local key=order[i]; copy[key]=values[key] end
+    return copy
+  end
+  local token,problem=mod:on_config_changed(function(ctx,change)
+    local key=change.key
+    if not wanted[key] then return end
+    -- The queued event can predate this binding's initial or latest read.
+    local value,read_error=read(key)
+    if read_error then
+      if on_error then on_error(ctx,read_error) end
+      return
+    end
+    local old=values[key]
+    if value==old then return end
+    values[key]=value
+    on_change(ctx,snapshot(),{key=key,old_value=old,value=value})
+  end)
+  if not token then return nil,problem end
+  return {
+    snapshot=snapshot,
+    cancel=function()
+      if not token then return false end
+      local ok,err=mod:off(token)
+      if ok then token=nil end
+      return ok,err
+    end
+  }
+end
+local function segment(value)
+  return type(value)=='string' and value~='' and value~='.' and value~='..' and not value:find('[%c/:\\]')
+end
+-- Horizontal coordinate conversions from existing owner-bound world readers.
+do
+  local function anchor_error(code,message,name,retryable)
+    return error_of(code,message,'world.position','world.query',name,retryable)
+  end
+  local function bounded(value,limit)
+    return finite(value) and math.abs(value)<=limit
+  end
+  local function world_point(value)
+    return type(value)=='table' and bounded(value.x,1000000)
+      and bounded(value.y,1000000) and bounded(value.z,1000000)
+  end
+  local function valid_name(value)
+    return type(value)=='string' and #value>=1 and #value<=95 and not value:find('%c')
+  end
+  local function invalid_anchor()
+    return anchor_error('invalid_anchor','expected an exact world object name or a handle from world.find')
+  end
+  local function stale_anchor(name)
+    return anchor_error('stale_object_handle','the anchor changed during the frame read; resolve it again',name,true)
+  end
+  local function capture_anchor(object)
+    if type(object.position)~='function' or type(object.forward_direction)~='function'
+      or type(object.is_valid)~='function' then return invalid_anchor() end
+    local generation=object.map_generation
+    if not finite(generation) or generation<1 then return stale_anchor(object.name) end
+    local point,e=object:position()
+    if e then return nil,e end
+    if not world_point(point) then
+      return anchor_error('invalid_anchor_point','the anchor did not return a finite world position',object.name,true)
+    end
+    local id,name,class_name=object.id,object.name,object.class_name
+    if object.map_generation~=generation then return stale_anchor(name) end
+    local direction,problem=object:forward_direction()
+    if problem then return nil,problem end
+    if not object:is_valid() or object.map_generation~=generation
+      or object.id~=id or object.name~=name or object.class_name~=class_name then return stale_anchor(name) end
+    local dx,dz
+    if world_point(direction) then dx,dz=direction.x,direction.z end
+    local horizontal_sq=dx and (dx*dx+dz*dz)
+    if not horizontal_sq or horizontal_sq<0.00000001 then
+      return anchor_error('anchor_horizontal_forward_unavailable','the anchor has no usable horizontal direction',name)
+    end
+    local length=math.sqrt(horizontal_sq)
+    local x,y,z,fx,fz=point.x,point.y,point.z,dx/length,dz/length
+    local lx,lz=fz,-fx
+    local frame={name=name,id=id,class_name=class_name,map_generation=generation,
+      origin={x=x,y=y,z=z},forward={x=fx,y=0,z=fz},lateral={x=lx,y=0,z=lz}}
+    function frame:to_local(value)
+      if not world_point(value) then
+        return anchor_error('invalid_anchor_point','expected a finite XYZ point within world coordinate bounds',name)
+      end
+      local ax,az=value.x-x,value.z-z
+      return {forward=ax*fx+az*fz,lateral=ax*lx+az*lz,up=value.y-y}
+    end
+    function frame:to_world(value)
+      if type(value)~='table' or not bounded(value.forward,3000000)
+        or not bounded(value.lateral,3000000) or not bounded(value.up,3000000) then
+        return anchor_error('invalid_anchor_offset','expected finite forward, lateral and up offsets',name)
+      end
+      local target={x=x+fx*value.forward+lx*value.lateral,y=y+value.up,
+        z=z+fz*value.forward+lz*value.lateral}
+      if not world_point(target) then
+        return anchor_error('anchor_coordinate_out_of_range','the converted point exceeds world coordinate bounds',name)
+      end
+      return target
+    end
+    return frame
+  end
+  function std.anchor_frame(anchor,expected_class)
+    if type(anchor)=='string' then
+      if not valid_name(anchor) or (expected_class~=nil and not valid_name(expected_class)) then return invalid_anchor() end
+      local object,e=dluma.world.find(anchor,expected_class)
+      if not object then return nil,e end
+      anchor=object
+    elseif type(anchor)~='userdata' or expected_class~=nil then return invalid_anchor() end
+    local ok,frame,e=pcall(capture_anchor,anchor)
+    if not ok then return invalid_anchor() end
+    return frame,e
+  end
+end
+function xui.element(screen, path)
+  screen=screen or 'HUD.xui'
+  if not segment(screen) or #screen>127 or type(path)~='string' or #path>383 or path=='' or path:sub(-1)=='/' or path:find('//',1,true) then return path_error(path) end
+  for name in path:gmatch('[^/]+') do if not segment(name) then return path_error(path) end end
+  local selector={}
+  function selector:child(name) if not segment(name) then return path_error(name) end; return xui.element(screen,(path=='screen' and '' or path)..'/'..name) end
+  function selector:children(offset) return hud.list_children(path, screen, offset) end
+  function selector:get(property)
+    if not segment(property) then return path_error(property) end
+    if property=='position' or property=='color' then return hud.get_vector_property(path,property,screen) end
+    if property=='text' then return hud.get_text(path,screen) end
+    return hud.get_property(path,property,screen)
+  end
+  function selector:set(property, value)
+    if property=='visible' and type(value)=='boolean' then return (value and hud.show or hud.hide)(path,screen) end
+    if property=='position' and type(value)=='table' and finite(value.x) and finite(value.y) and finite(value.z) then return hud.set_position(path,value.x,value.y,value.z,screen) end
+    if property=='color' and type(value)=='table' and finite(value.r) and finite(value.g) and finite(value.b) and finite(value.a) then return hud.set_color(path,value.r,value.g,value.b,value.a,screen) end
+    if property=='opacity' and finite(value) then return hud.set_opacity(path,value,screen) end
+    if property=='animation_speed' and finite(value) then return hud.set_animation_speed(path,value,screen) end
+    if property=='text_key' and segment(value) then return hud.set_text_key(path,value,screen) end
+    return error_of('invalid_argument','Unknown writable property or incorrect value type','hud.visibility','ui.overlay',path)
+  end
+  function selector:play_animation(name)
+    if type(name)~='string' or name=='' then return path_error(name) end
+    return hud.start_animation(path,name,screen)
+  end
+  function selector:stop_animation() return hud.stop_animation(path,screen) end
+  function selector:reset_visibility() return hud.reset(path,screen) end
+  return selector
+end
+local xui_inspect_properties={
+  visible=true, opacity=true, position=true, color=true, text=true,
+  animation_playing=true, animation_time=true, animation_speed=true
+}
+function xui.inspect(screen, path, properties)
+  if (screen~=nil and type(screen)~='string') or type(path)~='string' or path:sub(1,1)~='/' then
+    return error_of('invalid_argument','expected an exact rooted XUI path such as /Parent/Child','hud.visibility','ui.overlay')
+  end
+  local selector,e=xui.element(screen,path)
+  if not selector then return nil,e end
+  local function bad_properties()
+    return error_of('invalid_argument','expected a dense list of 1..8 distinct supported XUI properties','hud.visibility','ui.overlay',path)
+  end
+  if type(properties)~='table' then return bad_properties() end
+  local count=#properties
+  if count<1 or count>8 then return bad_properties() end
+  local ordered,seen,entries={},{},0
+  for index,name in next,properties do
+    if type(index)~='number' or index%1~=0 or index<1 or index>count or
+       type(name)~='string' or not xui_inspect_properties[name] or seen[name] then return bad_properties() end
+    ordered[index],seen[name],entries=name,true,entries+1
+  end
+  if entries~=count then return bad_properties() end
+  -- The existing readers independently resolve the exact rooted path. No
+  -- borrowed element, document token or atomicity is inferred across reads.
+  local values={}
+  for i=1,count do
+    local name=ordered[i]
+    local value,problem=selector:get(name)
+    if problem then return nil,problem end
+    if value==nil then
+      return error_of('xui_property_read_failed','the live XUI property could not be read','hud.visibility','ui.overlay',path)
+    end
+    values[name]=value
+  end
+  return values
+end
+function xui.replace_document(screen, original, replacement)
+  if type(screen)~='string' then return path_error(screen) end
+  local name=screen:lower()
+  if name~='hud' and name~='hud.xui' then return error_of('unsupported_capability','No document replacement backend for this screen','hud.document','ui.overlay',screen) end
+  return hud.swap_document(original,replacement)
+end
+-- Keep this seed separate from flow/rule random streams.
+local periodic_seed=script_random_seed
+function std.periodic_choice(options)
+  local function invalid()
+    return error_of('invalid_periodic_choice','expected finite interval bounds and 1..16 local callbacks','core.timers','game.read')
+  end
+  if type(options)~='table' then return invalid() end
+  for key in next,options do
+    if key~='min_seconds' and key~='max_seconds' and key~='choices' and key~='on_error' then return invalid() end
+  end
+  local low,high,choices,on_error=options.min_seconds,options.max_seconds,options.choices,options.on_error
+  if not finite(low) or not finite(high) or low<0.01 or high>86400 or high<low
+     or type(choices)~='table' or (on_error~=nil and type(on_error)~='function') then return invalid() end
+  -- Work at the underlying timer's whole-millisecond precision. Compare
+  -- back as seconds so values such as 1.001 are not lost to roundoff.
+  local first,last=math.floor(low*1000),math.ceil(high*1000)
+  if first/1000<low then first=first+1 end
+  if last/1000>high then last=last-1 end
+  if first>last then return invalid() end
+  local callbacks,count,highest={},0,0
+  for i,callback in next,choices do
+    if math.type(i)~='integer' or i<1 or i>16 or type(callback)~='function' then return invalid() end
+    callbacks[i]=callback
+    count,highest=count+1,math.max(highest,i)
+  end
+  if count==0 or count~=highest then return invalid() end
+  local scope=dluma.script_scope()
+  if scope~='project' and scope~='map' then
+    return error_of('scope_denied','periodic choice requires project or map Lua','core.timers','game.read')
+  end
+  if type(dluma.timer.after_game)~='function' then
+    return error_of('unsupported_capability','periodic choice needs pause-aware map timers','core.timers','game.read')
+  end
+
+  periodic_seed=(periodic_seed*1103515245+12345)%2147483648
+  local random=periodic_seed
+  local function pick(lo,hi)
+    if lo==hi then return lo end
+    random=(random*1103515245+12345)%2147483648
+    return lo+math.floor(random/2147483648*(hi-lo+1))
+  end
+  local token,active,running=nil,true,false
+  local function cancel()
+    if not active then return false end
+    active=false
+    local old=token
+    token=nil
+    if old then return dluma.timer.cancel(old) end
+    return running
+  end
+  local function report(ctx,problem,index)
+    active=false
+    if on_error and pcall(on_error,ctx,problem,index) then return end
+    local code=type(problem.code)=='string' and problem.code:sub(1,80):gsub('%c',' ') or 'periodic_choice_failed'
+    local detail=type(problem.message)=='string' and problem.message:sub(1,240):gsub('%c',' ') or ''
+    dluma.log('warn','periodic_choice: '..code..(on_error and ' (error reporter failed)' or '')
+      ..(detail~='' and ': '..detail or ''))
+  end
+  local tick
+  local function schedule()
+    local delay=pick(first,last)
+    -- after_game truncates seconds to integer milliseconds. A small
+    -- offset within the selected tick avoids a floating-point underflow.
+    return dluma.timer.after_game(delay==86400000 and 86400 or (delay+0.25)/1000,tick)
+  end
+  tick=function(ctx)
+    if not active or not token then return end
+    -- Free this one-shot's slot before author code and before rearming.
+    -- The native timer runner retires by stable ID, not array slot.
+    dluma.timer.cancel(token)
+    token=nil
+    local index=pick(1,count)
+    running=true
+    local ok,result,problem=pcall(callbacks[index],ctx,index)
+    running=false
+    if not active then return end
+    if not ok or ((result==nil or result==false) and problem~=nil) then
+      if not ok or type(problem)~='table' or type(problem.code)~='string' then
+        local message=not ok and type(result)=='string' and result:sub(1,512) or 'periodic choice callback failed'
+        local _,failure=error_of('periodic_choice_failed',message,'core.timers','game.read')
+        problem=failure
+      end
+      report(ctx,problem,index)
+      return
+    end
+    token,problem=schedule()
+    if not token then report(ctx,problem,nil) end
+  end
+  local problem
+  token,problem=schedule()
+  if not token then return nil,problem end
+  return {cancel=cancel}
+end
+std.wait_ready=wait_ready
+xui.document_status=hud.document_status; xui.restore_document=hud.restore_document; xui.cancel_document=hud.cancel_document
+xui.get_registered_document=hud.get_registered_document
+xui.document_source=hud.document_source
+-- Compose the qualified reads only. No allocating legacy object handles.
+local function nearest_marker_name(value)
+  return type(value)=='string' and #value>=1 and #value<=95
+    and not value:find('%c') and utf8.len(value)~=nil
+end
+local function nearest_marker_point(value)
+  return type(value)=='table' and finite(value.x) and finite(value.y) and finite(value.z)
+    and math.abs(value.x)<=1000000 and math.abs(value.y)<=1000000 and math.abs(value.z)<=1000000
+end
+local function nearest_marker_stale(name)
+  return error_of('stale_map_generation','map changed during nearest marker sampling','world.position','world.query',name,true)
+end
+function std.nearest_named_marker(names, expected_class)
+  local function invalid()
+    return error_of('invalid_argument','expected 1..16 unique exact marker names in a dense list and an optional class','world.position','world.query')
+  end
+  if type(names)~='table' or (expected_class~=nil and not nearest_marker_name(expected_class)) then return invalid() end
+  local ordered, seen, count, last = {}, {}, 0, 0
+  for i,name in pairs(names) do
+    if math.type(i)~='integer' or i<1 or i>16 or ordered[i]
+      or not nearest_marker_name(name) or seen[name] then return invalid() end
+    ordered[i], seen[name] = name, true
+    count, last = count+1, math.max(last,i)
+  end
+  if count==0 or count~=last then return invalid() end
+
+  local map_api, player_api, world_api = dluma.map, dluma.player, dluma.world
+  if not (map_api and type(map_api.current)=='function' and type(map_api.is_current)=='function'
+      and player_api and type(player_api.position)=='function'
+      and world_api and type(world_api.marker_position)=='function') then
+    return error_of('unsupported_capability','nearest marker needs integrated map lifecycle, player position and named marker reads','world.position','world.query')
+  end
+  local snapshot=map_api.current()
+  if not snapshot or math.type(snapshot.map_generation)~='integer' or snapshot.map_generation<=0 then
+    return error_of('not_ready','nearest marker needs an active map','world.position','world.query',nil,true)
+  end
+  local generation=snapshot.map_generation
+  local origin, problem=player_api.position()
+  if not map_api.is_current(generation) then return nearest_marker_stale() end
+  if not origin then
+    if type(problem)=='table' then return nil,problem end
+    return error_of('local_player_unavailable','could not read current player position','player.position','player.read',nil,true)
+  end
+  if not nearest_marker_point(origin) then
+    return error_of('invalid_position','invalid copied local player position','player.position','player.read')
+  end
+  if origin.map_generation~=nil and origin.map_generation~=generation then return nearest_marker_stale() end
+  local x,y,z=origin.x,origin.y,origin.z
+  local best_name,best_pos,best_squared
+  for i=1,count do
+    local name=ordered[i]
+    local position, marker_problem=world_api.marker_position(name, expected_class)
+    if not map_api.is_current(generation) then return nearest_marker_stale(name) end
+    if position then
+      if not nearest_marker_point(position) then
+        return error_of('invalid_position','invalid copied marker position','world.position','world.query',name)
+      end
+      if position.map_generation~=generation then return nearest_marker_stale(name) end
+      local dx,dy,dz=position.x-x,position.y-y,position.z-z
+      local squared=dx*dx+dy*dy+dz*dz
+      if not best_squared or squared<best_squared then
+        best_name,best_pos,best_squared=name,{x=position.x,y=position.y,z=position.z},squared
+      end
+    elseif type(marker_problem)~='table' then
+      return error_of('world_position_unavailable','could not read the named marker','world.position','world.query',name,true)
+    elseif marker_problem.code~='not_found' and marker_problem.code~='object_not_found' then
+      return nil,marker_problem
+    end
+  end
+  if not best_name then return nil end
+  return {name=best_name,marker_position=best_pos,player_position={x=x,y=y,z=z},
+    distance=math.sqrt(best_squared),map_generation=generation}
+end
+local function marker_extent(value) return finite(value) and value>=0 and value<=1000000 end
+local function marker_read_apis()
+  local map_api,player_api,world_api=dluma.map,dluma.player,dluma.world
+  if map_api and type(map_api.current)=='function' and type(map_api.is_current)=='function'
+      and player_api and type(player_api.position)=='function'
+      and world_api and type(world_api.marker_position)=='function' then
+    return map_api,player_api,world_api
+  end
+end
+local function marker_read_unavailable(name)
+  return error_of('unsupported_capability','marker proximity needs integrated map, player and named marker reads','world.position','world.query',name)
+end
+-- An inclusive X/Z cylinder with an independent Y tolerance, not a sensor.
+function std.player_within_marker(name, radius, vertical_tolerance, expected_class)
+  if not nearest_marker_name(name) or not marker_extent(radius) or not marker_extent(vertical_tolerance)
+     or (expected_class~=nil and not nearest_marker_name(expected_class)) then
+    return error_of('invalid_argument','expected an exact marker, radius, Y tolerance and optional class','world.position','world.query')
+  end
+  local scope=dluma.script_scope()
+  if scope~='map' and scope~='project' then
+    return error_of('scope_denied','marker proximity requires project or map Lua','world.position','world.query',name)
+  end
+  local map_api,player_api,world_api=marker_read_apis()
+  if not map_api then return marker_read_unavailable(name) end
+  local snapshot,problem=map_api.current()
+  if snapshot==nil then
+    if type(problem)=='table' then return nil,problem end
+    return error_of('not_ready','marker proximity needs an active map','world.position','world.query',name,true)
+  end
+  local generation=type(snapshot)=='table' and snapshot.map_generation
+  if math.type(generation)~='integer' or generation<=0 or generation>4294967295 then
+    return error_of('invalid_host_result','invalid active map snapshot','world.position','world.query',name)
+  end
+  local function stale()
+    return error_of('stale_map_generation','map changed during marker proximity sampling','world.position','world.query',name,true)
+  end
+  local function current()
+    local ok,issue=map_api.is_current(generation)
+    if ok==true then return true end
+    if type(issue)=='table' then return nil,issue end
+    return stale()
+  end
+  local same,issue=current()
+  if not same then return nil,issue end
+  local player,player_problem=player_api.position()
+  same,issue=current()
+  if not same then return nil,issue end
+  if player==nil then
+    if type(player_problem)=='table' and player_problem.code~='local_player_unavailable'
+       and player_problem.code~='not_found' and player_problem.code~='object_not_found' then return nil,player_problem end
+    return error_of('local_player_unavailable','could not read current player position','player.position','player.read',nil,true)
+  end
+  if not nearest_marker_point(player) then
+    return error_of('invalid_position','invalid copied local player position','player.position','player.read')
+  end
+  if player.map_generation~=nil and player.map_generation~=generation then return stale() end
+  local x,y,z=player.x,player.y,player.z
+  local marker,marker_problem=world_api.marker_position(name,expected_class)
+  same,issue=current()
+  if not same then return nil,issue end
+  if marker==nil then
+    if type(marker_problem)~='table' then
+      return error_of('marker_position_unavailable','could not read the named marker','world.position','world.query',name,true)
+    end
+    if marker_problem.code=='not_found' or marker_problem.code=='object_not_found' then
+      return error_of('marker_not_found','authored marker is not available in the active map','world.position','world.query',name,true)
+    end
+    return nil,marker_problem
+  end
+  if not nearest_marker_point(marker) then
+    return error_of('invalid_position','invalid copied marker position','world.position','world.query',name)
+  end
+  if marker.map_generation~=generation then return stale() end
+  local dx,dz=marker.x-x,marker.z-z
+  return dx*dx+dz*dz<=radius*radius and math.abs(marker.y-y)<=vertical_tolerance
+end
+-- Opt-in polling over the existing copied player/marker read and game timer.
+local marker_watch_fields={name=true,expected_class=true,interval=true,enter_radius=true,exit_radius=true,
+  enter_vertical_tolerance=true,exit_vertical_tolerance=true,on_enter=true,on_exit=true,on_error=true}
+function std.watch_marker_range(options)
+  local function invalid()
+    return error_of('invalid_marker_range_watch','expected an exact marker, nested bounds and edge callbacks','world.position','world.query')
+  end
+  if type(options)~='table' then return invalid() end
+  for key in next,options do if not marker_watch_fields[key] then return invalid() end end
+  local name,class=options.name,options.expected_class
+  local interval=options.interval
+  if interval==nil then interval=0.2 end
+  local enter_r,exit_r=options.enter_radius,options.exit_radius
+  local enter_y,exit_y=options.enter_vertical_tolerance,options.exit_vertical_tolerance
+  local on_enter,on_exit,on_error=options.on_enter,options.on_exit,options.on_error
+  if not nearest_marker_name(name) or (class~=nil and not nearest_marker_name(class))
+     or not finite(interval) or interval<0.1 or interval>5
+     or not marker_extent(enter_r) or not marker_extent(exit_r) or exit_r<enter_r
+     or not marker_extent(enter_y) or not marker_extent(exit_y) or exit_y<enter_y
+     or (on_enter~=nil and type(on_enter)~='function') or (on_exit~=nil and type(on_exit)~='function')
+     or (on_enter==nil and on_exit==nil) or (on_error~=nil and type(on_error)~='function') then return invalid() end
+  local scope=dluma.script_scope()
+  if scope~='map' and scope~='project' then
+    return error_of('scope_denied','marker range requires project or map Lua','world.position','world.query',name)
+  end
+  if not marker_read_apis() then return marker_read_unavailable(name) end
+  if not dluma.timer or type(dluma.timer.every_game)~='function' then
+    return error_of('unsupported_capability','marker range requires pause-aware map timers','core.timers','game.read',name)
+  end
+  local inside,token=false,nil
+  local function cancel()
+    if not token then return false end
+    local old=token
+    token=nil
+    return dluma.timer.cancel(old)
+  end
+  local function fail(ctx,problem)
+    if not cancel() then return end
+    if on_error and pcall(on_error,ctx,problem) then return end
+    local code=type(problem.code)=='string' and problem.code:sub(1,80):gsub('%c',' ') or 'marker_range_watch_failed'
+    dluma.log('warn','watch_marker_range: '..code..(on_error and ' (error reporter failed)' or ''))
+  end
+  local err
+  token,err=dluma.timer.every_game(interval,function(ctx)
+    local current,problem=std.player_within_marker(name,inside and exit_r or enter_r,inside and exit_y or enter_y,class)
+    if current==nil then
+      -- Unknown is neither inside nor outside; never publish an edge on it.
+      if not problem.retryable then fail(ctx,problem) end
+      return
+    end
+    if current==inside then return end
+    inside=current
+    local callback=on_exit
+    if inside then callback=on_enter end
+    if not callback then return end
+    local ok,result,detail=pcall(callback,ctx,name)
+    if not ok or ((result==nil or result==false) and detail~=nil) then
+      if not ok or type(detail)~='table' or type(detail.code)~='string' then
+        local message=not ok and type(result)=='string' and result:sub(1,512) or 'marker edge callback failed'
+        local _,failure=error_of('marker_range_callback_failed',message,'world.position','world.query',name)
+        detail=failure
+      end
+      fail(ctx,detail)
+    end
+  end)
+  if not token then return nil,err end
+  return {cancel=cancel}
+end
+return { std=std, cond=cond, flow=flow, xui=xui, install_mod=install_mod }

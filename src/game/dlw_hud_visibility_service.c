@@ -41,6 +41,38 @@ static DlumaStatus read_status(int status)
     if(status==-1 || status==-3) return DLUMA_STATUS_INVALID_ARGUMENT;
     return DLUMA_STATUS_UNAVAILABLE;
 }
+static int normalize_selector(char screen[DLUMA_HUD_SCREEN_CAPACITY],
+    char target[DLUMA_HUD_TARGET_CAPACITY], DlumaStringView screen_view,
+    DlumaStringView target_view)
+{
+    if (!copy_view(screen, DLUMA_HUD_SCREEN_CAPACITY, screen_view, 1) ||
+        !copy_view(target, DLUMA_HUD_TARGET_CAPACITY, target_view, 0))
+        return 0;
+    if (!screen[0]) dluma_str_copy(screen, DLUMA_HUD_SCREEN_CAPACITY, "HUD.xui");
+    else {
+        size_t length = strlen(screen);
+        if (length < 4 || dluma_stricmp(screen + length - 4, ".xui")) {
+            if (length + 4 >= DLUMA_HUD_SCREEN_CAPACITY) return 0;
+            memcpy(screen + length, ".xui", 5);
+        }
+    }
+    return !strchr(screen, '/') && !strstr(target, "//") &&
+        target[strlen(target) - 1] != '/';
+}
+
+DlumaStatus dluma_hud_visibility_timeline_sample(DlumaStringView screen_view,
+    DlumaStringView target_view, DlumaHudTimelineSample* sample)
+{
+    char screen[DLUMA_HUD_SCREEN_CAPACITY], target[DLUMA_HUD_TARGET_CAPACITY];
+    if (!sample || !normalize_selector(screen, target, screen_view, target_view) ||
+        target[0] != '/')
+        return DLUMA_STATUS_INVALID_ARGUMENT;
+    if (!dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine))
+        return DLUMA_STATUS_WRONG_THREAD;
+    if (!dluma_hud_visibility_backend_initialize()) return DLUMA_STATUS_UNAVAILABLE;
+    return read_status(dluma_hud_visibility_backend_sample_timeline(screen, target, sample));
+}
+
 static unsigned expand(const char* target,const char** ids)
 {
     unsigned i,index=0;
@@ -109,16 +141,7 @@ DlumaStatus dluma_hud_visibility_invoke(DlumaModOwner* owner,uint32_t operation_
     } else {
         screen_view=r->screen; target_view=r->target;
     }
-    if(!copy_view(screen,sizeof(screen),screen_view,1) || !copy_view(target,sizeof(target),target_view,0)) return DLUMA_STATUS_INVALID_ARGUMENT;
-    if(!screen[0]) dluma_str_copy(screen,sizeof(screen),"HUD.xui");
-    else {
-        size_t length=strlen(screen);
-        if(length<4 || dluma_stricmp(screen+length-4,".xui")) {
-            if(length+4>=sizeof(screen)) return DLUMA_STATUS_INVALID_ARGUMENT;
-            memcpy(screen+length,".xui",5);
-        }
-    }
-    if(strchr(screen,'/') || strstr(target,"//") || target[strlen(target)-1]=='/') return DLUMA_STATUS_INVALID_ARGUMENT;
+    if(!normalize_selector(screen,target,screen_view,target_view)) return DLUMA_STATUS_INVALID_ARGUMENT;
     if (operation_id == 14022U) {
         int status;
         if (!dluma_hud_visibility_backend_initialize()) return DLUMA_STATUS_UNAVAILABLE;

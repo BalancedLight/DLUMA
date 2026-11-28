@@ -280,6 +280,24 @@ int main(void)
         assert(dluma_hud_visibility_backend_get_timeline("HUD.xui","Node1",DLUMA_HUD_TIMELINE_SPEED,&value)==1 && value==0.5f);
         assert(dluma_hud_visibility_backend_get_timeline("HUD.xui","NotPresent",DLUMA_HUD_TIMELINE_SPEED,&value)==0);
         assert(timeline_reads==3);
+        {
+            DlumaHudTimelineSample sample = {0};
+            unsigned reads;
+            child_reads=0;
+            assert(dluma_hud_visibility_backend_sample_timeline("HUD.xui","/Node1",&sample)==1);
+            assert(sample.playing==1 && sample.time==12.5f && sample.speed==0.5f);
+            assert(timeline_reads==6 && !speed_writes && child_reads);
+            reads=child_reads;
+            assert(dluma_hud_visibility_backend_get_timeline(
+                "HUD.xui","/Node1",DLUMA_HUD_TIMELINE_TIME,&value)==1);
+            assert(child_reads==2*reads); /* one traversal each, not three for the sample */
+            assert(dluma_hud_visibility_backend_sample_timeline("HUD.xui","/Missing",&sample)==0);
+            assert(dluma_hud_visibility_backend_sample_timeline("HUD.xui","/Node2",&sample)==-3);
+            fake_animation_multiplier=NAN;
+            assert(dluma_hud_visibility_backend_sample_timeline("HUD.xui","/Node1",&sample)==-4);
+            assert(sample.time==12.5f && sample.speed==0.5f); /* no partial result */
+            fake_animation_multiplier=0.5f;
+        }
         g_hud.set_animation_speed = fake_set_animation_speed;
         assert(dluma_hud_visibility_backend_set_animation_speed("HUD.xui", "/Node1", 0.25f)==-2);
         fake_host_kind = DLUMA_HOST_PLAYER_STANDALONE;

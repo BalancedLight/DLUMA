@@ -60,6 +60,7 @@ const API = {
         operation('core.log', 'dluma.log([level], message) -> true|nil, error?', ['[level: string]', 'message: string'], {
             insertText: 'log(${1:"info"}, ${2:message})',
         }),
+        namespace('xui', 'Rooted live XUI element inspection and selector helpers.'),
         api('mod', 'dluma.mod() -> mod', 'Creates this package\'s mod object. Metadata and requested access come only from mod.dluma.json.', {
             insertText: 'mod()\n$0',
         }),
@@ -71,6 +72,8 @@ const API = {
         timer: [
             operation('core.timer.after', 'dluma.timer.after(seconds, callback) -> token|nil, error?', ['seconds: number', 'callback: function']),
             operation('core.timer.every', 'dluma.timer.every(seconds, callback) -> token|nil, error?', ['seconds: number', 'callback: function']),
+            api('after_game', 'dluma.timer.after_game(seconds, callback) -> token|nil, error?', 'Runs once after known unpaused Player frame time on the current map. Requires game.read.', { parameters: ['seconds: number', 'callback: function'] }),
+            api('every_game', 'dluma.timer.every_game(seconds, callback) -> token|nil, error?', 'Repeats on known unpaused Player frames. Does not catch up after pause or span map loads. Requires game.read.', { parameters: ['seconds: number', 'callback: function'] }),
             api('cancel', 'dluma.timer.cancel(token) -> boolean', 'Cancels an active owner-bound timer token.', { parameters: ['token: integer'] }),
         ],
         storage: [
@@ -79,13 +82,21 @@ const API = {
             operation('storage.delete', 'dluma.storage.delete(key) -> boolean|nil, error?', ['key: string']),
         ],
         configuration: [
+            api('describe', 'dluma.configuration.describe(key) -> option|nil, error?',
+                'Reads the effective value and approved option metadata, including the default, saved override, and type-specific bounds or choices.',
+                { parameters: ['key: string'], permission: 'configuration.read', capability: 'configuration.mod' }),
             operation('configuration.get', 'dluma.configuration.get(key) -> scalar|nil, error?', ['key: string']),
         ],
         world: [
+            api('nearest_tracked_class', 'dluma.world.nearest_tracked_class(handles, origin, exact_class, radius) -> snapshot|nil, error?',
+                'Filters up to 16 supplied world handles by exact runtime class before selecting the nearest within an inclusive radius. No AI census or gameplay preset lookup.',
+                { parameters: ['handles: object[]', 'origin: {x,y,z}', 'exact_class: string', 'radius: number'],
+                    permission: 'world.query', capability: 'world.position', thread: 'game', status: 'gated' }),
             operation('world.find', 'dluma.world.find(name, [expected_class]) -> object|nil, error?', ['name: string', '[expected_class: string]'], {
                 insertText: 'find(${1:"ExactRuntimeName"}${2:, "ExpectedClass"})',
             }),
             operation('world.set_enabled_many', 'dluma.world.set_enabled_many(names, enabled, [options]) -> result|nil, error?', ['names: string[]', 'enabled: boolean', '[options: table]']),
+            api('list_indexed', 'dluma.world.list_indexed(class_name, [cursor], [limit]) -> page|nil, error?', 'Lists copied named entries of the exact runtime class from the current published map index (world.query). Not an ambient or alive NPC census.', { parameters: ['class_name: string', '[cursor: userdata]', '[limit: integer]'], permission: 'world.query', capability: 'world.find', thread: 'game', status: 'gated' }),
         ],
         events: [namespace('sensor', 'Sensor state and subscriptions are owner-bound and dispatched on the game thread.')],
         'events.sensor': [
@@ -97,6 +108,16 @@ const API = {
             operation('player.local', 'dluma.player.local_player() -> player|nil, error?'),
             operation('player.variable_names', 'dluma.player.variable_names() -> string[]|nil, error?'),
             operation('player.vehicle_state', 'dluma.player.vehicle_state() -> vehicle_state|nil, error?'),
+        ],
+        xui: [
+            api('timeline', 'dluma.xui.timeline(screen, rooted_path) -> sample|nil, error?',
+                'Samples playing, native tick and speed from one live XUI timeline without changing playback.',
+                { parameters: ['screen: string|nil', 'rooted_path: string'], permission: 'ui.overlay',
+                    capability: 'hud.visibility', thread: 'game', status: 'gated' }),
+            api('inspect', 'dluma.xui.inspect(screen, rooted_path, properties) -> values|nil, error?',
+                'Reads up to eight supported properties through the same exact rooted path. No short-ID fallback or atomic document snapshot.',
+                { parameters: ['screen: string|nil', 'rooted_path: string', 'properties: string[]'],
+                    capability: 'hud.visibility', permission: 'ui.overlay', thread: 'game', status: 'gated' }),
         ],
         ui: [
             operation('ui.subtitle.show', 'dluma.ui.send_subtitle(text, seconds, [force]) -> true|nil, error?', ['text: string', 'seconds: number', '[force: boolean]']),
@@ -155,6 +176,9 @@ const API = {
             api('on_map_load', 'mod:on_map_load(callback) -> token|nil, error?', 'Registers a callback when a map becomes active.', { kind: methodKind, parameters: ['callback: function'] }),
             api('on_map_unload', 'mod:on_map_unload(callback) -> token|nil, error?', 'Registers a callback before the active map exits.', { kind: methodKind, parameters: ['callback: function'] }),
             operation('events.update.subscribe', 'mod:on_update(callback) -> token|nil, error?', ['callback: function'], { kind: methodKind }),
+            api('on_game_pause_changed', 'mod:on_game_pause_changed(callback) -> token|nil, error?',
+                'Observes a known stock gameplay pause or resume edge in the current map. UPDATE ctx.game_paused is nil if no qualified sample exists.',
+                { kind: methodKind, parameters: ['callback: function(ctx, paused)'], permission: 'game.read', thread: 'game', status: 'gated' }),
             api('on_key', 'mod:on_key(key, callback) -> token|nil, error?', 'Registers a named key callback.', { kind: methodKind, parameters: ['key: string', 'callback: function'] }),
             operation('events.sensor.enter', 'mod:on_sensor_enter(name, callback) -> token|nil, error?', ['name: string', 'callback: function'], {
                 kind: methodKind,
@@ -171,6 +195,10 @@ const API = {
                 kind: methodKind,
                 insertText: 'observe_quest_phase(${1:"provider.mod:handler_id"}, function(${2:ctx}, ${3:phase})\n\t$0\nend)',
             }),
+            api('track_phase', 'mod:track_phase(ctx, contract_id) -> trace|nil, error?',
+                'Records the last delivered observation for one map and provider:handler contract, not the engine quest state.',
+                { kind: methodKind, parameters: ['ctx: map callback context', 'contract_id: string'],
+                    permission: 'quest.phase.observe', capability: 'quests.phase_handlers', status: 'gated' }),
             operation('configuration.changed', 'mod:on_config_changed(callback) -> token|nil, error?', ['callback: function(ctx, change)'], { kind: methodKind }),
             api('watch', 'mod:watch(predicate, options) -> token|nil, error?', 'Polls a bounded predicate and emits edge callbacks.', { kind: methodKind, parameters: ['predicate: function', 'options: table'] }),
             operation('core.token.cancel', 'mod:off(token) -> true|nil, error?', ['token: integer'], { kind: methodKind }),
@@ -222,19 +250,53 @@ const API = {
             api('random', 'dluma.flow.random(steps, [options]) -> step', 'Creates a deterministic owner-seeded random step.', { parameters: ['steps: step[]', '[options: table]'] }),
         ],
         std: [
+            api('progress_list', 'dluma.std.progress_list() -> string[]|nil, error?',
+                'Lists the named progress slots in this Workshop script storage identity. Requires storage.mod.', { permission: 'storage.mod', capability: 'storage.mod' }),
+            api('progress_load', 'dluma.std.progress_load(slot) -> record|nil, error?',
+                'Returns a copied progress record, or nil without an error for an absent slot. Requires storage.mod.',
+                { permission: 'storage.mod', capability: 'storage.mod', parameters: ['slot: string'] }),
+            api('progress_save', 'dluma.std.progress_save(slot, record) -> boolean|nil, error?',
+                'Saves one author-defined versioned checkpoint record, not native quest or campaign state. Requires storage.mod.',
+                { permission: 'storage.mod', capability: 'storage.mod', parameters: ['slot: string', 'record: {version, checkpoint, [data]}'] }),
+            api('progress_reset', 'dluma.std.progress_reset(slot) -> boolean|nil, error?',
+                'Resets just the named progress slot in this script storage identity. Requires storage.mod.',
+                { permission: 'storage.mod', capability: 'storage.mod', parameters: ['slot: string'] }),
             api('once', 'dluma.std.once(callback) -> callback', 'Returns a callback that runs once.', { parameters: ['callback: function'] }),
             api('cooldown', 'dluma.std.cooldown(seconds, callback) -> callback', 'Returns a cooldown-wrapped callback.', { parameters: ['seconds: number', 'callback: function'] }),
             api('all', 'dluma.std.all(...predicates) -> predicate', 'Compatibility alias for dluma.cond.all.'),
             api('any', 'dluma.std.any(...predicates) -> predicate', 'Compatibility alias for dluma.cond.any.'),
+            api('anchor_frame', 'dluma.std.anchor_frame(name_or_handle, [expected_class]) -> frame|nil, error?',
+                'Captures a tracked world object as a horizontal frame. Its to_local(point) and to_world(offset) methods return copied coordinates, not a teleport.',
+                { parameters: ['name_or_handle: string|object', '[expected_class: string]'],
+                    capability: 'world.position', permission: 'world.query', thread: 'game', status: 'gated' }),
             api('not_', 'dluma.std.not_(predicate) -> predicate', 'Compatibility alias for dluma.cond.not_.'),
             api('player_health_below', 'dluma.std.player_health_below(fraction) -> predicate', 'Compatibility alias for dluma.cond.player_health_below.', { parameters: ['fraction: number'] }),
             api('inside_sensor', 'dluma.std.inside_sensor(name) -> predicate', 'Compatibility alias for dluma.cond.inside_sensor.', { parameters: ['name: string'] }),
             api('object_enabled', 'dluma.std.object_enabled(name) -> predicate', 'Compatibility alias for dluma.cond.object_enabled.', { parameters: ['name'] }),
             api('require_object', 'dluma.std.require_object(name, [class_name]) -> predicate', 'Builds an exact object lookup predicate.', { parameters: ['name: string', '[class_name: string]'] }),
             api('rule', 'dluma.std.rule(mod, specification) -> token|nil, error?', 'Creates a bounded polling rule.', { parameters: ['mod', 'specification: table'] }),
+            api('nearest_named_marker', 'dluma.std.nearest_named_marker(names[, expected_class]) -> marker|nil, error?',
+                'Selects the nearest of up to 16 named map markers to the local player in one map generation. Requires world.query and player.read.',
+                { parameters: ['names: string[]', '[expected_class: string]'] }),
+            api('player_within_marker',
+                'dluma.std.player_within_marker(name, radius, vertical_tolerance[, expected_class]) -> boolean|nil, error?',
+                'Checks the X/Z radius and separate Y tolerance around an exact map marker in the current generation. Requires world.query and player.read.',
+                { parameters: ['name: string', 'radius: number', 'vertical_tolerance: number', '[expected_class: string]'] }),
         ],
     },
 };
+
+API.namespaces.std.push(api('watch_marker_range', 'dluma.std.watch_marker_range(options) -> handle|nil, error?',
+    'Watches player entry and exit around an exact marker with independent enter/exit X/Z and Y tolerances. Requires game.read, player.read and world.query.',
+    { parameters: ['options: {name, enter_radius, exit_radius, enter_vertical_tolerance, exit_vertical_tolerance, [interval], [on_enter], [on_exit], [expected_class], [on_error]}'], capability: 'world.position', permission: 'world.query', thread: 'game' }));
+
+API.namespaces.std.push(api('periodic_choice', 'dluma.std.periodic_choice(options) -> handle|nil, error?',
+    'Runs a random local callback at pause-aware intervals; stops on cancellation, map exit or ordinary callback failure.',
+    { parameters: ['options: {min_seconds, max_seconds, choices, [on_error]}'], capability: 'core.timers', permission: 'game.read', thread: 'game' }));
+
+API.namespaces.std.push(api('wait_ready', 'dluma.std.wait_ready(ctx, probe, on_ready, [options]) -> request|nil, error?',
+    'Retries a readiness callback until success, timeout, cancellation or a map transition. Wall-clock timing, not game-pause-aware.',
+    { parameters: ['ctx: map callback context', 'probe: function', 'on_ready: function', '[options: table]'], capability: 'core.timers', thread: 'game' }));
 
 API.methods = [...API.namespaces.mod, ...API.namespaces.object, ...API.namespaces.player_handle];
 
@@ -255,5 +317,10 @@ function signatureFor(namespaceName, label) {
     if (namespaceName === 'method') return lookupMethod(label);
     return lookupMember(namespaceName, label);
 }
+
+API.namespaces.std.push(api('bind_options', 'dluma.std.bind_options(keys, on_change, [on_error]) -> binding|nil, error?',
+    'Reads up to 16 mod options and subscribes to actual changes of those keys in a global Lua mod.',
+    { parameters: ['keys: string[]', 'on_change: function', '[on_error: function]'],
+        capability: 'configuration.mod', permission: 'configuration.read', thread: 'game', status: 'implemented' }));
 
 module.exports = { API, lookupApi, lookupMember, lookupMethod, signatureFor };

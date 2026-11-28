@@ -1,5 +1,4 @@
 #include "dlw_player_appearance.h"
-#include "dlw_player_appearance_native.h"
 #include "../dlw_common.h"
 #include "../dlw_lua_project_exit.h"
 #include <string.h>
@@ -264,8 +263,49 @@ void dluma_player_appearance_prepare_capabilities(DlumaCapabilityRegistry* regis
         1, writable, write_status);
 }
 
+static int should_log_selection(const DlumaModOwner* owner,
+    DlumaAppearanceDiagnosticState* diagnostics, DlumaAppearanceReason reason,
+    const char* character, const char* name)
+{
+    DlumaAppearanceFailureDiagnostic* entry;
+    uint32_t map_generation;
+    /* Preserve every success and uncertain result: that result may mean a
+     * mutation reached the engine, unlike an ordinary optional refusal. */
+    if (!diagnostics || reason <= DLUMA_APPEARANCE_OK ||
+        reason >= DLUMA_APPEARANCE_UNCERTAIN ||
+        !owner->owner_id || owner->state != DLUMA_MOD_OWNER_ACTIVE ||
+        owner->language != DLUMA_MOD_LANGUAGE_LUA ||
+        (owner->scope != DLUMA_SCOPE_MAP && owner->scope != DLUMA_SCOPE_PROJECT))
+        return 1;
+    map_generation = dluma_lua_runtime_current_map_generation();
+    if (!map_generation || map_generation != owner->map_generation)
+        return 1;
+    if (diagnostics->owner_id != owner->owner_id ||
+        diagnostics->owner_generation != owner->generation ||
+        diagnostics->map_generation != map_generation) {
+        memset(diagnostics, 0, sizeof(*diagnostics));
+        diagnostics->owner_id = owner->owner_id;
+        diagnostics->owner_generation = owner->generation;
+        diagnostics->map_generation = map_generation;
+    }
+    for (uint32_t i = 0; i < DLUMA_APPEARANCE_FAILURE_HISTORY; ++i) {
+        const DlumaAppearanceFailureDiagnostic* prior = &diagnostics->failures[i];
+        if (prior->reason == reason && !strcmp(prior->character, character) &&
+            !strcmp(prior->name, name))
+            return 0;
+    }
+    /* New keys always log. The oldest entry can be forgotten under churn
+     * rather than hiding a first failure when the finite history fills. */
+    entry = &diagnostics->failures[diagnostics->next];
+    diagnostics->next = (diagnostics->next + 1U) % DLUMA_APPEARANCE_FAILURE_HISTORY;
+    entry->reason = reason;
+    memcpy(entry->character, character, strlen(character) + 1U);
+    memcpy(entry->name, name, strlen(name) + 1U);
+    return 1;
+}
+
 DlumaStatus dluma_player_appearance_invoke(DlumaModOwner* owner, uint32_t operation,
-    const void* request, void* result)
+    const void* request, void* result, DlumaAppearanceDiagnosticState* diagnostics)
 {
     DlumaAppearanceCatalog catalog = {0};
     DlumaAppearanceReason reason;
@@ -295,13 +335,17 @@ DlumaStatus dluma_player_appearance_invoke(DlumaModOwner* owner, uint32_t operat
         status = status_for_reason(reason);
         {
             char character[DLUMA_APPEARANCE_KEY_BYTES], name[DLUMA_APPEARANCE_KEY_BYTES];
-            if (copy_key(character, query->character) && copy_key(name, query->name)) {
-                dluma_log_pair("INFO", "appearance_character", character);
-                dluma_log_pair("INFO", "appearance_name", name);
+            int named = copy_key(character, query->character) && copy_key(name, query->name);
+            if (should_log_selection(owner, diagnostics, reason,
+                    named ? character : "", named ? name : "")) {
+                if (named) {
+                    dluma_log_pair("INFO", "appearance_character", character);
+                    dluma_log_pair("INFO", "appearance_name", name);
+                }
+                dluma_log_pair("INFO", "appearance_set", reason == DLUMA_APPEARANCE_UNCERTAIN
+                    ? "uncertain" : reason ? "refused" : output->changed ? "selected" : "already_selected");
+                dluma_log_u64("INFO", "appearance_reason", reason);
             }
-            dluma_log_pair("INFO", "appearance_set", reason == DLUMA_APPEARANCE_UNCERTAIN
-                ? "uncertain" : reason ? "refused" : output->changed ? "selected" : "already_selected");
-            dluma_log_u64("INFO", "appearance_reason", reason);
         }
         break;
     }

@@ -926,6 +926,93 @@ def validate_sidecar(
     return document
 
 
+@dataclass(frozen=True)
+class AuthoredRoute:
+    quest: str
+    phase: str
+    source_line: int
+    runtime_kind: str
+    contract_id: str
+    wait: float
+    completion: str
+
+
+def check_authored_routes(
+    *,
+    source_path: Path,
+    output_path: Path,
+    project_root: Path,
+    aliases: Sequence[AliasDeclaration] = (),
+) -> list[AuthoredRoute]:
+    """Check exact PXSL → stock XML → existing sidecar wiring without writes."""
+    root = project_root.resolve(strict=True)
+    _reject_reparse_chain(root, source_path)
+    _reject_reparse_chain(root, output_path)
+    source = _read_exact_file(source_path, MAX_SOURCE_BYTES)
+    output = _read_exact_file(output_path, MAX_OUTPUT_BYTES)
+    if not _inside(root, source.final_path) or not _inside(root, output.final_path):
+        raise QuestPhaseAuthoringError("handle-derived source or output escapes project root")
+    directives = parse_directives(source.data, aliases)
+    sidecar = sidecar_path_for(output.final_path)
+    if not os.path.lexists(sidecar):
+        if not directives:
+            return []
+        raise QuestPhaseAuthoringError(
+            f"sidecar is missing: {sidecar.name}; compile the PXSL in the DLUMA-enabled Editor"
+        )
+    verified = validate_sidecar(sidecar_path=sidecar, output_path=output.final_path, project_root=root)
+    if not _same_recorded_path(verified["source"]["path"], source.final_path):
+        raise QuestPhaseAuthoringError("sidecar is bound to a different source, not the selected PXSL")
+    if (verified["source"]["sha256"].upper() != source.sha256 or
+            verified["output"]["sha256"].upper() != output.sha256):
+        raise QuestPhaseAuthoringError("source or compiled XML changed during the route check; try again")
+
+    rows = {(row["quest"], row["phase"]): row for row in verified["bindings"]}
+    routes: list[AuthoredRoute] = []
+    matches = match_directives_to_xml(directives, output.data) if directives else ()
+    for directive, quest in matches:
+        phase = directive.phase_id
+        where = f"source line {directive.source_line}, {quest} / {phase}"
+        row = rows.pop((quest, phase), None)
+        if row is None:
+            raise QuestPhaseAuthoringError(
+                f"{where}: missing compiled binding for {directive.contract_id}; recompile the quest"
+            )
+        expected = {
+            "source_line": directive.source_line,
+            "runtime_kind": directive.runtime_kind,
+            "provider_mod": directive.provider_mod,
+            "handler": directive.handler_id,
+            "contract_id": directive.contract_id,
+            "wait": directive.wait,
+            "completion": directive.completion,
+        }
+        mismatches = [field for field, value in expected.items() if row[field] != value]
+        # Comparing Python objects directly would equate JSON true and 1.
+        # Don't print argument values, which need not be public.
+        arguments = json.dumps(
+            row["arguments"], ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        ).encode("utf-8")
+        if arguments != directive.arguments_json:
+            mismatches.append("arguments")
+        if mismatches:
+            raise QuestPhaseAuthoringError(
+                f"{where}: sidecar does not match {directive.contract_id} in "
+                f"{', '.join(mismatches)}; recompile the quest with the matching aliases"
+            )
+        routes.append(AuthoredRoute(
+            quest, phase, directive.source_line, directive.runtime_kind,
+            directive.contract_id, directive.wait, directive.completion,
+        ))
+    if rows:
+        quest, phase = next(iter(rows))
+        raise QuestPhaseAuthoringError(
+            f"unexpected sidecar route {quest} / {phase}; supply the original alias inventory "
+            "if used, or recompile the quest"
+        )
+    return routes
+
+
 def compile_and_emit(
     *,
     source_path: Path,
@@ -1016,35 +1103,55 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--stock-edf", type=Path, action="append", default=[])
     parser.add_argument("--aliases", type=Path)
     parser.add_argument("--write-edf", type=Path)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check-routes",
+        action="store_true",
+        help="check current PXSL, XML and sidecar bindings; never rewrite files",
+    )
+    mode.add_argument(
         "--validate-existing-output",
         action="store_true",
         help="emit/validate a sidecar without invoking the stock compiler",
     )
     args = parser.parse_args(argv)
+    if args.check_routes and args.write_edf:
+        parser.error("--check-routes is read-only and cannot be used with --write-edf")
     try:
         declarations = _load_aliases(args.aliases)
         stock = parse_stock_commands(args.stock_edf)
         aliases, rejected = filter_aliases(declarations, stock)
-        if args.write_edf:
-            _atomic_publish(args.write_edf, build_edf(aliases), args.project_root)
-        if not args.validate_existing_output:
-            raise QuestPhaseAuthoringError(
-                "offline CLI requires --validate-existing-output; the native Editor owns compilation"
+        if args.check_routes:
+            routes = check_authored_routes(
+                source_path=args.source, output_path=args.output,
+                project_root=args.project_root, aliases=aliases)
+        else:
+            if args.write_edf:
+                _atomic_publish(args.write_edf, build_edf(aliases), args.project_root)
+            if not args.validate_existing_output:
+                raise QuestPhaseAuthoringError(
+                    "use --check-routes for read-only inspection or --validate-existing-output "
+                    "to emit a sidecar; the native Editor owns compilation"
+                )
+            result = compile_and_emit(
+                source_path=args.source,
+                output_path=args.output,
+                project_root=args.project_root,
+                aliases=aliases,
+                compiler=lambda _source, output: output.is_file(),
             )
-        result = compile_and_emit(
-            source_path=args.source,
-            output_path=args.output,
-            project_root=args.project_root,
-            aliases=aliases,
-            compiler=lambda _source, output: output.is_file(),
-        )
-    except QuestPhaseAuthoringError as exc:
+    except (OSError, ValueError) as exc:
         print(f"quest phase authoring failed: {exc}", file=sys.stderr)
         return 2
     for command, reason in sorted(rejected.items()):
         print(f"alias rejected: {command}: {reason}", file=sys.stderr)
-    print(f"quest phase sidecar: {result if result else 'not required'}")
+    if args.check_routes:
+        for route in routes:
+            print(f"line {route.source_line}: {route.quest} / {route.phase} -> "
+                  f"{route.contract_id} [{route.runtime_kind}, {route.completion}, wait={route.wait:g}s]")
+        print(f"Checked {len(routes)} authored route(s). Static wiring only; this does not prove live dispatch.")
+    else:
+        print(f"quest phase sidecar: {result if result else 'not required'}")
     return 0
 
 

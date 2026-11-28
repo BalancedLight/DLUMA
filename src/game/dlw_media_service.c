@@ -419,6 +419,38 @@ static uint32_t dluma_media_owner_wave_count(
     return count;
 }
 
+static void dluma_media_reclaim_finished_owner_cues(const DlumaModOwner* owner)
+{
+    const uint64_t owner_id = owner->owner_id;
+    const uint32_t owner_generation = owner->generation;
+    uint32_t index;
+    /* Only on quota pressure. Poll this caller's exact handles, never cue
+       names, never issue native stop, and never infer completion on failure. */
+    for (index = 0; index < DLUMA_MEDIA_MAX_WAVES; ++index) {
+        DlumaMediaWaveOwnerSlot* wave = &g_dluma_media.waves[index];
+        DlumaMediaCueState state = {0};
+        DlumaMediaToken token;
+        uint32_t generation;
+        int status;
+        if (g_dluma_media.transitioning || g_dluma_media.stopping ||
+            dluma_atomic_compare_exchange(&g_dluma_media.transition_refusals, 0, 0))
+            break;
+        if (!wave->active || wave->owner_id != owner_id ||
+            wave->owner_generation != owner_generation)
+            continue;
+        generation = wave->generation;
+        token = wave->adapter_token;
+        state.size = (unsigned int)sizeof(state);
+        state.version = DLUMA_MEDIA_STRUCT_VERSION;
+        status = dluma_player_media_adapter_wave_state(token, &state);
+        if ((status == DLUMA_MEDIA_RESULT_STALE ||
+             (status == DLUMA_MEDIA_RESULT_SUCCESS && !state.playing)) &&
+            wave->active && wave->generation == generation &&
+            wave->adapter_token == token)
+            memset(wave, 0, sizeof(*wave));
+    }
+}
+
 static DlumaStatus dluma_media_cue_play(
     DlumaModOwner* owner,
     const DlumaAudioCuePlayRequest* request,
@@ -451,9 +483,17 @@ static DlumaStatus dluma_media_cue_play(
         return DLUMA_STATUS_NOT_FOUND;
     if (request->start_ms > duration)
         return DLUMA_STATUS_INVALID_ARGUMENT;
-    if (dluma_media_owner_wave_count(owner) >=
-        DLUMA_MEDIA_MAX_WAVES_PER_OWNER)
-        return DLUMA_STATUS_LIMIT_EXCEEDED;
+    if (dluma_media_owner_wave_count(owner) >= DLUMA_MEDIA_MAX_WAVES_PER_OWNER) {
+        dluma_media_reclaim_finished_owner_cues(owner);
+        if (g_dluma_media.transitioning || g_dluma_media.stopping ||
+            dluma_atomic_compare_exchange(&g_dluma_media.transition_refusals, 0, 0))
+            return DLUMA_STATUS_UNAVAILABLE;
+        /* A native read must not leave a pre-transition bank borrowed. */
+        status = dluma_media_resolve_bank(owner, request->bank_token, &bank, 0);
+        if (status != DLUMA_STATUS_OK) return status;
+        if (dluma_media_owner_wave_count(owner) >= DLUMA_MEDIA_MAX_WAVES_PER_OWNER)
+            return DLUMA_STATUS_LIMIT_EXCEEDED;
+    }
     for (index = 0; index < DLUMA_MEDIA_MAX_WAVES; ++index)
         if (!g_dluma_media.waves[index].active) break;
     if (index == DLUMA_MEDIA_MAX_WAVES)
@@ -703,7 +743,7 @@ static DlumaStatus dluma_media_music_release(
     return status;
 }
 
-static int dluma_media_sequence_retired(int status)
+static int dluma_media_adapter_retired(int status)
 {
     return status == DLUMA_MEDIA_RESULT_SUCCESS || status == DLUMA_MEDIA_RESULT_STALE;
 }
@@ -727,7 +767,7 @@ static int dluma_media_sequence_ready(void* context, uint64_t lease)
 static int dluma_media_sequence_release(void* context, uint64_t lease)
 {
     (void)context;
-    return dluma_media_sequence_retired(dluma_player_media_adapter_music_release(lease));
+    return dluma_media_adapter_retired(dluma_player_media_adapter_music_release(lease));
 }
 
 static int dluma_media_sequence_play(
@@ -777,7 +817,7 @@ static int dluma_media_sequence_state(void* context, uint64_t wave, uint64_t* po
 static int dluma_media_sequence_stop(void* context, uint64_t wave, uint32_t fade)
 {
     (void)context;
-    return dluma_media_sequence_retired(dluma_player_media_adapter_stop_wave_fade(wave, fade));
+    return dluma_media_adapter_retired(dluma_player_media_adapter_stop_wave_fade(wave, fade));
 }
 
 static uint32_t dluma_media_sequence_random(void* context, uint32_t bound)
@@ -1044,7 +1084,8 @@ void dluma_media_service_tick(
     }
     if (!g_dluma_media.transitioning && !g_dluma_media.stopping)
         dluma_music_sensor_tick(GetTickCount64(),
-            g_dluma_media.music.active || g_dluma_media.sequence.lease != 0);
+            g_dluma_media.music.active || g_dluma_media.sequence.lease != 0,
+            dluma_lua_runtime_current_map_generation());
     if (g_dluma_media.transitioning && !g_dluma_media.retained &&
         !g_dluma_media.transition_cleanup_failed &&
         dluma_lua_runtime_current_map_generation() !=
@@ -1054,6 +1095,14 @@ void dluma_media_service_tick(
         if (level && level != g_dluma_media.transition_outgoing_level)
             dluma_atomic_exchange(&g_dluma_media.transitioning, 0);
     }
+}
+
+int dluma_media_service_sensor_sample(uint32_t generation, DlumaMusicSensorSample* out)
+{
+    if (!g_dluma_media.initialized || g_dluma_media.transitioning || g_dluma_media.stopping ||
+        dluma_atomic_compare_exchange(&g_dluma_media.transition_refusals, 0, 0))
+        return 0;
+    return dluma_music_sensor_sample(generation, out);
 }
 
 int dluma_media_service_begin_transition(
@@ -1312,8 +1361,8 @@ int dluma_media_service_revoke_owner(
             (owner_generation &&
              wave->owner_generation != owner_generation))
             continue;
-        if (dluma_player_media_adapter_stop_wave(wave->adapter_token) ==
-            DLUMA_MEDIA_RESULT_SUCCESS)
+        if (dluma_media_adapter_retired(
+                dluma_player_media_adapter_stop_wave(wave->adapter_token)))
             memset(wave, 0, sizeof(*wave));
         else
             drained = 0;

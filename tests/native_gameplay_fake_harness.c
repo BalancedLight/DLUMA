@@ -1484,6 +1484,55 @@ static int case_handle_capacity_fails_closed(void)
     return 1;
 }
 
+static int case_world_index_copies_exact_class_without_handles(void)
+{
+    FakeWorld world;
+    DlumaLua54WorldIndexPage page;
+    DlumaLua54Object object;
+    DlumaLua54Error error;
+    uint32_t calls, cursor, i;
+    uint64_t epoch;
+    unsigned int seen = 0;
+    fake_init_world(&world);
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world, DLUMA_NATIVE_READY_WORLD_FIND, 54));
+    calls = world.object_by_id_calls;
+
+    memset(&page, 0, sizeof(page));
+    page.struct_size = sizeof(page); fake_error(&error);
+    CHECK(dluma_native_gameplay_world_list_indexed(54, "ModelObject", 0, 0, 1,
+        &page, &error));
+    CHECK(page.map_generation == 54 && page.count == 1 && page.next_index);
+    CHECK(page.rows[0].object_id >= 12 && page.rows[0].object_id <= 14);
+    CHECK(fake_streq(page.rows[0].class_name, "ModelObject"));
+    seen |= 1u << (unsigned int)(page.rows[0].object_id - 12);
+    cursor = page.next_index;
+    epoch = page.index_epoch;
+    fake_error(&error);
+    CHECK(dluma_native_gameplay_world_list_indexed(54, "ModelObject", epoch, cursor, 2,
+        &page, &error));
+    CHECK(page.count == 2 && !page.next_index);
+    for (i = 0; i < page.count; ++i) {
+        CHECK(page.rows[i].object_id >= 12 && page.rows[i].object_id <= 14);
+        CHECK(page.rows[i].name[0] && fake_streq(page.rows[i].class_name, "ModelObject"));
+        seen |= 1u << (unsigned int)(page.rows[i].object_id - 12);
+    }
+    CHECK(seen == 7 && world.object_by_id_calls == calls);
+    CHECK(dluma_native_gameplay_world_list_indexed(54, "modelobject", 0, 0, 1,
+        &page, &error));
+    CHECK(!page.count && !page.next_index && world.object_by_id_calls == calls);
+    CHECK(fake_find(12, 54, "DLUMA_LocalA", "", &object, &error));
+    CHECK(object.handle_id == 1u);
+    fake_change_generation(&world, 55);
+    CHECK(fake_scan_to_terminal());
+    fake_error(&error);
+    CHECK(!dluma_native_gameplay_world_list_indexed(55, "ModelObject", epoch, cursor, 2,
+        &page, &error));
+    CHECK(!page.count && fake_streq(error.code, "world_index_stale") && error.retryable);
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
 static int case_world_find_epoch_change_rejects_handle_commit(void)
 {
     FakeWorld world;
@@ -2716,6 +2765,7 @@ int main(void)
         {"stale_generation_handle", case_stale_generation_handle},
         {"handle_revalidation_failure", case_handle_revalidation_failure},
         {"handle_capacity_fails_closed", case_handle_capacity_fails_closed},
+        {"world_index_copies_exact_class_without_handles", case_world_index_copies_exact_class_without_handles},
         {"world_find_epoch_change_rejects_handle_commit", case_world_find_epoch_change_rejects_handle_commit},
         {"derived_sensor_and_base_interface", case_derived_sensor_and_base_interface},
         {"wrong_sensor_class", case_wrong_sensor_class},

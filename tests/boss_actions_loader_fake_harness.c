@@ -94,6 +94,7 @@ int main(void)
     assert(caught && !g_dluma_boss.callbacks && !g_dluma_boss.instructions); argument_fault = 0;
     x = make_instruction("DLUMAPeriodicChoiceStart", 3, &a, NULL);
     assert(x && x != (void *)1 && x->valid);
+    assert(x->periodic_cadence.min_ms == 10000 && x->periodic_cadence.max_ms == 30000);
     x->vtable->debug(x, &label); assert(label.data && strstr(label.data, "DLUMAPeriodicChoiceStart")); free(label.data);
     x->vtable->execute(x); assert(x->done && unavailable && !x->periodic_token && !enqueued);
     x->vtable->reset(x); assert(!x->done); x->vtable->destroy(x, 1);
@@ -101,6 +102,22 @@ int main(void)
     assert(x && x != (void *)1 && x->valid); x->vtable->execute(x); assert(x->done); x->vtable->destroy(x, 1);
     x = make_instruction("DLUMAPeriodicChoiceStart", 2, &a, NULL);
     assert(x && !x->valid); x->vtable->execute(x); assert(x->done); x->vtable->destroy(x, 1);
+    {
+        Argument max = { NULL, "18.5", NULL }, min = { &max, "6.25", NULL };
+        c.next = &min;
+        x = make_instruction("DLUMAPeriodicChoiceStart", 5, &a, NULL);
+        assert(x && x->valid && x->periodic_cadence.min_ms == 6250 &&
+               x->periodic_cadence.max_ms == 18500);
+        x->vtable->destroy(x, 1);
+        x = make_instruction("DLUMAPeriodicChoiceStart", 4, &a, NULL);
+        assert(x && !x->valid); x->vtable->execute(x); assert(x->done); x->vtable->destroy(x, 1);
+        max.value = "5";
+        x = make_instruction("DLUMAPeriodicChoiceStart", 5, &a, NULL);
+        assert(x && !x->valid); x->vtable->execute(x); assert(x->done); x->vtable->destroy(x, 1);
+        c.next = NULL;
+        x = make_instruction("DLUMAPeriodicChoiceStart", 5, &a, NULL);
+        assert(x && !x->valid); x->vtable->destroy(x, 1);
+    }
     b.value = "FlashTemplate"; x = make_instruction("DLUMAPeriodicChoiceStart", 3, &a, NULL);
     assert(x && !x->valid); x->vtable->destroy(x, 1); b.value = "ChatTemplate";
     c.value = "Bad Group"; x = make_instruction("DLUMAPeriodicChoiceStart", 3, &a, NULL);

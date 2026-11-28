@@ -34,6 +34,18 @@ Player-variable overrides support global, project and map mods with `world.write
 access. They are transient and owned by the calling mod. Player replacement
 invalidates prior handles; reacquire the local player before applying new values.
 
+## Map scripting
+
+[Check player proximity to one exact marker](PLAYER_MARKER_PROXIMITY.md)
+
+[Watch entry and exit at an authored marker](MARKER_RANGE_WATCH.md)
+
+[Choose project callbacks at random game-time intervals](PERIODIC_CHOICE.md)
+
+## Companion audio
+
+[Play and stop exact cue instances](AUDIO_CUE_INSTANCES.md)
+
 ## Configuration key bindings
 
 Configuration schemas can declare `type: "keybind"` with an integer default Windows virtual-key code from 1 through 254. The configuration screen displays a key name and captures a replacement when the player edits the binding.
@@ -41,5 +53,7 @@ Configuration schemas can declare `type: "keybind"` with an integer default Wind
 Mods receive an integer from `configuration.get`. Key bindings use the same saved-value format as integer settings; bounds and step are implicit.
 
 Integer settings may specify `legacyDefault` in JSON schemas (or `legacy_default` in Lua schemas) to map one previously saved, now out-of-range integer to the current default. Other invalid saved values remain errors. The value is saved when the player changes the setting.
+
+[Apply live mod options in Lua](LIVE_MOD_OPTIONS.md)
 
 [HUD visibility and shared handlers](HUD_ACTIONS.md)

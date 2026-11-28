@@ -18,6 +18,8 @@ typedef struct DlumaMusicSensorRuntime {
     uint32_t attempts;
     uint32_t random_state;
     uint32_t logged_revision;
+    uint32_t sample_scope_generation;
+    DlumaMusicSensorSample sample;
 } DlumaMusicSensorRuntime;
 
 static DlumaMusicSensorRuntime g_music_sensor;
@@ -185,14 +187,34 @@ static int start_sensor(DlumaMusicSensorRuntime* runtime, DlumaMusicScrPreset* p
     return 1;
 }
 
-static void sensor_tick_owned(uint64_t now, int exclusive)
+static void record_sample(DlumaMusicSensorRuntime* runtime, uint32_t generation,
+    DlumaMusicSensorReason reason, const char* selected)
+{
+    DlumaMusicSensorSample* sample = &runtime->sample;
+    if (!generation) return;
+    sample->struct_size = sizeof(*sample);
+    sample->map_generation = generation;
+    sample->reason = reason;
+    sample->phase = runtime->sequence.current.phase;
+    sample->playback = runtime->sequence.current.playback;
+    sample->main_probe_attempts = runtime->attempts;
+    if (selected)
+        dluma_str_copy(sample->selected_preset, sizeof(sample->selected_preset), selected);
+    if (runtime->sequence.lease)
+        dluma_str_copy(sample->sequence_preset, sizeof(sample->sequence_preset), runtime->preset.name);
+    if (sample->phase >= DLUMA_MUSIC_INTRO && sample->phase <= DLUMA_MUSIC_END)
+        dluma_str_copy(sample->cue, sizeof(sample->cue), runtime->preset.phases[sample->phase - 1].cue);
+}
+
+static void sensor_tick_owned(uint64_t now, int exclusive, uint32_t generation)
 {
     DlumaMusicSensorRuntime* runtime = &g_music_sensor;
     const void* sensor = 0;
     const void* stock = 0;
     void* manager = 0;
-    char name[DLUMA_MUSIC_SCR_NAME_CAPACITY];
+    char name[DLUMA_MUSIC_SCR_NAME_CAPACITY] = {0};
     DlumaMusicScrPreset preset;
+    const char* selected;
     int occupied = 0;
     int allowed;
     if (!runtime->sequence.lease && !dluma_music_scr_native_has_presets())
@@ -201,14 +223,17 @@ static void sensor_tick_owned(uint64_t now, int exclusive)
             name, sizeof(name), &occupied) != DLUMA_MEDIA_RESULT_SUCCESS) {
         (void)dluma_music_sequence_suspend(&runtime->sequence, &g_sensor_backend);
         (void)dluma_music_scr_native_reserve_ambient(0, 0);
+        record_sample(runtime, generation, DLUMA_SENSOR_MANAGER_UNAVAILABLE, 0);
         return;
     }
     if (runtime->manager && manager != runtime->manager &&
         runtime->sequence.lease) {
         (void)dluma_music_scr_native_reserve_ambient(0, 0);
+        record_sample(runtime, generation, DLUMA_SENSOR_TRANSITION_PENDING, 0);
         return; /* Transition teardown owns cleanup for the outgoing manager. */
     }
     runtime->manager = manager;
+    selected = stock && sensor ? name : 0;
     allowed = !exclusive && dluma_music_scr_native_allows_playback(manager);
     if (sensor != runtime->observed_sensor || stock != runtime->observed_preset) {
         runtime->observed_sensor = sensor;
@@ -224,8 +249,10 @@ static void sensor_tick_owned(uint64_t now, int exclusive)
     }
     if (runtime->sensor && (sensor != runtime->sensor ||
             (stock && stock != runtime->stock_preset))) {
-        if (dluma_music_sequence_leave(&runtime->sequence, &g_sensor_backend) != DLUMA_SEQUENCE_OK)
+        if (dluma_music_sequence_leave(&runtime->sequence, &g_sensor_backend) != DLUMA_SEQUENCE_OK) {
+            record_sample(runtime, generation, DLUMA_SENSOR_TRANSITION_PENDING, selected);
             return;
+        }
         runtime->sensor = 0;
         runtime->stock_preset = 0;
         dluma_log_pair("INFO", "music_sensor_leave", runtime->preset.name);
@@ -236,6 +263,10 @@ static void sensor_tick_owned(uint64_t now, int exclusive)
         if (runtime->sequence.current.playback == DLUMA_MUSIC_RELEASING)
             (void)dluma_music_sequence_tick(&runtime->sequence, &g_sensor_backend, now);
         publish_playback(runtime, 1);
+        record_sample(runtime, generation, exclusive ? DLUMA_SENSOR_API_OWNER :
+            occupied && !stock ? DLUMA_SENSOR_SELECTOR_PENDING :
+            !sensor && !runtime->sequence.lease ? DLUMA_SENSOR_IDLE :
+            DLUMA_SENSOR_STOCK_BLOCKED, selected);
         return;
     }
     if (stock && sensor && !runtime->sensor && runtime->attempts < 3 &&
@@ -245,29 +276,53 @@ static void sensor_tick_owned(uint64_t now, int exclusive)
     if (runtime->sequence.lease &&
         !dluma_music_scr_native_reserve_ambient(manager, 1)) {
         publish_playback(runtime, 0);
+        record_sample(runtime, generation, DLUMA_SENSOR_AMBIENT_PENDING, selected);
         return;
     }
     (void)dluma_music_sequence_tick(&runtime->sequence, &g_sensor_backend, now);
     if (!runtime->sequence.lease)
         (void)dluma_music_scr_native_reserve_ambient(manager, 0);
     publish_playback(runtime, 0);
+    record_sample(runtime, generation,
+        runtime->sequence.outcome == DLUMA_SEQUENCE_FAILED ? DLUMA_SENSOR_SEQUENCE_FAILED :
+        runtime->sequence.lease ? DLUMA_SENSOR_ACTIVE :
+        runtime->attempts ? DLUMA_SENSOR_MAIN_UNAVAILABLE :
+        occupied && !stock ? DLUMA_SENSOR_SELECTOR_PENDING : DLUMA_SENSOR_IDLE, selected);
     if (runtime->logged_revision != runtime->sequence.revision) {
         runtime->logged_revision = runtime->sequence.revision;
         dluma_log_u64("INFO", "music_sensor_phase", runtime->sequence.current.phase);
     }
 }
 
-void dluma_music_sensor_tick(uint64_t now, int exclusive)
+void dluma_music_sensor_tick(uint64_t now, int exclusive, uint32_t map_generation)
 {
     if (dluma_atomic_compare_exchange(&g_sensor_close_frozen, 0, 0) ||
         !sensor_try_enter()) return;
     if (!dluma_atomic_compare_exchange(&g_sensor_close_frozen, 0, 0)) {
         /* Publish before a play can create a token. */
         dluma_atomic_exchange(&g_sensor_occupied, 1);
-        sensor_tick_owned(now, exclusive);
+        memset(&g_music_sensor.sample, 0, sizeof(g_music_sensor.sample));
+        if (!g_music_sensor.sample_scope_generation)
+            g_music_sensor.sample_scope_generation = map_generation;
+        /* Never relabel outgoing sensor state with an incoming generation.
+         * The existing media lifecycle reset retires the old receiver. */
+        sensor_tick_owned(now, exclusive,
+            map_generation == g_music_sensor.sample_scope_generation ? map_generation : 0);
         sensor_publish_occupancy();
     }
     sensor_leave();
+}
+
+int dluma_music_sensor_sample(uint32_t generation, DlumaMusicSensorSample* out)
+{
+    int ok;
+    if (!out || !generation || !sensor_try_enter()) return 0;
+    ok = !dluma_atomic_compare_exchange(&g_sensor_close_frozen, 0, 0) &&
+        g_music_sensor.sample.map_generation == generation &&
+        g_music_sensor.sample.reason != DLUMA_SENSOR_NONE;
+    if (ok) *out = g_music_sensor.sample;
+    sensor_leave();
+    return ok;
 }
 
 int dluma_music_sensor_lifecycle_enter(void)

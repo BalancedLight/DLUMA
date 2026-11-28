@@ -242,6 +242,26 @@ def test_live_change_queue_is_copied_coalesced_and_dispatched_on_game_thread():
     assert "dluma_helper_make_readonly(state);" in helper
 
 
+def test_describe_uses_same_owner_schema_and_effective_read_as_get():
+    runtime = text(RUNTIME)
+    resolver = block(runtime, "static DlumaLuaConfigSchema* dluma_lua_runtime_config_resolve(",
+                     "static int dluma_lua_runtime_config_get(")
+    scalar = block(runtime, "static int dluma_lua_runtime_config_get(",
+                   "static int dluma_lua_runtime_config_describe(")
+    description = block(runtime, "static int dluma_lua_runtime_config_describe(",
+                        "static int dluma_lua_runtime_subscription_added(")
+    for identity in ("slot->metadata.registry_key", "slot->metadata.metadata_fingerprint",
+                     "slot->metadata.config_schema_fingerprint"):
+        assert identity in resolver
+    assert "dluma_lua_config_snapshot(" in resolver and "dluma_lua_config_read(" in resolver
+    assert "dluma_lua_runtime_config_resolve(" in scalar
+    assert description.index("DLUMA_ACCESS_CONFIGURATION_READ") < description.index(
+        "dluma_lua_runtime_config_resolve("
+    )
+    assert "dluma_lua_config_default_value(" in description and "has_saved_override" in description
+    assert "dluma_lua_config_write(" not in description and "dluma_lua_config_reset(" not in description
+
+
 def test_public_api_version_docs_and_intellisense_move_together():
     api = text(API)
     helper = text(HELPER)

@@ -121,6 +121,11 @@ int dluma_player_media_adapter_stop_wave_fade(DlumaMediaToken wave, unsigned int
 }
 
 int dluma_stricmp(const char* a, const char* b) { return _stricmp(a, b); }
+void dluma_str_copy(char* dest, unsigned int capacity, const char* source)
+{
+    assert(strlen(source) < capacity);
+    strcpy_s(dest, capacity, source);
+}
 void dluma_log_pair(const char* level, const char* label, const char* value)
 { (void)level; (void)label; (void)value; }
 void dluma_log_u64(const char* level, const char* label, ULONGLONG value)
@@ -129,6 +134,8 @@ void dluma_log_u64(const char* level, const char* label, ULONGLONG value)
 int main(void)
 {
     DlumaMusicSequenceStateResult output = {0};
+    DlumaMusicSensorSample sample = {0};
+    assert(!dluma_music_sensor_sample(17, &sample));
     dluma_music_sensor_reset();
     assert(dluma_music_sensor_begin_close() == 0);
     g_sensor_close_frozen = 0;
@@ -136,47 +143,65 @@ int main(void)
     assert(dluma_music_sensor_begin_close() == 1);
     sensor_leave();
     g_sensor_close_frozen = 0;
+    available = 0;
+    dluma_music_sensor_tick(90, 0, 17);
+    assert(dluma_music_sensor_sample(17, &sample) && sample.reason == DLUMA_SENSOR_MANAGER_UNAVAILABLE);
+    available = 1;
     active_sensor = &sensor_a;
+    dluma_music_sensor_tick(95, 0, 17);
+    assert(dluma_music_sensor_sample(17, &sample) && sample.reason == DLUMA_SENSOR_SELECTOR_PENDING);
     active_preset = &ordinary;
-    dluma_music_sensor_tick(100, 0);
+    dluma_music_sensor_tick(100, 0, 17);
+    assert(dluma_music_sensor_sample(17, &sample) && sample.reason == DLUMA_SENSOR_IDLE
+        && !strcmp(sample.selected_preset, "Ordinary"));
     assert(starts == 0);
     active_preset = &enhanced;
     missing_main = 1;
-    dluma_music_sensor_tick(110, 0);
+    dluma_music_sensor_tick(110, 0, 17);
+    assert(dluma_music_sensor_sample(17, &sample) && sample.reason == DLUMA_SENSOR_MAIN_UNAVAILABLE
+        && sample.main_probe_attempts == 1 && !strcmp(sample.selected_preset, "Encounter"));
     assert(starts == 0);
     missing_main = 0;
     ambient_ready = 0;
-    dluma_music_sensor_tick(612, 0);
+    dluma_music_sensor_tick(612, 0, 17);
+    assert(dluma_music_sensor_sample(17, &sample) && sample.reason == DLUMA_SENSOR_AMBIENT_PENDING);
     assert(starts == 0 && ambient_requested);
     ambient_ready = 1;
-    dluma_music_sensor_tick(613, 0);
+    dluma_music_sensor_tick(613, 0, 17);
     assert(starts == 1 && !strcmp(cue_name, "intro"));
-    dluma_music_sensor_tick(615, 0);
+    dluma_music_sensor_tick(615, 0, 17);
+    assert(dluma_music_sensor_sample(17, &sample) && sample.reason == DLUMA_SENSOR_ACTIVE
+        && !strcmp(sample.sequence_preset, "Encounter") && !strcmp(sample.cue, "intro"));
     assert(starts == 1);
+    dluma_music_sensor_tick(616, 0, 18);
+    assert(!dluma_music_sensor_sample(18, &sample)); /* outgoing sequence */
+    assert(!dluma_music_sensor_sample(17, &sample));
     playing = 0;
-    dluma_music_sensor_tick(2200, 0);
+    dluma_music_sensor_tick(2200, 0, 17);
     assert(starts == 2 && !strcmp(cue_name, "main"));
     assert(displayed.phase == DLUMA_MUSIC_MAIN && displayed.playback == DLUMA_MUSIC_PLAYING);
     assert(strcmp(displayed.cue, "main") == 0);
 
     current_position = 520;
     allowed = 0;
-    dluma_music_sensor_tick(2220, 0);
+    dluma_music_sensor_tick(2220, 0, 17);
+    assert(dluma_music_sensor_sample(17, &sample) && sample.reason == DLUMA_SENSOR_STOCK_BLOCKED);
     assert(starts == 2 && !playing && !ambient_requested);
     assert(displayed.waiting_for_stock);
     allowed = 1;
-    dluma_music_sensor_tick(2230, 0);
+    dluma_music_sensor_tick(2230, 0, 17);
     assert(starts == 3 && started_position == 520);
-    dluma_music_sensor_tick(2240, 1);
+    dluma_music_sensor_tick(2240, 1, 17);
+    assert(dluma_music_sensor_sample(17, &sample) && sample.reason == DLUMA_SENSOR_API_OWNER);
     assert(!playing);
-    dluma_music_sensor_tick(2250, 0);
+    dluma_music_sensor_tick(2250, 0, 17);
     assert(starts == 4 && started_position == 520);
 
     active_sensor = 0;
     active_preset = 0;
-    dluma_music_sensor_tick(2260, 0);
+    dluma_music_sensor_tick(2260, 0, 17);
     assert(starts == 5 && !strcmp(cue_name, "end") && ambient_requested);
-    dluma_music_sensor_tick(5000, 0);
+    dluma_music_sensor_tick(5000, 0, 17);
     assert(starts == 5 && playing);
     dluma_music_sensor_state(&output);
     assert(output.phase == DLUMA_MUSIC_END && output.playback == DLUMA_MUSIC_PLAYING);
@@ -185,21 +210,21 @@ int main(void)
     finite_end = 1;
     active_sensor = &sensor_b;
     active_preset = &enhanced;
-    dluma_music_sensor_tick(5010, 0);
+    dluma_music_sensor_tick(5010, 0, 17);
     assert(starts == 6 && !strcmp(cue_name, "intro"));
     active_sensor = active_preset = 0;
-    dluma_music_sensor_tick(5030, 0);
+    dluma_music_sensor_tick(5030, 0, 17);
     assert(starts == 7 && !strcmp(cue_name, "end") && ambient_requested);
     playing = 0;
-    dluma_music_sensor_tick(6530, 0);
+    dluma_music_sensor_tick(6530, 0, 17);
     assert(starts == 7 && !ambient_requested && !dluma_music_sensor_has_sequence());
     dluma_music_sensor_reset();
-    dluma_music_sensor_tick(6540, 0);
+    dluma_music_sensor_tick(6540, 0, 17);
     assert(starts == 7 && !g_music_sensor.sequence.lease);
     /* A close never claims success while a live owner rejects its stop. */
     finite_end = 0;
     active_sensor = &sensor_a; active_preset = &enhanced;
-    dluma_music_sensor_tick(7000, 0);
+    dluma_music_sensor_tick(7000, 0, 17);
     assert(playing && g_music_sensor.sequence.wave);
     assert(dluma_music_sensor_begin_close() == 1);
     assert(dluma_music_sensor_lifecycle_enter());
@@ -209,19 +234,22 @@ int main(void)
     assert(dluma_music_sensor_drain_for_close() == 0);
     assert(playing && g_music_sensor.sequence.wave);
     assert(dluma_music_sensor_command(5, 0, 0) == -1);
-    dluma_music_sensor_tick(7100, 0);
+    dluma_music_sensor_tick(7100, 0, 17);
+    assert(!dluma_music_sensor_sample(17, &sample)); /* close frozen */
     assert(playing);
     stop_refused = 0;
     assert(dluma_music_sensor_drain_for_close() == 1);
     assert(!playing && !g_music_sensor.sequence.wave && !g_music_sensor.sequence.lease);
     { unsigned int before = starts;
-      dluma_music_sensor_tick(7200, 0);
+      dluma_music_sensor_tick(7200, 0, 17);
       assert(starts == before);
     }
     /* A stale sensor token must not stop a new generation in the same slot. */
     g_sensor_close_frozen = 0;
     assert(dluma_music_sensor_reset());
-    dluma_music_sensor_tick(8000, 0);
+    dluma_music_sensor_tick(8000, 0, 18);
+    assert(!dluma_music_sensor_sample(17, &sample));
+    assert(dluma_music_sensor_sample(18, &sample) && sample.reason == DLUMA_SENSOR_ACTIVE);
     assert(playing && g_music_sensor.sequence.wave);
     ++token; /* another owner now has a different generation */
     assert(dluma_music_sensor_begin_close() == 1);

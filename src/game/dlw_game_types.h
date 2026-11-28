@@ -10,6 +10,7 @@
 
 typedef DlumaLua54Error DlumaGameError;
 typedef DlumaLua54Object DlumaGameObject;
+typedef DlumaLua54WorldIndexPage DlumaGameWorldIndexPage;
 typedef DlumaLua54Vec3 DlumaGameVec3;
 typedef DlumaLua54SetEnabledRequest DlumaGameSetEnabledRequest;
 typedef DlumaLua54SetEnabledResult DlumaGameSetEnabledResult;

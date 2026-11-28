@@ -11,7 +11,7 @@ RUNTIME = (ROOT / "src/dlw_lua_runtime.c").read_text(encoding="utf-8")
 HEADER = (ROOT / "src/dlw_native_gameplay.h").read_text(encoding="utf-8")
 HARNESS = (ROOT / "tests/native_gameplay_fake_harness.c").read_text(encoding="utf-8")
 
-EXPECTED_FAKE_CASES = 66
+EXPECTED_FAKE_CASES = 67
 
 
 def test_01_fake_backend_executes_all_named_adapter_cases():

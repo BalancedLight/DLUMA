@@ -200,6 +200,11 @@ int dluma_native_gameplay_world_find(
     const char* expected_class,
     DlumaGameObject* object,
     DlumaGameError* error);
+/* Copies metadata from the published index only. No live receiver is read. */
+int dluma_native_gameplay_world_list_indexed(
+    uint32_t map_generation, const char* exact_class,
+    uint64_t index_epoch, uint32_t start_index, uint32_t limit,
+    DlumaGameWorldIndexPage* page, DlumaGameError* error);
 int dluma_native_gameplay_world_get_info(
     uint64_t owner_id,
     uint64_t handle_id,

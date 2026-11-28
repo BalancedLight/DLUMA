@@ -4006,6 +4006,62 @@ int dluma_native_gameplay_subscription_remove_ex(
     return 0;
 }
 
+int dluma_native_gameplay_world_list_indexed(
+    uint32_t map_generation, const char* exact_class,
+    uint64_t index_epoch, uint32_t start_index, uint32_t limit,
+    DlumaGameWorldIndexPage* page, DlumaGameError* error)
+{
+    uint32_t i;
+    if (!page || page->struct_size < sizeof(*page) ||
+        !dluma_native_exact_name_valid(exact_class) ||
+        !limit || limit > DLUMA_LUA54_MAX_WORLD_INDEX_ROWS ||
+        (!!start_index != !!index_epoch) || start_index >= DLUMA_NATIVE_MAX_INDEX) {
+        dluma_native_error(error, "invalid_argument",
+            "invalid class, page bounds, or output record", "world.find", "world.query", "", 0);
+        return 0;
+    }
+    memset(page, 0, sizeof(*page));
+    page->struct_size = sizeof(*page);
+    if (!dluma_native_require_capability(DLUMA_NATIVE_READY_WORLD_FIND,
+            "world.find", "world.query", exact_class, error))
+        return 0;
+    dluma_native_lock(&g_dluma_native.match_lock);
+    if (map_generation != g_dluma_native.generation ||
+        (index_epoch && index_epoch != g_dluma_native.index_epoch)) {
+        dluma_native_unlock(&g_dluma_native.match_lock);
+        dluma_native_error(error, "world_index_stale",
+            "the map or published world index changed; start a new page",
+            "world.find", "world.query", exact_class, 1);
+        return 0;
+    }
+    if (!map_generation || !g_dluma_native.level || !g_dluma_native.map[0] ||
+        !g_dluma_native.index_epoch ||
+        g_dluma_native.index_phase != DLUMA_NATIVE_INDEX_COMPLETE) {
+        dluma_native_unlock(&g_dluma_native.match_lock);
+        dluma_native_error(error, "world_index_not_ready",
+            "the active map object index is not ready",
+            "world.find", "world.query", exact_class, 1);
+        return 0;
+    }
+    page->map_generation = map_generation;
+    page->index_epoch = g_dluma_native.index_epoch;
+    for (i = start_index; i < g_dluma_native.index_count; ++i) {
+        const DlumaNativeIndexEntry* entry = &g_dluma_native.index[i];
+        DlumaLua54WorldIndexRow* row;
+        if (!dluma_native_streq(entry->class_name, exact_class)) continue;
+        if (page->count == limit) {
+            page->next_index = i;
+            break;
+        }
+        row = &page->rows[page->count++];
+        row->object_id = entry->object_id;
+        memcpy(row->name, entry->name, sizeof(row->name));
+        memcpy(row->class_name, entry->class_name, sizeof(row->class_name));
+    }
+    dluma_native_unlock(&g_dluma_native.match_lock);
+    return 1;
+}
+
 int dluma_native_gameplay_world_find(
     uint64_t owner_id,
     uint32_t map_generation,

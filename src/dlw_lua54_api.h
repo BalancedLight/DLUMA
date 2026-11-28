@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "core/dlw_music_sensor_sample.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -16,6 +17,7 @@ extern "C" {
 #define DLUMA_LUA54_MAX_OBJECT_NAME 96u
 #define DLUMA_LUA54_MAX_CLASS_NAME 96u
 #define DLUMA_LUA54_MAX_BULK_OBJECTS 32u
+#define DLUMA_LUA54_MAX_WORLD_INDEX_ROWS 16u
 #define DLUMA_LUA54_MAX_SUBTITLE_TEXT 1024u
 #define DLUMA_LUA54_MAX_DIALOG_NAME 96u
 #define DLUMA_LUA54_MAX_SCRIPT_ID 128u
@@ -29,6 +31,10 @@ extern "C" {
 #define DLUMA_LUA54_MAX_QUEST_HUD_OBJECTIVES 4u
 #define DLUMA_LUA54_MAX_CONFIG_KEY 64u
 #define DLUMA_LUA54_MAX_CONFIG_VALUE 4096u
+#define DLUMA_LUA54_MAX_CONFIG_OPTIONS 16u
+#define DLUMA_LUA54_MAX_CONFIG_LABEL 96u
+#define DLUMA_LUA54_MAX_CONFIG_DESCRIPTION 256u
+#define DLUMA_LUA54_MAX_CONFIG_TEXT_CHARS 1024u
 
 enum DlumaLua54Scope {
     DLUMA_LUA54_SCOPE_GLOBAL = 1,
@@ -127,6 +133,14 @@ enum DlumaLua54EventKind {
     DLUMA_LUA54_EVENT_QUEST_PHASE_PROVIDER = 13,
     DLUMA_LUA54_EVENT_QUEST_PHASE_OBSERVER = 14,
     DLUMA_LUA54_EVENT_MOD_HANDLER = 15
+};
+
+/* UPDATE.state only. A host that omits the sample keeps state zero.
+ * KEY and all other events retain their own existing state semantics. */
+enum DlumaLua54UpdatePauseState {
+    DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN = 0,
+    DLUMA_LUA54_UPDATE_PAUSE_RUNNING = 1,
+    DLUMA_LUA54_UPDATE_PAUSE_PAUSED = 2
 };
 
 enum DlumaLua54QuestOperation {
@@ -416,6 +430,63 @@ typedef int (*DlumaLua54WorldFindFn)(
     const char* expected_class,
     DlumaLua54Object* object,
     DlumaLua54Error* error);
+typedef struct DlumaLua54WorldIndexRow {
+    int32_t object_id;
+    char name[DLUMA_LUA54_MAX_OBJECT_NAME];
+    char class_name[DLUMA_LUA54_MAX_CLASS_NAME];
+} DlumaLua54WorldIndexRow;
+typedef struct DlumaLua54WorldIndexPage {
+    uint32_t struct_size;
+    uint32_t map_generation;
+    uint64_t index_epoch;
+    uint32_t count;
+    uint32_t next_index; /* zero at end; otherwise the first unseen matching index */
+    DlumaLua54WorldIndexRow rows[DLUMA_LUA54_MAX_WORLD_INDEX_ROWS];
+} DlumaLua54WorldIndexPage;
+typedef int (*DlumaLua54WorldListIndexedFn)(
+    void* host_user, uint32_t map_generation, const char* exact_class,
+    uint64_t index_epoch, uint32_t start_index, uint32_t limit,
+    DlumaLua54WorldIndexPage* page, DlumaLua54Error* error);
+enum DlumaLua54ConfigOptionKind {
+    DLUMA_LUA54_CONFIG_BOOLEAN = 1,
+    DLUMA_LUA54_CONFIG_INTEGER,
+    DLUMA_LUA54_CONFIG_ENUM,
+    DLUMA_LUA54_CONFIG_TEXT,
+    DLUMA_LUA54_CONFIG_KEYBIND
+};
+typedef struct DlumaLua54ConfigOptionChoice {
+    char value[DLUMA_LUA54_MAX_CONFIG_KEY + 1u];
+    char label[DLUMA_LUA54_MAX_CONFIG_LABEL + 1u];
+} DlumaLua54ConfigOptionChoice;
+typedef struct DlumaLua54ConfigOptionDescription {
+    uint32_t struct_size;
+    uint32_t kind;
+    uint32_t has_saved_override;
+    int32_t minimum;
+    int32_t maximum;
+    uint32_t step;
+    uint32_t max_length;
+    uint32_t option_count;
+    char label[DLUMA_LUA54_MAX_CONFIG_LABEL + 1u];
+    char description[DLUMA_LUA54_MAX_CONFIG_DESCRIPTION + 1u];
+    char default_value[DLUMA_LUA54_MAX_CONFIG_VALUE + 1u];
+    char value[DLUMA_LUA54_MAX_CONFIG_VALUE + 1u];
+    DlumaLua54ConfigOptionChoice options[DLUMA_LUA54_MAX_CONFIG_OPTIONS];
+} DlumaLua54ConfigOptionDescription;
+typedef int (*DlumaLua54ConfigDescribeFn)(
+    void* host_user, const char* key,
+    DlumaLua54ConfigOptionDescription* description, DlumaLua54Error* error);
+typedef struct DlumaLua54XuiTimelineSnapshot {
+    uint32_t struct_size;
+    uint32_t map_generation;
+    uint32_t playing;
+    float time;
+    float speed;
+} DlumaLua54XuiTimelineSnapshot;
+typedef int (*DlumaLua54XuiTimelineSnapshotFn)(
+    void* host_user, uint32_t map_generation,
+    const char* screen, const char* rooted_path,
+    DlumaLua54XuiTimelineSnapshot* snapshot, DlumaLua54Error* error);
 typedef int (*DlumaLua54WorldGetInfoFn)(
     void* host_user,
     uint64_t handle_id,
@@ -528,6 +599,9 @@ typedef void (*DlumaLua54ModuleReleaseFn)(
     void* host_user,
     void* artifact_token);
 
+typedef int (*DlumaLua54MusicSensorStatusFn)(void* host_user, uint32_t map_generation,
+    DlumaMusicSensorSample* sample, DlumaLua54Error* error);
+
 typedef struct DlumaLua54HostCallbacks {
     uint32_t struct_size;
     DlumaLua54ClockMsFn clock_ms;
@@ -569,6 +643,11 @@ typedef struct DlumaLua54HostCallbacks {
      * marshal POD records; all validation and engine work stays in the shared
      * runtime and game services. */
     DlumaLua54ApiInvokeFn api_invoke;
+    /* Optional size-gated tail. Older v5 loaders only send the prefix. */
+    DlumaLua54WorldListIndexedFn world_list_indexed;
+    DlumaLua54ConfigDescribeFn config_describe;
+    DlumaLua54XuiTimelineSnapshotFn xui_timeline_snapshot;
+    DlumaLua54MusicSensorStatusFn music_sensor_status;
 } DlumaLua54HostCallbacks;
 
 typedef struct DlumaLua54ScriptConfig {

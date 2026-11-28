@@ -111,6 +111,8 @@ if position then
 end
 ```
 
+For several values from one rooted path, see [XUI inspection](XUI_INSPECT.md).
+
 Lua `selector:set` selects the existing typed operation for `visible`,
 `position` (`{x,y,z}`), `opacity` (number), `color` (`{r,g,b,a}`), or
 `text_key` (string). `selector:play_animation(name)` uses the named animation
@@ -287,6 +289,8 @@ and availability, and the [HUD catalog](../../../api/catalog/hud.json) and
 
 ## Shared handlers
 
+For phase diagnostics, see [recording phase receipts](PHASE_TRACE.md).
+
 A handler is addressed by the owning mod's stable ID and a handler ID. Register
 it when the mod activates and register it again after scope cleanup. The same
 handler ID may be used by different mods: calls target the specified mod ID.
@@ -317,6 +321,10 @@ The compiler produces ordinary quest XML and an adjacent `.dlumaq.json` binding
 file. Package both. Keep the binding file beside its matching compiled XML;
 recompile after editing PXSL. Existing `call-lua`, `call-native`, and registered
 quest aliases continue to work.
+
+For a read-only check of the current PXSL, compiled XML and its existing
+sidecar, use [the authored route checker](../PXSL_ROUTE_CHECK.md). It does not
+regenerate the sidecar or prove that the handler registered in Player.
 
 C and C++ register a callback ID through `DlumaModHandlersV1.register_handler`
 and receive `DlumaModHandlerEventV1` through the optional `mod_handler_event`

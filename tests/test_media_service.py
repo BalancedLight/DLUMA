@@ -19,7 +19,7 @@ def test_media_service_fake_harness() -> None:
         text=True,
         timeout=90,
     )
-    assert completed.stdout.count("[PASS]") == 7
+    assert completed.stdout.count("[PASS]") == 11
     assert "[PASS] music sequence API, contention, interruption, and owner drain" in completed.stdout
 
 

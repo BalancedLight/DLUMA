@@ -31,6 +31,13 @@ class SessionSpec:
     slot: str = "default"
 
 
+@dataclass(frozen=True)
+class RetryCheck:
+    chapter: saves.Chapter
+    profile: str
+    slot: str
+
+
 class WindowsPlayer:
     """Find one visible top-level window owned by the exact child process."""
     def __init__(self):
@@ -70,7 +77,8 @@ class WindowsPlayer:
             if pid != allow_pid:
                 raise ValueError("Close the other Dying Light Player, Editor, or game before starting this session.")
 
-    def request_close(self, process, expected_player: Path) -> None:
+    def _close_target(self, process, expected_player: Path) -> int:
+        """Observe a unique current window for the unchanged owned process."""
         if process.poll() is not None:
             raise ValueError("The Player started by this window has already exited.")
         handle = wintypes.HANDLE(int(process._handle))
@@ -100,7 +108,14 @@ class WindowsPlayer:
                 owner.value != process.pid or process.poll() is not None or
                 self.kernel.GetProcessId(handle) != process.pid):
             raise ValueError("The Player window changed; Retry was cancelled.")
-        if not self.user.PostMessageW(windows[0], 0x0010, 0, 0):
+        return windows[0]
+
+    def check_close_target(self, process, expected_player: Path) -> None:
+        self._close_target(process, expected_player)
+
+    def request_close(self, process, expected_player: Path) -> None:
+        target = self._close_target(process, expected_player)
+        if not self.user.PostMessageW(target, 0x0010, 0, 0):
             raise OSError("Could not request Player to close; Retry was cancelled.")
 
 
@@ -135,14 +150,25 @@ class Controller:
     def check(self, project: Path, map_name: str, profile="default", slot="default"):
         return self.storage.current_chapter(self.storage.plain_path(project), map_name.lower(), profile=profile, slot=slot)
 
-    def retry(self):
+    def _retry_inputs(self):
         owned, spec = self.launch, self.spec
         if not owned or not spec or owned.process.poll() is not None:
             raise ValueError("Retry is available only for the Player started by this window.")
-        self.storage.current_chapter(spec.project, spec.map_name, profile=spec.profile, slot=spec.slot)
+        chapter = self.storage.current_chapter(
+            spec.project, spec.map_name, profile=spec.profile, slot=spec.slot)
         if self.windows is None:
             self.windows = WindowsPlayer()
         self.windows.ensure_available(allow_pid=owned.process.pid)
+        return owned, spec, chapter
+
+    def check_retry(self) -> RetryCheck:
+        """Read the owned bookmark and candidate window, without acting on either."""
+        owned, spec, chapter = self._retry_inputs()
+        self.windows.check_close_target(owned.process, spec.player)
+        return RetryCheck(chapter, spec.profile, spec.slot)
+
+    def retry(self):
+        owned, spec, _ = self._retry_inputs()
         self.windows.request_close(owned.process, spec.player)
         try:
             code = owned.process.wait(timeout=self.timeout)
@@ -186,6 +212,7 @@ class SessionWindow:
         self.actions = [ttk.Button(buttons, text="Start map", command=lambda: self.run("start")),
                         ttk.Button(buttons, text="Check saved chapter", command=lambda: self.run("check")),
                         ttk.Button(buttons, text="Continue saved chapter", command=lambda: self.run("continue")),
+                        ttk.Button(buttons, text="Check Retry", command=lambda: self.run("check_retry")),
                         ttk.Button(buttons, text="Retry saved chapter", command=lambda: self.run("retry"))]
         for button in self.actions: button.pack(side="left", padx=(0, 8))
         self.status = tk.StringVar(value="Choose a project and Player to begin.")
@@ -206,11 +233,19 @@ class SessionWindow:
         if self.busy: return
         self.busy = True
         for button in self.actions: button.state(["disabled"])
-        self.status.set("Checking and starting Player…" if action != "retry" else "Checking the save and closing this Player…")
+        if action == "check_retry":
+            self.status.set("Checking the owned Player and its saved chapter. This will not close Player.")
+        elif action == "check":
+            self.status.set("Checking the selected saved chapter…")
+        elif action == "retry":
+            self.status.set("Checking the save and closing this Player…")
+        else:
+            self.status.set("Checking and starting Player…")
         values = {key: val.get().strip() for key, val in self.values.items()}
         def work():
             try:
                 if action == "retry": chapter = self.controller.retry()
+                elif action == "check_retry": chapter = self.controller.check_retry()
                 elif action == "check":
                     if not values["project"] or not values["map_name"]: raise ValueError("Enter a project folder and map name first.")
                     chapter = self.controller.check(Path(values["project"]), values["map_name"], values["profile"], values["slot"])
@@ -230,6 +265,11 @@ class SessionWindow:
             if ok:
                 if action == "check":
                     self.status.set(f"Saved chapter: {result.name or result.checkpoint} (save {result.revision}).")
+                elif action == "check_retry":
+                    chapter = result.chapter
+                    self.status.set(
+                        f"Saved chapter and owned Player verified: {chapter.name or chapter.checkpoint} "
+                        f"(save {chapter.revision}, {result.profile} / {result.slot}). Nothing was closed.")
                 else:
                     self.status.set(f"Player started: {result.name or result.checkpoint}." if result else "Player started at the beginning of the map.")
             else: self.status.set(result)
