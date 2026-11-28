@@ -135,6 +135,9 @@ assert.strictEqual(progressSummaries.signature,
 const playerVitals = API.namespaces.player.find(entry => entry.label === 'vitals');
 assert.strictEqual(playerVitals.permission, 'player.read');
 assert.strictEqual(playerVitals.operationId, 'player.vitals');
+assert(API.root.some(entry => entry.label === 'map'));
+assert.strictEqual(API.namespaces.map.find(entry => entry.label === 'is_current').signature,
+    'dluma.map.is_current(snapshot_or_generation) -> boolean|nil, error?');
 assert.strictEqual(
     API.namespaces.quests.find(entry => entry.label === 'start').status,
     'removed');

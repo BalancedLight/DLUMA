@@ -42,10 +42,8 @@ both reads. Permission, ambiguity and wrong-class errors are passed through
 without reclassifying them as proximity or retry results. Invalid inputs
 or copied points are not treated as missing positions.
 
-This Lua helper needs the existing integrated `dluma.map.current`,
-`dluma.map.is_current`, `dluma.player.position` and
-`dluma.world.marker_position` endpoints, as used by
-[nearest_named_marker](../../NEAREST_NAMED_MARKER.md). It adds no new
-runtime bindings. A preview without them reports `unsupported_capability`.
-The compiled offline tests use controlled endpoint samples; this does not
-by itself prove a particular Windows Player build exposes those endpoints.
+This Lua helper uses [`dluma.map.current` and `dluma.map.is_current`](MAP_CONTEXT.md)
+for lifecycle, and still needs the integrated `dluma.player.position` and
+`dluma.world.marker_position` readers. A preview without either position
+reader reports `unsupported_capability`. The compiled offline tests use
+controlled position samples and do not qualify the Windows game bindings.

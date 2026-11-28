@@ -58,6 +58,8 @@ invalidates prior handles; reacquire the local player before applying new values
 
 ## Map scripting
 
+[Read and compare the current Player map identity](MAP_CONTEXT.md)
+
 [Check player proximity to one exact marker](PLAYER_MARKER_PROXIMITY.md)
 
 [Watch entry and exit at an authored marker](MARKER_RANGE_WATCH.md)

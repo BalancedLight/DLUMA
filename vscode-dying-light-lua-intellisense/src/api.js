@@ -56,6 +56,7 @@ const API = {
         }),
         api('current_map', 'dluma.current_map() -> string|nil', 'Returns the active internal map name, if any.'),
         api('current_project', 'dluma.current_project() -> string|nil', 'Returns the active Workshop project name, if any.'),
+        namespace('map', 'Copied Player map identity and same-generation checks.'),
         api('script_scope', 'dluma.script_scope() -> "global"|"project"|"map"', 'Returns the scope declared by mod.dluma.json.'),
         operation('core.log', 'dluma.log([level], message) -> true|nil, error?', ['[level: string]', 'message: string'], {
             insertText: 'log(${1:"info"}, ${2:message})',
@@ -66,6 +67,13 @@ const API = {
         }),
     ],
     namespaces: {
+        map: [
+            api('current', 'dluma.map.current() -> {map, project, map_generation}|nil, error?',
+                'Copies the active map identity for the current Lua owner. Retires on unload, including same-name reloads.'),
+            api('is_current', 'dluma.map.is_current(snapshot_or_generation) -> boolean|nil, error?',
+                'Compares an identity snapshot or numeric generation with the current Player map.',
+                { parameters: ['snapshot_or_generation: table|integer'] }),
+        ],
         clock: [
             operation('core.clock.monotonic_ms', 'dluma.clock.monotonic_ms() -> integer'),
         ],

@@ -2,8 +2,8 @@
 
 `dluma.std.nearest_named_marker(names[, expected_class])` compares one local
 player position against up to 16 exact, case-sensitive marker names. It
-reuses the integrated General API's current-map, local-player position and
-named marker readers. It is not a level-wide search, teleport, navigation
+uses the [current map identity](api/1.0/MAP_CONTEXT.md) and the integrated
+local-player position and named marker readers. It is not a level-wide search, teleport, navigation
 or NPC query. It does not allocate a world handle for every marker.
 
 Declare `player.read` and `world.query` and call from a gameplay callback:
@@ -28,12 +28,10 @@ wrong-class, denied or unreadable candidate returns its structured
 problem instead of selecting a misleading winner from a partial scan.
 Reacquire after a map reload and do not poll errors every frame.
 
-This source increment applies to the clean preview base; apply it **with
-the existing integrated General API reads** before using it in a real
-mod. On the standalone older preview, the callable reports
-`unsupported_capability` rather than pretending player position or map
-lifecycle exists. The source operation and regression fixture build in
-an isolated Linux checkout with:
+The public map identity API does not implement the position readers. On a
+preview without the integrated player and marker position reads, the callable
+reports `unsupported_capability`. The operation and regression fixture build
+in an isolated Linux checkout with:
 
 ```sh
 bash tests/run_nearest_named_marker_offline.sh

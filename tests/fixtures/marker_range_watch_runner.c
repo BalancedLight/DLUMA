@@ -27,19 +27,6 @@ static void sample(lua_State* s,double x,double y,double z,uint32_t generation)
     lua_pushinteger(s,generation); lua_setfield(s,-2,"map_generation");
 }
 static Fixture* data(lua_State* s) { return lua_touserdata(s,lua_upvalueindex(1)); }
-static int scope_now(lua_State* s)
-{
-    Fixture* f=data(s);
-    lua_newtable(s);
-    lua_pushinteger(s,f->generation); lua_setfield(s,-2,"map_generation");
-    return 1;
-}
-static int scope_current(lua_State* s)
-{
-    Fixture* f=data(s);
-    lua_pushboolean(s,lua_tointeger(s,1)==f->generation);
-    return 1;
-}
 static int issue(lua_State* s,const char* code)
 {
     lua_pushnil(s); lua_newtable(s);
@@ -69,8 +56,8 @@ static void set_reader(lua_State* s,const char* name,lua_CFunction reader)
     lua_pushlightuserdata(s,pending_setup);
     lua_pushcclosure(s,reader,1); lua_setfield(s,-2,name);
 }
-/* Compile-time test alias on the helper translation unit only. Insert copied
- * endpoints into the mutable bootstrap root, never into the frozen Lua API. */
+/* Compile-time test alias on the helper translation unit only. Fill the two
+ * unavailable position endpoints; leave the real map lifecycle API alone. */
 void dluma_fixture_setglobal(lua_State* s,const char* name)
 {
     if (pending_setup && strcmp(name,"dluma")==0 && lua_istable(s,-1) &&
@@ -79,8 +66,6 @@ void dluma_fixture_setglobal(lua_State* s,const char* name)
         lua_getfield(s,-1,"_readiness_generation");
         bootstrap=lua_isfunction(s,-1); lua_pop(s,1);
         if (bootstrap) {
-            lua_newtable(s); set_reader(s,"current",scope_now);
-            set_reader(s,"is_current",scope_current); lua_setfield(s,-2,"map");
             lua_newtable(s); set_reader(s,"position",player_position); lua_setfield(s,-2,"player");
             lua_newtable(s); set_reader(s,"marker_position",marker_position); lua_setfield(s,-2,"world");
         }

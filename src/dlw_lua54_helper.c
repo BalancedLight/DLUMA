@@ -89,7 +89,7 @@ typedef struct DlumaHelperScript {
     uint32_t scope;
     uint32_t map_generation;
     int last_update_pause;
-    int game_timer_scope_closed;
+    int map_scope_closed;
     int game_timer_context_observed;
     uint32_t approved_permissions;
     uint32_t capabilities;
@@ -2397,16 +2397,97 @@ static int dluma_helper_current_map(lua_State* state)
     return 1;
 }
 
+static int dluma_helper_has_current_map(const DlumaHelperScript* script)
+{
+    return script->map[0] && script->map_generation && !script->map_scope_closed;
+}
+
 /* Private ready-wait admission uses the actual helper map identity, not
  * a previously copied callback context from a same-name map. */
 static int dluma_helper_readiness_generation(lua_State* state)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
-    if (script->map[0] && script->map_generation && !script->game_timer_scope_closed)
+    if (dluma_helper_has_current_map(script))
         lua_pushinteger(state, (lua_Integer)script->map_generation);
     else
         lua_pushnil(state);
     return 1;
+}
+
+/* Expose only metadata the Lua owner already receives in callbacks. No
+ * host dispatch, capability grant, object lookup, or engine reference. */
+static int dluma_helper_map_context_available(lua_State* state, DlumaHelperScript* script)
+{
+    if (!script || !script->owner_id || !script->alive || script->disabled) {
+        dluma_helper_push_error(state, "script_owner_inactive",
+            "the Lua map context owner is no longer active", "lua.runtime", NULL, NULL, 0);
+        return 0;
+    }
+    if (!script->is_player || script->is_editor) {
+        dluma_helper_push_error(state, "unsupported_context",
+            "current map identity requires Dying Light Player", "lua.runtime", NULL, NULL, 0);
+        return 0;
+    }
+    return 1;
+}
+
+static int dluma_helper_map_current(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    if (!dluma_helper_map_context_available(state, script)) return 2;
+    if (!dluma_helper_has_current_map(script))
+        return dluma_helper_push_error(state, "not_ready", "there is no active Player map",
+            "lua.runtime", NULL, NULL, 1);
+    lua_createtable(state, 0, 3);
+    lua_pushstring(state, script->map); lua_setfield(state, -2, "map");
+    lua_pushstring(state, script->project); lua_setfield(state, -2, "project");
+    lua_pushinteger(state, (lua_Integer)script->map_generation); lua_setfield(state, -2, "map_generation");
+    return 1;
+}
+
+/* -1 represents malformed input. Use raw lookups to avoid invoking caller
+ * code while comparing an identity. An empty project is valid on stock maps. */
+static int dluma_helper_map_stamp_name(lua_State* state, const char* key,
+    const char* current, size_t capacity, int allow_empty)
+{
+    const char* text;
+    size_t length;
+    int equal = -1;
+    lua_pushstring(state, key);
+    lua_rawget(state, 1);
+    if (lua_type(state, -1) == LUA_TSTRING) {
+        text = lua_tolstring(state, -1, &length);
+        if ((allow_empty || length) && length < capacity && !memchr(text, 0, length))
+            equal = length == strlen(current) && !memcmp(text, current, length);
+    }
+    lua_pop(state, 1);
+    return equal;
+}
+
+static int dluma_helper_map_is_current(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    lua_Integer generation;
+    int names_match = 1;
+    if (!dluma_helper_map_context_available(state, script)) return 2;
+    if (lua_gettop(state) != 1) goto invalid;
+    if (lua_istable(state, 1)) {
+        int map = dluma_helper_map_stamp_name(state, "map", script->map, sizeof(script->map), 0);
+        int project = dluma_helper_map_stamp_name(state, "project", script->project, sizeof(script->project), 1);
+        if (map < 0 || project < 0) goto invalid;
+        names_match = map && project;
+        lua_pushliteral(state, "map_generation");
+        lua_rawget(state, 1);
+    }
+    if (!lua_isinteger(state, -1)) goto invalid;
+    generation = lua_tointeger(state, -1);
+    if (generation <= 0 || (uint64_t)generation > UINT32_MAX) goto invalid;
+    lua_pushboolean(state, names_match && dluma_helper_has_current_map(script) &&
+        (uint32_t)generation == script->map_generation);
+    return 1;
+invalid:
+    return dluma_helper_push_error(state, "invalid_argument",
+        "expected one map snapshot or positive map generation", "lua.runtime", NULL, NULL, 0);
 }
 
 static int dluma_helper_current_project(lua_State* state)
@@ -3476,8 +3557,7 @@ static int dluma_helper_timer_create(
             return dluma_helper_push_error(
                 state, "unsupported_context", "game timers require Dying Light Player",
                 "core.timers", "game.read", NULL, 0);
-        if (!script->map_generation || !script->map[0] ||
-            script->game_timer_scope_closed)
+        if (!dluma_helper_has_current_map(script))
             return dluma_helper_push_error(
                 state, "not_ready", "game timers require an active map",
                 "core.timers", "game.read", NULL, 1);
@@ -6364,6 +6444,11 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
         dluma_helper_source_fingerprint);
 
     lua_newtable(state);
+    dluma_helper_set_function(state, -1, "current", script, dluma_helper_map_current);
+    dluma_helper_set_function(state, -1, "is_current", script, dluma_helper_map_is_current);
+    dluma_helper_set_namespace(state, root, "map");
+
+    lua_newtable(state);
     dluma_helper_set_function(
         state, -1, "monotonic_ms", script, dluma_helper_clock_ms);
     dluma_helper_set_namespace(state, root, "clock");
@@ -6706,7 +6791,7 @@ static void dluma_helper_service_timers(
             uint64_t elapsed = now > timer->game_observed_ms
                 ? now - timer->game_observed_ms : 0;
             timer->game_observed_ms = now;
-            if (script->game_timer_scope_closed ||
+            if (script->map_scope_closed ||
                 timer->game_generation != script->map_generation)
                 continue;
             /* The frame cannot charge time from before this timer was
@@ -7142,7 +7227,7 @@ static int dluma_helper_dispatch_impl(void* handle, const DlumaLua54Event* event
         script->last_update_pause = DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN;
         if (!initial_announcement)
             dluma_helper_retire_game_timers(script);
-        script->game_timer_scope_closed =
+        script->map_scope_closed =
             event->kind == DLUMA_LUA54_EVENT_MAP_UNLOAD ||
             event->kind == DLUMA_LUA54_EVENT_UNLOAD;
     }

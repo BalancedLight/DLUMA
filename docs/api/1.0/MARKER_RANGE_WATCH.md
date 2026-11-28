@@ -70,6 +70,6 @@ return mod
   A throwing reporter also logs once. Bare false/no return is not an
   error. Runtime Lua budgets still apply. Initial admission failures
   return `nil, error` instead.
-- The public preview without the integrated map/player/marker read APIs
-  returns `unsupported_capability` at admission. This helper introduces
-  no new native binding.
+- This uses the published [map identity API](MAP_CONTEXT.md), but still
+  returns `unsupported_capability` at admission without both integrated
+  position readers. This helper introduces no new native binding.

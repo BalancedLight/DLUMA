@@ -55,12 +55,16 @@ elseif mode=='unsupported' then
 elseif mode=='denied' then
     error_is('permission_denied',watch(opts()))
 elseif mode=='reload' then
+    local first=assert(dluma.map.current())
     mod:on_map_load(function(ctx)
-        if ctx.map_generation==18 then assert(not sequence:cancel()) end
+        if ctx.map_generation==18 then
+            assert(not sequence:cancel() and dluma.map.is_current(first)==false)
+        end
         sequence=assert(watch(opts()))
     end)
     mod:on_map_unload(function()
         assert(not sequence:cancel(), 'map timer should retire before unload callbacks')
+        error_is('not_ready',dluma.map.current())
     end)
 else
     if mode=='cancel' then
