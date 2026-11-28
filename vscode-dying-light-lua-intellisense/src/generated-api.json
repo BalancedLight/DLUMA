@@ -1,7 +1,7 @@
 {
   "api_name": "DLUMA API",
   "api_version": "1.0",
-  "catalog_sha256": "239CBF01DC5F0DE1B9BCA54CC47FCF5210EAE9C13DE048FE5EA78F3F24D01912",
+  "catalog_sha256": "E34A5BAF6111D7B24F9645927B66B4E4C2E577B62F0227C1B30BC83DA8564518",
   "operations": [
     {
       "id": "core.log",
@@ -509,6 +509,26 @@
       ],
       "thread": "game",
       "documentation": "Selects an available local-player appearance by character and name."
+    },
+    {
+      "id": "player.vitals",
+      "numeric_id": 3016,
+      "domain": "player",
+      "name": "dluma.player.vitals",
+      "request": "DlumaNoRequest",
+      "result": "DlumaPlayerVitalsResult",
+      "status": "gated",
+      "capability": "player.vitals",
+      "access": [
+        "player.read"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "documentation": "Reads health, computed maximum health and stock alive state together from one validated local-player sample. Does not allocate a player handle or write player state. Lua returns a copy tagged with the map generation; call again after a reload or respawn rather than retaining it as live state."
     },
     {
       "id": "events.update.subscribe",

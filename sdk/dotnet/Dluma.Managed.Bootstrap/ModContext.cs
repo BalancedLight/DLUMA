@@ -1513,6 +1513,21 @@ internal sealed unsafe class PlayerApi(NativeModContext context) : IPlayerApi
         return new(call, nativeResult.Changed != 0, nativeResult.Reason);
     }
 
+    public DlumaPlayerVitalsResult Vitals(DlumaNoRequest request)
+    {
+        var active = context.RequireActive(3016);
+        if (!active.Succeeded) return new(active, 0, 0, false, 0);
+        var nativeRequest = NoRequest();
+        var nativeResult = new NativePlayerVitalsResult
+        {
+            StructSize = (uint)sizeof(NativePlayerVitalsResult),
+            StructVersion = NativeConstants.StructVersion,
+        };
+        var call = context.Bridge.Invoke(3016, ref nativeRequest, ref nativeResult);
+        return new(call, nativeResult.Health, nativeResult.MaxHealth,
+            nativeResult.Alive != 0, nativeResult.MapGeneration);
+    }
+
     private DlumaVec3Result Vector(
         uint operationId,
         DlumaObjectRequest request)

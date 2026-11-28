@@ -30,6 +30,28 @@ See [Creating a DLUMA mod](../../MODDING.md) for examples and packaging commands
 
 ## Player tuning
 
+### Read the current player's vitals
+
+In a Player gameplay callback with `player.read`, get health, computed
+maximum health, and stock alive state from one sample:
+
+```lua
+local vitals, err = dluma.player.vitals()
+if vitals and vitals.alive and vitals.health / vitals.max_health < 0.25 then
+    -- Show an encounter hint or lower an optional effect here.
+end
+```
+
+The returned table is a copy; its `map_generation` identifies the sampled
+map, not a persistent player or a save slot. Query again after respawn or map
+reload. `alive` is the game's acting-alive state, not derived from health:
+the game can report `false` while health is above zero. `nil, err` means no
+usable sample (for example an absent map, unavailable Player build, or missing
+permission), not a dead player. The existing individual player-handle methods
+are unchanged.
+
+### Player-variable overrides
+
 Player-variable overrides support global, project and map mods with `world.write`
 access. They are transient and owned by the calling mod. Player replacement
 invalidates prior handles; reacquire the local player before applying new values.

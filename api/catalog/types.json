@@ -2,6 +2,16 @@
   "$schema": "../schemas/api-types.schema.json",
   "types": [
     {
+      "name": "DlumaPlayerVitalsResult",
+      "documentation": "One copied local-player sample: current health, computed maximum health, stock alive state, and map generation.",
+      "fields": [
+        { "name": "health", "type": "f32" },
+        { "name": "max_health", "type": "f32" },
+        { "name": "alive", "type": "bool" },
+        { "name": "map_generation", "type": "u32" }
+      ]
+    },
+    {
       "name": "DlumaAppearanceListRequest",
       "documentation": "A paged appearance catalog request.",
       "fields": [

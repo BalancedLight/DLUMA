@@ -21,7 +21,7 @@ extern "C" {
 #define DLUMA_API_VERSION_MAJOR 1u
 #define DLUMA_API_VERSION_MINOR 0u
 #define DLUMA_API_ABI_VERSION 0x00010000u
-#define DLUMA_API_CATALOG_SHA256 "239CBF01DC5F0DE1B9BCA54CC47FCF5210EAE9C13DE048FE5EA78F3F24D01912"
+#define DLUMA_API_CATALOG_SHA256 "E34A5BAF6111D7B24F9645927B66B4E4C2E577B62F0227C1B30BC83DA8564518"
 #define DLUMA_NATIVE_MOD_ABI_V2 0x00020000u
 
 typedef enum DlumaStatus {
@@ -186,6 +186,16 @@ typedef enum DlumaAccessId {
     DLUMA_ACCESS_QUEST_PHASE_OBSERVE = 15,
     DLUMA_ACCESS_EDITOR_QUEST_EXTEND = 16,
 } DlumaAccessId;
+
+typedef struct DlumaPlayerVitalsResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    float health;
+    float max_health;
+    uint32_t alive;
+    uint32_t map_generation;
+} DlumaPlayerVitalsResult;
 
 typedef struct DlumaAppearanceListRequest {
     uint32_t struct_size;
@@ -993,6 +1003,10 @@ typedef struct DlumaPlayerV1 {
         void* context,
         const DlumaAppearanceSetRequest* request,
         DlumaAppearanceSetResult* result);
+    DlumaStatus (DLUMA_API_CALL *vitals)(
+        void* context,
+        const DlumaNoRequest* request,
+        DlumaPlayerVitalsResult* result);
 } DlumaPlayerV1;
 
 #define DLUMA_SERVICE_EVENTS_V1 "dluma.events.v1"

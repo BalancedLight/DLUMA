@@ -132,6 +132,9 @@ const progressSummaries = API.namespaces.std.find(entry => entry.label === 'prog
 assert.strictEqual(progressSummaries.permission, 'storage.mod');
 assert.strictEqual(progressSummaries.signature,
     'dluma.std.progress_summaries() -> {id, version, checkpoint}[]|nil, error?');
+const playerVitals = API.namespaces.player.find(entry => entry.label === 'vitals');
+assert.strictEqual(playerVitals.permission, 'player.read');
+assert.strictEqual(playerVitals.operationId, 'player.vitals');
 assert.strictEqual(
     API.namespaces.quests.find(entry => entry.label === 'start').status,
     'removed');

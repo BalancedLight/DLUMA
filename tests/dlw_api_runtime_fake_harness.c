@@ -108,6 +108,14 @@ static DlumaStatus fake_invoke(
     case 3011U:
         ((DlumaBoolResult*)result)->value = 1U;
         return DLUMA_STATUS_OK;
+    case 3016U: {
+        DlumaPlayerVitalsResult* vitals = (DlumaPlayerVitalsResult*)result;
+        vitals->health = 10.0f;
+        vitals->max_health = 140.0f;
+        vitals->alive = 0U;
+        vitals->map_generation = owner->map_generation;
+        return DLUMA_STATUS_OK;
+    }
     case 9001U:
         ((DlumaScalarResult*)result)->value.kind = DLUMA_SCALAR_BOOLEAN;
         ((DlumaScalarResult*)result)->value.integer_value = 1;
@@ -298,6 +306,55 @@ static void test_global_player_tuning_policy(DlumaApiRuntime* base, FakeBackend*
     }
 }
 
+static void test_player_vitals_policy(DlumaApiRuntime* runtime, FakeBackend* fake)
+{
+    DlumaPlayerV1 service = {0};
+    DlumaNoRequest request;
+    DlumaPlayerVitalsResult result;
+    ResultBuffers error;
+    DlumaModOwner* owner = runtime->owner;
+    DlumaStringView service_id = {DLUMA_SERVICE_PLAYER_V1, sizeof(DLUMA_SERVICE_PLAYER_V1) - 1U};
+    DlumaStringView ready = {"ready", 5U};
+    uint32_t before = fake->invoke_count;
+    uint32_t thread = fake->thread_id;
+    check(runtime->api.get_service(runtime->api.context, service_id, 1U, &service,
+        sizeof(service)) == DLUMA_STATUS_OK && service.vitals != NULL,
+        "player_vitals_service_appended");
+    if (!service.vitals) return;
+    INIT_REQUEST(request);
+    init_error(&error);
+    INIT_RESULT(result, error);
+    check(service.vitals(service.context, &request, &result) == DLUMA_STATUS_ACCESS_DENIED &&
+        fake->invoke_count == before && error.error.access_id == DLUMA_ACCESS_PLAYER_READ,
+        "player_vitals_requires_player_read");
+    owner->access_ids[owner->access_count++] = DLUMA_ACCESS_PLAYER_READ;
+    init_error(&error);
+    INIT_RESULT(result, error);
+    check(service.vitals(service.context, &request, &result) == DLUMA_STATUS_UNAVAILABLE &&
+        fake->invoke_count == before && error.error.retryable,
+        "player_vitals_requires_ready_binding");
+    (void)dluma_capability_registry_set(runtime->capabilities, DLUMA_CAPABILITY_PLAYER_VITALS, 1, 1, ready);
+    fake->thread_id = thread + 1U;
+    init_error(&error);
+    INIT_RESULT(result, error);
+    check(service.vitals(service.context, &request, &result) == DLUMA_STATUS_WRONG_THREAD &&
+        fake->invoke_count == before, "player_vitals_requires_game_thread");
+    fake->thread_id = thread;
+    init_error(&error);
+    INIT_RESULT(result, error);
+    check(service.vitals(service.context, &request, &result) == DLUMA_STATUS_OK &&
+        fake->invoke_count == before + 1U && result.health == 10.0f && result.max_health == 140.0f &&
+        !result.alive && result.map_generation == owner->map_generation,
+        "player_vitals_returns_one_sample");
+    owner->state = DLUMA_MOD_OWNER_REVOKING;
+    init_error(&error);
+    INIT_RESULT(result, error);
+    check(service.vitals(service.context, &request, &result) == DLUMA_STATUS_OWNER_REVOKED &&
+        fake->invoke_count == before + 1U, "player_vitals_rejects_retired_owner");
+    owner->state = DLUMA_MOD_OWNER_ACTIVE;
+    --owner->access_count;
+}
+
 int main(void)
 {
     FakeBackend fake = {77U, 0U, 0U, 100U};
@@ -336,6 +393,7 @@ int main(void)
         "native_owner_initializes");
 
     test_global_player_tuning_policy(&native_runtime, &fake);
+    test_player_vitals_policy(&native_runtime, &fake);
 
     {
         const uint32_t operations[] = {14004U,14005U,14006U,14007U,14008U,14022U,14023U};

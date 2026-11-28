@@ -105,6 +105,15 @@ public enum DlumaOperationStatus
     Removed,
 }
 
+/// <summary>One copied local-player sample: current health, computed maximum health, stock alive state, and map generation.</summary>
+public readonly record struct DlumaPlayerVitalsResult(
+    DlumaCallResult Call,
+    float Health,
+    float MaxHealth,
+    bool Alive,
+    uint MapGeneration
+);
+
 /// <summary>A paged appearance catalog request.</summary>
 public readonly record struct DlumaAppearanceListRequest(
     uint Offset,
@@ -764,6 +773,8 @@ public interface IPlayerApi
     DlumaAppearanceStateResult GetAppearance(DlumaNoRequest request);
     /// <summary>Selects an available local-player appearance by character and name.</summary>
     DlumaAppearanceSetResult SetAppearance(DlumaAppearanceSetRequest request);
+    /// <summary>Reads health, computed maximum health and stock alive state together from one validated local-player sample. Does not allocate a player handle or write player state. Lua returns a copy tagged with the map generation; call again after a reload or respawn rather than retaining it as live state.</summary>
+    DlumaPlayerVitalsResult Vitals(DlumaNoRequest request);
 }
 
 /// <summary>Managed facade for dluma.events.v1.</summary>
@@ -1061,7 +1072,7 @@ public static class DlumaApiCatalog
     /// <summary>The public DLUMA API version.</summary>
     public const string Version = "1.0";
     /// <summary>The SHA-256 of the canonical API catalog.</summary>
-    public const string Sha256 = "239CBF01DC5F0DE1B9BCA54CC47FCF5210EAE9C13DE048FE5EA78F3F24D01912";
+    public const string Sha256 = "E34A5BAF6111D7B24F9645927B66B4E4C2E577B62F0227C1B30BC83DA8564518";
     /// <summary>Every public operation in stable numeric order.</summary>
     public static IReadOnlyList<DlumaOperationDescriptor> Operations { get; } =
     [
@@ -1325,6 +1336,16 @@ public static class DlumaApiCatalog
             ["global", "project", "map"],
             "game",
             @"Selects an available local-player appearance by character and name."),
+        new(
+            3016u,
+            "player.vitals",
+            "player",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.PlayerVitals,
+            ["player.read"],
+            ["global", "project", "map"],
+            "game",
+            @"Reads health, computed maximum health and stock alive state together from one validated local-player sample. Does not allocate a player handle or write player state. Lua returns a copy tagged with the map generation; call again after a reload or respawn rather than retaining it as live state."),
         new(
             4001u,
             "events.update.subscribe",

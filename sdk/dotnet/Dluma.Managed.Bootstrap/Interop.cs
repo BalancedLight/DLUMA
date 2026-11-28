@@ -474,6 +474,18 @@ internal unsafe struct NativeVec3Result
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativePlayerVitalsResult
+{
+    internal uint StructSize;
+    internal uint StructVersion;
+    internal NativeCall Call;
+    internal float Health;
+    internal float MaxHealth;
+    internal uint Alive;
+    internal uint MapGeneration;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeWorldFindRequest
 {
     internal uint StructSize;

@@ -568,6 +568,28 @@
       "tests": [
         "player_set_appearance_contract"
       ]
+    },
+    {
+      "id": "player.vitals",
+      "ordinal": 16,
+      "status": "gated",
+      "capability": "player.vitals",
+      "access": ["player.read"],
+      "scopes": ["global", "project", "map"],
+      "thread": "game",
+      "request": "DlumaNoRequest",
+      "result": "DlumaPlayerVitalsResult",
+      "limits": {},
+      "errors": ["access_denied", "unsupported_capability", "wrong_thread", "not_ready", "owner_revoked", "stale_handle"],
+      "documentation": "Reads health, computed maximum health and stock alive state together from one validated local-player sample. Does not allocate a player handle or write player state. Lua returns a copy tagged with the map generation; call again after a reload or respawn rather than retaining it as live state.",
+      "adapters": {
+        "core": "dluma_game_player_vitals",
+        "lua": "dluma.player.vitals",
+        "csharp": "IModContext.Player.Vitals",
+        "c": "DlumaPlayerV1.vitals",
+        "cpp": "context.player().vitals"
+      },
+      "tests": ["player_vitals_snapshot_contract", "player_vitals_owner_generation_and_native_failure"]
     }
   ]
 }

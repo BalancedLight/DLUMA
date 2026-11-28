@@ -50,6 +50,7 @@ static const DlumaOperationPolicy g_dluma_generated_operation_policies[] = {
     {3013U, 24U, 2U, 7U, 1U, 2U, "player.appearance", "player.read"},
     {3014U, 24U, 2U, 7U, 1U, 2U, "player.appearance", "player.read"},
     {3015U, 25U, 4U, 7U, 1U, 2U, "player.appearance_write", "world.write"},
+    {3016U, 22U, 2U, 7U, 1U, 2U, "player.vitals", "player.read"},
     {4001U, 1U, 0U, 7U, 1U, 1U, "core.runtime", ""},
     {4002U, 30U, 5U, 7U, 1U, 2U, "events.sensor", "events.sensor"},
     {4003U, 30U, 5U, 7U, 1U, 2U, "events.sensor", "events.sensor"},

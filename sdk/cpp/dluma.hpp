@@ -169,6 +169,11 @@ public:
         if (!table_ || !table_->set_appearance) return DLUMA_STATUS_UNAVAILABLE;
         return table_->set_appearance(table_->context, &request, &result);
     }
+    DlumaStatus vitals(const DlumaNoRequest& request,
+                     DlumaPlayerVitalsResult& result) const noexcept {
+        if (!table_ || !table_->vitals) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->vitals(table_->context, &request, &result);
+    }
 };
 
 class events_service final : public service_ref<DlumaEventsV1> {

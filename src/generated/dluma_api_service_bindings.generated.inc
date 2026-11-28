@@ -313,6 +313,18 @@ static DlumaStatus DLUMA_API_CALL dluma_generated_operation_3015(
         result, (uint32_t)sizeof(DlumaAppearanceSetResult));
 }
 
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_3016(
+    void* context,
+    const DlumaNoRequest* request,
+    DlumaPlayerVitalsResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        3016U,
+        request, (uint32_t)sizeof(DlumaNoRequest),
+        result, (uint32_t)sizeof(DlumaPlayerVitalsResult));
+}
+
 static DlumaStatus DLUMA_API_CALL dluma_generated_operation_4001(
     void* context,
     const DlumaEventSubscribeRequest* request,
@@ -1271,6 +1283,7 @@ static int dluma_generated_fill_player_service(
     table.list_appearances = dluma_generated_operation_3013;
     table.get_appearance = dluma_generated_operation_3014;
     table.set_appearance = dluma_generated_operation_3015;
+    table.vitals = dluma_generated_operation_3016;
     return dluma_api_copy_service_table(
         output, output_size, &table, (uint32_t)sizeof(table));
 }

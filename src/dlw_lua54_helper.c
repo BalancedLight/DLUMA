@@ -4345,6 +4345,58 @@ static int dluma_helper_player_set_appearance(lua_State* state)
     dluma_helper_make_readonly(state); return 1;
 }
 
+static int dluma_helper_player_vitals(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaNoRequest request = {0};
+    DlumaPlayerVitalsResult result = {0};
+    DlumaLua54Error error = {0};
+    uint32_t generation;
+    if (!script) return dluma_helper_public_api_unavailable(state, "player.vitals", "player.read");
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_PLAYER_READ,
+            "player.vitals", "player.read")) return 2;
+    if (!script->is_player || script->is_editor)
+        return dluma_helper_push_error(state, "unsupported_capability",
+            "local player vitals require a supported Player build", "player.vitals", "player.read", NULL, 0);
+    if (!script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, "player.vitals", "player.read");
+    generation = script->map_generation;
+    if (!generation || !script->map[0])
+        return dluma_helper_push_error(state, "not_ready", "local player vitals require an active map",
+            "player.vitals", "player.read", NULL, 1);
+    request.struct_size = sizeof(request);
+    request.struct_version = 1U;
+    result.struct_size = sizeof(result);
+    result.struct_version = 1U;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, 3016U,
+            &request, sizeof(request), &result, sizeof(result), &error)) {
+        if (!strcmp(error.code, "stale_handle"))
+            return dluma_helper_push_error(state, "stale_map_generation",
+                "the map changed while reading local player vitals", "player.vitals", "player.read", NULL, 1);
+        /* Older shared dispatchers don't know this ordinal and return an
+         * invalid-argument status without operation metadata. */
+        if (!strcmp(error.code, "invalid_argument") && !error.capability[0] && !error.permission[0])
+            return dluma_helper_public_api_unavailable(state, "player.vitals", "player.read");
+        return dluma_helper_push_host_error(state, &error, "player_vitals_unavailable",
+            "no validated local player vitals are available", "player.vitals", "player.read", NULL);
+    }
+    if (result.struct_size != sizeof(result) || result.struct_version != 1U ||
+        result.alive > 1U || !isfinite(result.health) || result.health < 0.0f ||
+        !isfinite(result.max_health) || result.max_health <= 0.0f)
+        return dluma_helper_push_error(state, "invalid_host_result", "the loader returned invalid vitals",
+            "player.vitals", "player.read", NULL, 0);
+    if (result.map_generation != generation || script->map_generation != generation)
+        return dluma_helper_push_error(state, "stale_map_generation",
+            "the map changed while reading local player vitals", "player.vitals", "player.read", NULL, 1);
+    lua_createtable(state, 0, 4);
+    lua_pushnumber(state, result.health); lua_setfield(state, -2, "health");
+    lua_pushnumber(state, result.max_health); lua_setfield(state, -2, "max_health");
+    lua_pushboolean(state, result.alive != 0U); lua_setfield(state, -2, "alive");
+    lua_pushinteger(state, generation); lua_setfield(state, -2, "map_generation");
+    return 1;
+}
+
 static int dluma_helper_player_vehicle_state(lua_State* state)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
@@ -6397,6 +6449,7 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     dluma_helper_set_function(
         state, -1, "vehicle_state", script,
         dluma_helper_player_vehicle_state);
+    dluma_helper_set_function(state, -1, "vitals", script, dluma_helper_player_vitals);
     dluma_helper_set_function(state, -1, "list_appearances", script, dluma_helper_player_list_appearances);
     dluma_helper_set_function(state, -1, "get_appearance", script, dluma_helper_player_get_appearance);
     dluma_helper_set_function(state, -1, "set_appearance", script, dluma_helper_player_set_appearance);

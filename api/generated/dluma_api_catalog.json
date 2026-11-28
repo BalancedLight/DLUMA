@@ -334,6 +334,28 @@
   ],
   "types": [
     {
+      "name": "DlumaPlayerVitalsResult",
+      "documentation": "One copied local-player sample: current health, computed maximum health, stock alive state, and map generation.",
+      "fields": [
+        {
+          "name": "health",
+          "type": "f32"
+        },
+        {
+          "name": "max_health",
+          "type": "f32"
+        },
+        {
+          "name": "alive",
+          "type": "bool"
+        },
+        {
+          "name": "map_generation",
+          "type": "u32"
+        }
+      ]
+    },
+    {
       "name": "DlumaAppearanceListRequest",
       "documentation": "A paged appearance catalog request.",
       "fields": [
@@ -2789,6 +2811,45 @@
             "player_set_appearance_contract"
           ],
           "numeric_id": 3015
+        },
+        {
+          "id": "player.vitals",
+          "ordinal": 16,
+          "status": "gated",
+          "capability": "player.vitals",
+          "access": [
+            "player.read"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaNoRequest",
+          "result": "DlumaPlayerVitalsResult",
+          "limits": {},
+          "errors": [
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_ready",
+            "owner_revoked",
+            "stale_handle"
+          ],
+          "documentation": "Reads health, computed maximum health and stock alive state together from one validated local-player sample. Does not allocate a player handle or write player state. Lua returns a copy tagged with the map generation; call again after a reload or respawn rather than retaining it as live state.",
+          "adapters": {
+            "core": "dluma_game_player_vitals",
+            "lua": "dluma.player.vitals",
+            "csharp": "IModContext.Player.Vitals",
+            "c": "DlumaPlayerV1.vitals",
+            "cpp": "context.player().vitals"
+          },
+          "tests": [
+            "player_vitals_snapshot_contract",
+            "player_vitals_owner_generation_and_native_failure"
+          ],
+          "numeric_id": 3016
         }
       ]
     },
@@ -5959,5 +6020,5 @@
       ]
     }
   ],
-  "catalog_sha256": "239CBF01DC5F0DE1B9BCA54CC47FCF5210EAE9C13DE048FE5EA78F3F24D01912"
+  "catalog_sha256": "E34A5BAF6111D7B24F9645927B66B4E4C2E577B62F0227C1B30BC83DA8564518"
 }

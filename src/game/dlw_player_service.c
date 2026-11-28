@@ -642,6 +642,34 @@ static DlumaStatus dluma_player_service_vitals(
     return DLUMA_STATUS_OK;
 }
 
+static DlumaStatus dluma_player_service_vitals_snapshot(
+    const DlumaModOwner* owner, DlumaPlayerVitalsResult* result)
+{
+    DlumaPlayerVitalsSnapshot sample;
+    uint64_t owner_id;
+    uint32_t map_generation, owner_generation;
+    int copied;
+    if (!owner || !result) return DLUMA_STATUS_INVALID_ARGUMENT;
+    if (owner->state != DLUMA_MOD_OWNER_ACTIVE) return DLUMA_STATUS_OWNER_REVOKED;
+    owner_id = owner->owner_id;
+    map_generation = owner->map_generation;
+    owner_generation = owner->generation;
+    if (!map_generation) return DLUMA_STATUS_UNAVAILABLE;
+    /* This existing adapter resolves the actor on the game frame and
+     * rechecks the same actor and level before returning copied fields. */
+    copied = dluma_player_actor_binding_read_vitals(&sample);
+    if (owner->state != DLUMA_MOD_OWNER_ACTIVE || owner->owner_id != owner_id)
+        return DLUMA_STATUS_OWNER_REVOKED;
+    if (owner->map_generation != map_generation || owner->generation != owner_generation)
+        return DLUMA_STATUS_STALE_HANDLE;
+    if (!copied) return DLUMA_STATUS_UNAVAILABLE;
+    result->health = sample.health;
+    result->max_health = sample.max_health;
+    result->alive = sample.alive;
+    result->map_generation = map_generation;
+    return DLUMA_STATUS_OK;
+}
+
 DlumaStatus dluma_player_service_invoke(
     DlumaModOwner* owner,
     uint32_t operation_id,
@@ -661,6 +689,8 @@ DlumaStatus dluma_player_service_invoke(
     case 3007U:
         return dluma_player_service_vitals(
             owner, operation_id, (const DlumaObjectRequest*)request, result);
+    case 3016U:
+        return dluma_player_service_vitals_snapshot(owner, (DlumaPlayerVitalsResult*)result);
     case 3008U:
         return dluma_player_service_variable_names(
             (DlumaStringListResult*)result);

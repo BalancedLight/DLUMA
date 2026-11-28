@@ -10,7 +10,7 @@
 | 12 | `world.position` | 2 | gated |
 | 20 | `player.read` | 5 | gated |
 | 21 | `player.transform` | 3 | gated |
-| 22 | `player.vitals` | 3 | gated |
+| 22 | `player.vitals` | 4 | gated |
 | 23 | `player.vehicle` | 1 | gated |
 | 24 | `player.appearance` | 2 | gated |
 | 25 | `player.appearance_write` | 1 | gated |
