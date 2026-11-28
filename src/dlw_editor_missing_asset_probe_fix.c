@@ -33,11 +33,13 @@ typedef BOOL (WINAPI* DlumaEditorFindCloseFn)(HANDLE);
 typedef struct DlumaEditorMissingAssetProbeFixState {
     volatile LONG install_state;
     volatile LONG armed;
-    volatile LONG root_state;
+    volatile LONG root_state[26];
+    HANDLE root_change[26];
     volatile LONG create_file_rejections;
     volatile LONG attribute_rejections;
     volatile LONG enumeration_rejections;
-    char guarded_drive_letter;
+    volatile LONG last_guarded_drive;
+    char installation_drive;
     DlumaEditorGetCurrentDirectoryAFn get_current_directory;
     DlumaEditorCreateFileAFn original_create_file;
     DlumaEditorGetFileAttributesAFn original_get_file_attributes;
@@ -162,46 +164,61 @@ static int dluma_editor_probe_restore_iat(
 
 static int dluma_editor_probe_should_reject(const char* path)
 {
-    char current_directory[8];
+    char current_directory[8] = {0};
     DWORD entry_error = GetLastError();
     DWORD size;
     LONG root_state;
+    volatile LONG* drive_state;
+    HANDLE* root_change;
+    char drive;
     int reject;
     if (dluma_atomic_compare_exchange(
             &g_dluma_editor_missing_asset_probe_fix.armed, 0, 0) != 1 ||
         !path || !g_dluma_editor_missing_asset_probe_fix.get_current_directory)
         return 0;
-    current_directory[0] = 0;
     size = g_dluma_editor_missing_asset_probe_fix.get_current_directory(
         DLUMA_ARRAY_COUNT(current_directory), current_directory);
-    if (size != 3U ||
-        !dluma_editor_missing_asset_probe_is_drive_root(
-            current_directory, current_directory[0])) {
+    /* Absolute root paths on the exact Filesystem module's volume do not
+     * depend on the Editor's working directory. Relative paths still do. */
+    drive = dluma_editor_missing_asset_probe_candidate_drive(
+        path, size == 3U ? current_directory : 0,
+        g_dluma_editor_missing_asset_probe_fix.installation_drive);
+    if (drive >= 'a' && drive <= 'z') drive = (char)(drive - ('a' - 'A'));
+    if (drive < 'A' || drive > 'Z') {
         SetLastError(entry_error);
         return 0;
     }
-    root_state = dluma_atomic_compare_exchange(
-        &g_dluma_editor_missing_asset_probe_fix.root_state, 0, 0);
+    drive_state = &g_dluma_editor_missing_asset_probe_fix.root_state[drive - 'A'];
+    root_change = &g_dluma_editor_missing_asset_probe_fix.root_change[drive - 'A'];
+    root_state = dluma_atomic_compare_exchange(drive_state, 0, 0);
     if (root_state == 0 &&
-        dluma_atomic_compare_exchange(
-            &g_dluma_editor_missing_asset_probe_fix.root_state, 1, 0) == 0) {
-        int root_safe = dluma_editor_probe_root_has_no_dmt(
-            g_dluma_editor_missing_asset_probe_fix.original_find_first_file,
-            g_dluma_editor_missing_asset_probe_fix.find_close,
-            current_directory[0]);
-        if (root_safe)
-            g_dluma_editor_missing_asset_probe_fix.guarded_drive_letter =
-                current_directory[0];
-        dluma_atomic_exchange(
-            &g_dluma_editor_missing_asset_probe_fix.root_state,
-            root_safe ? 2 : -1);
+        dluma_atomic_compare_exchange(drive_state, 1, 0) == 0) {
+        WCHAR root[] = { (WCHAR)drive, L':', L'\\', 0 };
+        HANDLE change = FindFirstChangeNotificationW(
+            root, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+        int root_safe = change != INVALID_HANDLE_VALUE &&
+            dluma_editor_probe_root_has_no_dmt(
+                g_dluma_editor_missing_asset_probe_fix.original_find_first_file,
+                g_dluma_editor_missing_asset_probe_fix.find_close, drive);
+        if (root_safe) {
+            /* The Editor host pins this module until process exit. Keep this
+             * event valid for concurrent readers even after the guard is retired. */
+            *root_change = change;
+        } else if (change != INVALID_HANDLE_VALUE) {
+            (void)FindCloseChangeNotification(change);
+        }
+        dluma_atomic_exchange(drive_state, root_safe ? 2 : -1);
     }
-    root_state = dluma_atomic_compare_exchange(
-        &g_dluma_editor_missing_asset_probe_fix.root_state, 0, 0);
-    reject = root_state == 2 &&
-        dluma_editor_missing_asset_probe_should_reject(
-            path, current_directory,
-            g_dluma_editor_missing_asset_probe_fix.guarded_drive_letter);
+    reject = dluma_atomic_compare_exchange(drive_state, 0, 0) == 2;
+    if (reject && WaitForSingleObject(*root_change, 0U) != WAIT_TIMEOUT) {
+        /* A changed or unobservable drive goes back to stock. Never treat
+         * an old empty-root proof as proof after a new asset appears. */
+        dluma_atomic_exchange(drive_state, -1);
+        reject = 0;
+    }
+    if (reject)
+        dluma_atomic_exchange(
+            &g_dluma_editor_missing_asset_probe_fix.last_guarded_drive, drive);
     SetLastError(entry_error);
     return reject;
 }
@@ -309,6 +326,7 @@ int dluma_editor_missing_asset_probe_fix_start(void)
 {
     HMODULE kernel;
     HMODULE filesystem;
+    WCHAR filesystem_path[DLUMA_MAX_WPATH];
     DWORD image_size = 0;
     FARPROC get_current_directory;
     FARPROC create_file;
@@ -327,6 +345,15 @@ int dluma_editor_missing_asset_probe_fix_start(void)
     if (!kernel || !filesystem ||
         !dluma_editor_probe_module_identity(filesystem, &image_size))
         goto failed;
+    filesystem_path[0] = 0;
+    if (dluma_get_module_path_checked(
+            filesystem, filesystem_path, DLUMA_ARRAY_COUNT(filesystem_path)) &&
+        ((filesystem_path[0] >= L'A' && filesystem_path[0] <= L'Z') ||
+         (filesystem_path[0] >= L'a' && filesystem_path[0] <= L'z')) &&
+        filesystem_path[1] == L':' &&
+        (filesystem_path[2] == L'\\' || filesystem_path[2] == L'/'))
+        g_dluma_editor_missing_asset_probe_fix.installation_drive =
+            (char)filesystem_path[0];
     get_current_directory = GetProcAddress(kernel, "GetCurrentDirectoryA");
     create_file = GetProcAddress(kernel, "CreateFileA");
     get_file_attributes = GetProcAddress(kernel, "GetFileAttributesA");
@@ -444,7 +471,8 @@ int dluma_editor_missing_asset_probe_fix_snapshot(
         dluma_atomic_compare_exchange(
             &g_dluma_editor_missing_asset_probe_fix.armed, 0, 0) == 1;
     output->guarded_drive_letter =
-        g_dluma_editor_missing_asset_probe_fix.guarded_drive_letter;
+        (char)dluma_atomic_compare_exchange(
+            &g_dluma_editor_missing_asset_probe_fix.last_guarded_drive, 0, 0);
     output->create_file_rejections = (ULONGLONG)(unsigned long)
         dluma_atomic_compare_exchange(
             &g_dluma_editor_missing_asset_probe_fix.create_file_rejections,

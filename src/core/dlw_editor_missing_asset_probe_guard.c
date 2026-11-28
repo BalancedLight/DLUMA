@@ -45,6 +45,24 @@ int dluma_editor_missing_asset_probe_is_drive_root(
         path[3] == 0;
 }
 
+char dluma_editor_missing_asset_probe_candidate_drive(
+    const char* requested_path, const char* current_directory,
+    char installation_drive)
+{
+    if (installation_drive && requested_path && requested_path[0] &&
+        dluma_editor_probe_drive_equal(requested_path[0], installation_drive) &&
+        requested_path[1] == ':' &&
+        (requested_path[2] == '\\' || requested_path[2] == '/') &&
+        dluma_editor_probe_leaf_is_dmt(requested_path + 3U))
+        return installation_drive;
+    if (!current_directory || !dluma_editor_missing_asset_probe_is_drive_root(
+            current_directory, current_directory[0]))
+        return 0;
+    return dluma_editor_missing_asset_probe_should_reject(
+        requested_path, current_directory, current_directory[0])
+        ? current_directory[0] : 0;
+}
+
 int dluma_editor_missing_asset_probe_should_reject(
     const char* requested_path,
     const char* current_directory,

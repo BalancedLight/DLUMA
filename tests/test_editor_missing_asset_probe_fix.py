@@ -20,7 +20,7 @@ def test_editor_missing_asset_probe_guard_fake_harness():
         text=True,
         timeout=90,
     )
-    assert "Editor missing-asset probe guard fake cases passed: 6" in (
+    assert "Editor missing-asset probe guard fake cases passed: 7" in (
         completed.stdout
     )
 
