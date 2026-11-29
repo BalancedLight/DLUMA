@@ -5,7 +5,9 @@ handle against the current world index. Call it with `world.query`
 from a map gameplay callback. Get the handle with the exact runtime
 name via `dluma.world.find`; a numeric ID, copied row from
 `world.list_indexed`, or callback table is not a handle. The inspection
-does not search for nearby actors or allocate a new handle.
+does not search for nearby actors or allocate a new handle. To locate and
+resolve the nearest named indexed actor first, use
+[indexed AI proximity and handle lookup](AI_NEARBY_INDEXED.md).
 
 ```lua
 local guard, lookup_error = dluma.world.find("BridgeGuard", "HumanAI")

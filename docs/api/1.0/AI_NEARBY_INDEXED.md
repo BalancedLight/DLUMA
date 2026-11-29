@@ -53,6 +53,38 @@ if nearest then
 end
 ```
 
+## Get a handle for the nearest indexed actor
+
+`dluma.std.nearest_indexed_ai(radius [, exact_class])` returns
+`{entity, name, class_name, id, position, distance, map_generation}`
+or `nil, error`. `entity` is an ordinary opaque `world.find`
+handle owned by the calling script. The helper queries only the closest
+row, looks up its exact name and class, then verifies that the handle's
+current name, class, numeric ID and map generation match that row. The
+returned position and distance are from the initial query, not live fields.
+
+```lua
+local hit, err = dluma.std.nearest_indexed_ai(25, "HumanAI")
+if hit then
+    local position = hit.entity:position()  -- A fresh read if you need it.
+    if position then
+        dluma.log("info", ("Tracking %s at %.1f units"):format(hit.name, hit.distance))
+    end
+elseif err and not err.retryable then
+    dluma.log("warn", "Nearest indexed AI: " .. err.code)
+end
+```
+
+`nil, nil` means the indexed query found nobody in range. Duplicate
+exact names or a lost actor return the underlying lookup/inspection
+error; the helper never switches to a farther or ambiguously named
+actor. A name that resolves to a different ID or class returns
+retryable `indexed_ai_identity_changed`. Resolve again after a
+map reload. Run this on demand: it makes one handle lookup subject to
+the existing owner quota. For frequent inspection of a known actor,
+keep its current handle and use `ai.inspect`. A match says nothing
+about health, death, hostility, or spawn origin.
+
 If you already know your candidate handles, use
 [nearest tracked class](NEAREST_TRACKED_CLASS.md) for a smaller query or
 a custom origin. For metadata only, use [world index pages](INDEXED_WORLD.md).

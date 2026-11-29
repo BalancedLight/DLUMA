@@ -19,7 +19,7 @@ static void log_text(void* u, const char* level, const char* msg)
     World* w = u;
     if (strcmp(level, "error") == 0) { ++w->errors; fprintf(stderr, "%s\n", msg); }
     if (strcmp(msg, "reload-fixture-ok") == 0 || strcmp(msg, "inspect-reload-ok") == 0 ||
-        strcmp(msg, "nearby-reload-ok") == 0) w->reload_ok = 1;
+        strcmp(msg, "nearby-reload-ok") == 0 || strcmp(msg, "nearest-reload-ok") == 0) w->reload_ok = 1;
 }
 static uint32_t caps(void* u) { return DLUMA_LUA54_CAP_WORLD_POSITION | DLUMA_LUA54_CAP_WORLD_FIND; }
 static int no_cap(void* u, uint32_t id, uint32_t* c, uint32_t* r,
@@ -53,6 +53,30 @@ static int no_api(void* u, uint32_t id, const void* q, uint32_t qn,
     result->struct_size=sizeof(*result);
     result->map_generation=w->generation;
     if (!strcmp(w->mode,"nearby_empty")) return 1;
+    if (!strncmp(w->mode,"nearest_",8)) {
+        DlumaLua54IndexedAiRow* row = &result->rows[0];
+        const uint32_t cls = !strcmp(w->mode,"nearest_ai") ? DLUMA_LUA54_AI_INDEX_AI :
+            (!strcmp(w->mode,"nearest_unfiltered") ? DLUMA_LUA54_AI_INDEX_ANY : DLUMA_LUA54_AI_INDEX_HUMAN);
+        if (request->radius != 20.0 || request->exact_class != cls || request->limit != 1u) {
+            ++w->errors; return 0;
+        }
+        if (!strcmp(w->mode,"nearest_empty")) return 1;
+        if (!strcmp(w->mode,"nearest_pending")) {
+            strcpy(e->code,"world_index_not_ready"); e->retryable=1; return 0;
+        }
+        if (!strcmp(w->mode,"nearest_unsupported")) {
+            strcpy(e->code,"invalid_argument"); return 0;
+        }
+        result->count = 1;
+        row->object_id = 1;
+        row->exact_class = cls == DLUMA_LUA54_AI_INDEX_AI ? cls : DLUMA_LUA54_AI_INDEX_HUMAN;
+        row->position.struct_size = sizeof(row->position);
+        row->position.x = 3.0f;
+        row->position.y = 4.0f;
+        row->distance_squared = 25.0;
+        strcpy(row->name,"near");
+        return 1;
+    }
     if (!strcmp(w->mode,"nearby_defaults")) {
         const unsigned call=w->nearby_reads;
         const uint32_t cls=call==1 ? DLUMA_LUA54_AI_INDEX_ANY : DLUMA_LUA54_AI_INDEX_AI;
@@ -104,7 +128,8 @@ static int fill(World* w, uint64_t id, DlumaLua54Object* o)
     o->object_id = (int32_t)id;
     strcpy(o->name, names[id-1]);
     strcpy(o->class_name, id == 3 ? "Locator" :
-        (!strcmp(w->mode,"inspect_ai_class") ? "AI" : "HumanAI"));
+        (!strcmp(w->mode,"inspect_ai_class") || !strcmp(w->mode,"nearest_ai") ||
+         !strcmp(w->mode,"nearest_replacement_class") ? "AI" : "HumanAI"));
     return 1;
 }
 static int find(void* u, const char* name, const char* cls,
@@ -113,6 +138,19 @@ static int find(void* u, const char* name, const char* cls,
     World* w = u;
     unsigned i;
     ++w->finds;
+    if (!strncmp(w->mode,"nearest_",8)) {
+        if (strcmp(name,"near") || strcmp(cls,!strcmp(w->mode,"nearest_ai") ? "AI" : "HumanAI")) {
+            ++w->errors; return 0;
+        }
+        if (!strcmp(w->mode,"nearest_ambiguous")) {
+            /* The current generated world.find bridge maps a duplicate exact
+             * name to its generic lookup error, and returns no handle. */
+            strcpy(e->code,"host_error"); return 0;
+        }
+        if (!strcmp(w->mode,"nearest_disappeared")) {
+            strcpy(e->code,"not_found"); return 0;
+        }
+    }
     for (i=0; i<4; ++i)
         if (strcmp(name,names[i]) == 0) {
             if (!fill(w,i+1,o)) return 0;
@@ -140,7 +178,13 @@ static int info(void* u, uint64_t id, uint64_t owner, uint32_t gen,
         e->retryable=(uint32_t)lost;
         return 0;
     }
+    if (!strcmp(w->mode,"nearest_lost")) {
+        strcpy(e->code,"stale_object_handle"); e->retryable=1; return 0;
+    }
     if (!fill(w,id,o)) return 0;
+    if (!strcmp(w->mode,"nearest_reused_id")) o->object_id=91;
+    if (!strcmp(w->mode,"nearest_replacement_name")) strcpy(o->name,"replacement");
+    if (!strcmp(w->mode,"nearest_foreign_snapshot")) ++o->owner_id;
     if (!strcmp(w->mode,"inspect_foreign_snapshot")) ++o->owner_id;
     if (!strcmp(w->mode,"inspect_changed_name")) strcpy(o->name,"replacement");
     if (!strcmp(w->mode,"inspect_changed_class")) strcpy(o->class_name,"AI");
@@ -191,6 +235,10 @@ static int run(const DlumaLua54Api* api, const char* source, size_t n, const cha
         if (!strcmp(mode,"nearby_global")) c.scope=DLUMA_LUA54_SCOPE_GLOBAL;
         if (!strcmp(mode,"nearby_no_map")) c.map_generation=w.generation=0;
     }
+    if (!strncmp(mode,"nearest_",8)) {
+        if (strcmp(mode,"nearest_denied")) c.approved_permissions |= DLUMA_LUA54_PERMISSION_PLAYER_READ;
+        if (!strcmp(mode,"nearest_no_map")) c.map_generation=w.generation=0;
+    }
     c.capabilities = caps(NULL);
     if (!strcmp(mode, "unsupported")) c.capabilities &= ~DLUMA_LUA54_CAP_WORLD_POSITION;
     c.owner_id = 123;
@@ -201,7 +249,8 @@ static int run(const DlumaLua54Api* api, const char* source, size_t n, const cha
     c.id = "test.tracked.class";
     c.name = "Tracked class regression";
     c.version = "1.0.0";
-    c.permissions = !strncmp(mode,"nearby_",7) ? "world.query player.read" : "world.query";
+    c.permissions = !strncmp(mode,"nearby_",7) || !strncmp(mode,"nearest_",8)
+        ? "world.query player.read" : "world.query";
     c.file_path = "tracked_class.lua";
     c.project = mode;
     c.map = "SameRoom";
@@ -245,7 +294,7 @@ static int run(const DlumaLua54Api* api, const char* source, size_t n, const cha
         if (!strcmp(mode,"inspect_reload")) event.map_generation=++w.generation;
         ok=ok && api->begin_pump(script) && api->dispatch(script,&event)==1 && w.reload_ok;
     }
-    if (ok && !strcmp(mode,"nearby_reload")) {
+    if (ok && (!strcmp(mode,"nearby_reload") || !strcmp(mode,"nearest_reload"))) {
         DlumaLua54Event event={0};
         event.struct_size=sizeof(event);
         event.kind=DLUMA_LUA54_EVENT_MAP_UNLOAD;
@@ -292,6 +341,20 @@ static int run(const DlumaLua54Api* api, const char* source, size_t n, const cha
             return 0;
         }
     }
+    if (!strncmp(mode,"nearest_",8)) {
+        unsigned reads=1, finds=1, infos=1;
+        if (!strcmp(mode,"nearest_denied") || !strcmp(mode,"nearest_invalid") ||
+            !strcmp(mode,"nearest_no_map")) reads=finds=infos=0;
+        else if (!strcmp(mode,"nearest_empty") || !strcmp(mode,"nearest_pending") ||
+                 !strcmp(mode,"nearest_unsupported")) finds=infos=0;
+        else if (!strcmp(mode,"nearest_ambiguous") || !strcmp(mode,"nearest_disappeared")) infos=0;
+        else if (!strcmp(mode,"nearest_reload")) reads=finds=infos=2;
+        if (w.finds!=finds || w.infos!=infos || w.nearby_reads!=reads || w.positions || w.errors) {
+            fprintf(stderr,"%s: finds=%u/%u, infos=%u/%u, nearby=%u/%u, positions=%u, errors=%d\n",
+                mode,w.finds,finds,w.infos,infos,w.nearby_reads,reads,w.positions,w.errors);
+            return 0;
+        }
+    }
     if (ok) printf("PASS %s\n", mode);
     return ok;
 }
@@ -317,6 +380,12 @@ int main(int argc, char** argv)
         "nearby_bad_count", "nearby_bad_shape", "nearby_bad_generation", "nearby_bad_name",
         "nearby_bad_class", "nearby_bad_position", "nearby_bad_distance", "nearby_reload"
     };
+    static const char* const nearest_modes[] = {
+        "nearest_ok", "nearest_ai", "nearest_unfiltered", "nearest_invalid", "nearest_empty",
+        "nearest_pending", "nearest_unsupported", "nearest_no_map", "nearest_denied",
+        "nearest_ambiguous", "nearest_disappeared", "nearest_lost", "nearest_reused_id",
+        "nearest_replacement_class", "nearest_replacement_name", "nearest_foreign_snapshot", "nearest_reload"
+    };
     const char* const* selected;
     size_t cases;
     FILE* fixture;
@@ -330,7 +399,12 @@ int main(int argc, char** argv)
     ok = n < sizeof(source) && feof(fixture) && !ferror(fixture);
     fclose(fixture);
     if (!ok) return 2;
-    if (argc==3 && strcmp(argv[2],"inspect") && strcmp(argv[2],"nearby")) return 2;
+    if (argc==3 && strcmp(argv[2],"inspect") && strcmp(argv[2],"nearby") && strcmp(argv[2],"nearest")) return 2;
+    if (argc==3 && !strcmp(argv[2],"nearest")) {
+        for (i=0;i<sizeof(nearest_modes)/sizeof(nearest_modes[0]);++i)
+            if (!run(&api,source,n,nearest_modes[i])) return 1;
+        return 0;
+    }
     if (argc==3 && !strcmp(argv[2],"nearby")) {
         for (i=0;i<sizeof(nearby_modes)/sizeof(nearby_modes[0]);++i)
             if (!run(&api,source,n,nearby_modes[i])) return 1;

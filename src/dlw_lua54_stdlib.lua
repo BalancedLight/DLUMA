@@ -1205,4 +1205,36 @@ function std.watch_marker_range(options)
   if not token then return nil,err end
   return {cancel=cancel}
 end
+-- Resolve at most one previously selected row through the existing world API.
+function std.nearest_indexed_ai(radius, exact_class)
+  local ai,world,map_api=dluma.ai,dluma.world,dluma.map
+  if not (ai and type(ai.nearby_indexed)=='function' and type(ai.inspect)=='function'
+      and world and type(world.find)=='function' and map_api
+      and type(map_api.current)=='function' and type(map_api.is_current)=='function') then
+    return error_of('unsupported_capability','indexed AI handle lookup requires proximity and identity reads','world.find','world.query')
+  end
+  local stamp,map_problem=map_api.current()
+  if not stamp then return nil,map_problem end
+  local function stale(name)
+    return error_of('stale_map_generation','map changed during indexed AI lookup','world.find','world.query',name,true)
+  end
+  local page,query_problem=ai.nearby_indexed(radius,exact_class,1)
+  if not map_api.is_current(stamp) then return stale() end
+  if not page then return nil,query_problem end
+  if page.map_generation~=stamp.map_generation then return stale() end
+  local row=page.items[1]
+  if not row then return nil end
+  local entity,find_problem=world.find(row.name,row.class_name)
+  if not map_api.is_current(stamp) then return stale(row.name) end
+  if not entity then return nil,find_problem end
+  local identity,inspect_problem=ai.inspect(entity)
+  if not map_api.is_current(stamp) then return stale(row.name) end
+  if not identity then return nil,inspect_problem end
+  if identity.map_generation~=stamp.map_generation then return stale(row.name) end
+  if identity.id~=row.id or identity.name~=row.name or identity.class_name~=row.class_name then
+    return error_of('indexed_ai_identity_changed','the exact name no longer resolves to the same indexed AI identity','world.find','world.query',row.name,true)
+  end
+  return {entity=entity,name=row.name,class_name=row.class_name,id=row.id,
+    position=row.position,distance=row.distance,map_generation=page.map_generation}
+end
 return { std=std, cond=cond, flow=flow, xui=xui, install_mod=install_mod }
