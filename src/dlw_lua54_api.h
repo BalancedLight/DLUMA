@@ -15,6 +15,7 @@ extern "C" {
 #define DLUMA_PRIVATE_LUA_PLAYER_CONTROL_FORWARD 0xFFFF0007U
 #define DLUMA_PRIVATE_LUA_PLAYER_POSITION 0xFFFF0008U
 #define DLUMA_PRIVATE_LUA_WORLD_MARKER_POSITION 0xFFFF0009U
+#define DLUMA_PRIVATE_LUA_AI_NEARBY_INDEXED 0xFFFF000AU
 
 #define DLUMA_LUA54_MAX_ERROR 1024u
 #define DLUMA_LUA54_MAX_EVENT 160u
@@ -246,6 +247,37 @@ typedef struct DlumaLua54Vec3 {
     float y;
     float z;
 } DlumaLua54Vec3;
+
+/* Private copied records, not engine types or the public SDK ABI. */
+#define DLUMA_LUA54_AI_INDEX_MAX_ROWS 16u
+#define DLUMA_LUA54_AI_INDEX_MAX_RADIUS 200.0
+enum DlumaLua54IndexedAiClass {
+    DLUMA_LUA54_AI_INDEX_ANY = 0,
+    DLUMA_LUA54_AI_INDEX_AI = 1,
+    DLUMA_LUA54_AI_INDEX_HUMAN = 2
+};
+
+typedef struct DlumaLua54IndexedAiRequest {
+    uint32_t map_generation;
+    uint32_t exact_class;
+    uint32_t limit;
+    double radius;
+} DlumaLua54IndexedAiRequest;
+
+typedef struct DlumaLua54IndexedAiRow {
+    DlumaLua54Vec3 position;
+    double distance_squared;
+    int32_t object_id;
+    uint32_t exact_class;
+    char name[DLUMA_LUA54_MAX_OBJECT_NAME];
+} DlumaLua54IndexedAiRow;
+
+typedef struct DlumaLua54IndexedAiResult {
+    uint32_t struct_size;
+    uint32_t map_generation;
+    uint32_t count;
+    DlumaLua54IndexedAiRow rows[DLUMA_LUA54_AI_INDEX_MAX_ROWS];
+} DlumaLua54IndexedAiResult;
 
 typedef struct DlumaLua54SetEnabledRequest {
     uint32_t struct_size;

@@ -3128,6 +3128,116 @@ static int dluma_helper_index_class_valid(const char* value, size_t length)
     return 1;
 }
 
+static int dluma_helper_ai_nearby_indexed(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaLua54IndexedAiRequest request = {0};
+    DlumaLua54IndexedAiResult result = {0};
+    DlumaLua54Error error = {0};
+    const char* api = "ai.nearby_indexed";
+    size_t class_size = 0;
+    const char* cls;
+    lua_Integer limit = 8;
+    uint32_t i, lifetime;
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_WORLD_QUERY, api, "world.query") ||
+        !dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_PLAYER_READ, api, "player.read"))
+        return 2;
+    if (script->scope != DLUMA_LUA54_SCOPE_PROJECT && script->scope != DLUMA_LUA54_SCOPE_MAP)
+        return dluma_helper_push_error(state, "scope_denied", "indexed AI is for project and map Lua",
+            api, "world.query", NULL, 0);
+    request.radius = lua_type(state, 1) == LUA_TNUMBER ? lua_tonumber(state, 1) : 0;
+    if (lua_gettop(state) > 3 || !(request.radius > 0 && request.radius <= DLUMA_LUA54_AI_INDEX_MAX_RADIUS))
+        goto invalid;
+    if (!lua_isnoneornil(state, 2)) {
+        cls = lua_type(state, 2) == LUA_TSTRING ? lua_tolstring(state, 2, &class_size) : NULL;
+        if (cls && class_size == 2 && memcmp(cls, "AI", 2) == 0)
+            request.exact_class = DLUMA_LUA54_AI_INDEX_AI;
+        else if (cls && class_size == 7 && memcmp(cls, "HumanAI", 7) == 0)
+            request.exact_class = DLUMA_LUA54_AI_INDEX_HUMAN;
+        else goto invalid;
+    }
+    if (!lua_isnoneornil(state, 3)) {
+        if (!lua_isinteger(state, 3)) goto invalid;
+        limit = lua_tointeger(state, 3);
+        if (limit < 1 || limit > DLUMA_LUA54_AI_INDEX_MAX_ROWS) goto invalid;
+    }
+    if (!script->is_player || script->is_editor || !script->host.api_invoke)
+        return dluma_helper_push_error(state, "unsupported_capability",
+            "indexed AI needs a compatible DevTools Player host", api, "world.query", NULL, 0);
+    if (!dluma_helper_has_current_map(script))
+        return dluma_helper_push_error(state, "not_ready", "indexed AI needs an active map",
+            api, "world.query", NULL, 1);
+    request.limit = (uint32_t)limit;
+    request.map_generation = script->map_generation;
+    lifetime = script->game_timer_lifetime;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, DLUMA_PRIVATE_LUA_AI_NEARBY_INDEXED,
+            &request, sizeof(request), &result, sizeof(result), &error)) {
+        if (strcmp(error.code, "invalid_argument") == 0 && !error.capability[0] && !error.permission[0])
+            return dluma_helper_push_error(state, "unsupported_capability",
+                "this loader does not expose indexed AI proximity", api, "world.query", NULL, 0);
+        return dluma_helper_push_host_error(state, &error, "ai_index_query_unavailable",
+            "indexed AI query was unavailable", api, "world.query", NULL);
+    }
+    if (!dluma_helper_has_current_map(script) || request.map_generation != script->map_generation ||
+        lifetime != script->game_timer_lifetime)
+        return dluma_helper_push_error(state, "stale_map_generation", "map changed during the indexed AI read",
+            api, "world.query", NULL, 1);
+    if (result.struct_size != sizeof(result) || result.map_generation != request.map_generation ||
+        result.count > request.limit) goto invalid_result;
+    for (i = 0; i < result.count; ++i) {
+        const DlumaLua54IndexedAiRow* row = &result.rows[i];
+        const DlumaLua54Vec3* p = &row->position;
+        const char* end = memchr(row->name, 0, sizeof(row->name));
+        if (!end || !dluma_helper_index_class_valid(row->name, (size_t)(end - row->name)) ||
+            row->object_id < 0 || row->exact_class < DLUMA_LUA54_AI_INDEX_AI ||
+            row->exact_class > DLUMA_LUA54_AI_INDEX_HUMAN ||
+            (request.exact_class && row->exact_class != request.exact_class) ||
+            p->struct_size != sizeof(*p) ||
+            !(p->x >= -1000000.0f && p->x <= 1000000.0f && p->y >= -1000000.0f &&
+              p->y <= 1000000.0f && p->z >= -1000000.0f && p->z <= 1000000.0f) ||
+            !(row->distance_squared >= 0 && row->distance_squared <= request.radius * request.radius))
+            goto invalid_result;
+        if (i) {
+            const DlumaLua54IndexedAiRow* prev = &result.rows[i - 1];
+            if (row->distance_squared < prev->distance_squared ||
+                (row->distance_squared == prev->distance_squared && row->object_id <= prev->object_id))
+                goto invalid_result;
+        }
+    }
+
+    lua_createtable(state, 0, 2);
+    lua_pushinteger(state, result.map_generation); lua_setfield(state, -2, "map_generation");
+    lua_createtable(state, (int)result.count, 0);
+    for (i = 0; i < result.count; ++i) {
+        const DlumaLua54IndexedAiRow* row = &result.rows[i];
+        lua_createtable(state, 0, 5);
+        lua_pushstring(state, row->name); lua_setfield(state, -2, "name");
+        lua_pushstring(state, row->exact_class == DLUMA_LUA54_AI_INDEX_AI ? "AI" : "HumanAI");
+        lua_setfield(state, -2, "class_name");
+        lua_pushinteger(state, row->object_id); lua_setfield(state, -2, "id");
+        lua_pushnumber(state, sqrt(row->distance_squared)); lua_setfield(state, -2, "distance");
+        lua_createtable(state, 0, 3);
+        lua_pushnumber(state, row->position.x); lua_setfield(state, -2, "x");
+        lua_pushnumber(state, row->position.y); lua_setfield(state, -2, "y");
+        lua_pushnumber(state, row->position.z); lua_setfield(state, -2, "z");
+        dluma_helper_make_readonly(state);
+        lua_setfield(state, -2, "position");
+        dluma_helper_make_readonly(state);
+        lua_rawseti(state, -2, i + 1);
+    }
+    lua_setfield(state, -2, "items");
+    dluma_helper_make_readonly(state);
+    return 1;
+invalid:
+    return dluma_helper_push_error(state, "invalid_argument",
+        "expected radius >0 and <=200, optional exact AI/HumanAI class and limit 1-16",
+        api, "world.query", NULL, 0);
+invalid_result:
+    return dluma_helper_push_error(state, "invalid_host_result", "indexed AI host returned invalid copied rows",
+        api, "world.query", NULL, 0);
+}
+
 static int dluma_helper_world_marker_position(lua_State* state)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
@@ -6831,6 +6941,7 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
 
     lua_newtable(state);
     dluma_helper_set_function(state, -1, "inspect", script, dluma_helper_ai_inspect);
+    dluma_helper_set_function(state, -1, "nearby_indexed", script, dluma_helper_ai_nearby_indexed);
     dluma_helper_set_namespace(state, root, "ai");
 
     lua_newtable(state);

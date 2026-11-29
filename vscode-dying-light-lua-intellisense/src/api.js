@@ -116,6 +116,10 @@ const API = {
                 'Revalidates an existing AI or HumanAI world handle; does not report health, death, or gameplay preset.',
                 { parameters: ['entity: object'], capability: 'world.find',
                     permission: 'world.query', thread: 'game', status: 'gated' }),
+            api('nearby_indexed', 'dluma.ai.nearby_indexed(radius[, exact_class[, limit]]) -> {map_generation, items}|nil, error?',
+                'Lists copied nearby named AI/HumanAI rows from the active root level index, not the ambient NPC population. Requires both world.query and player.read.',
+                { parameters: ['radius: number', 'exact_class?: string', 'limit?: integer'],
+                    capability: 'world.position', permission: 'world.query', thread: 'game', status: 'gated' }),
         ],
         events: [namespace('sensor', 'Sensor state and subscriptions are owner-bound and dispatched on the game thread.')],
         'events.sensor': [

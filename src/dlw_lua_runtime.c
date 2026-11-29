@@ -3071,6 +3071,71 @@ static int dluma_lua_runtime_player_vector(
     return 0;
 }
 
+static int dluma_lua_runtime_indexed_ai_current(
+    const DlumaLuaRuntimeSlot* slot, uint32_t generation, uint64_t owner_id,
+    uint32_t owner_generation)
+{
+    return owner_id && slot->api_owner.owner_id == owner_id &&
+        slot->api_owner.generation == owner_generation &&
+        dluma_lua_runtime_map_read_current(slot, generation) &&
+        !slot->map_unload_sent && !slot->unload_sent && !slot->teardown_pending &&
+        !g_dluma_lua_project_exit_gate;
+}
+
+static int dluma_lua_runtime_ai_nearby_indexed(
+    const DlumaLuaRuntimeSlot* slot, const DlumaLua54IndexedAiRequest* request,
+    DlumaLua54IndexedAiResult* output, DlumaLua54Error* error)
+{
+    DlumaLua54Vec3 origin = {0};
+    DlumaLua54IndexedAiResult value = {0};
+    const uint64_t owner_id = slot->api_owner.owner_id;
+    const uint32_t owner_generation = slot->api_owner.generation;
+    const char* api = "ai.nearby_indexed";
+    int copied;
+    if (!(slot->approved_permissions & DLUMA_LUA54_PERMISSION_WORLD_QUERY)) {
+        dluma_lua_runtime_host_error(error, "permission_denied", "indexed AI requires world.query",
+            api, "world.query", "");
+        return 0;
+    }
+    if (!(slot->approved_permissions & DLUMA_LUA54_PERMISSION_PLAYER_READ)) {
+        dluma_lua_runtime_host_error(error, "permission_denied", "indexed AI requires player.read",
+            api, "player.read", "");
+        return 0;
+    }
+    if (slot->metadata.scope != DLUMA_LUA_SCOPE_PROJECT && slot->metadata.scope != DLUMA_LUA_SCOPE_MAP) {
+        dluma_lua_runtime_host_error(error, "scope_denied", "indexed AI is for project and map Lua",
+            api, "world.query", "");
+        return 0;
+    }
+    if (!(request->radius > 0 && request->radius <= DLUMA_LUA54_AI_INDEX_MAX_RADIUS) ||
+        !request->limit || request->limit > DLUMA_LUA54_AI_INDEX_MAX_ROWS ||
+        request->exact_class > DLUMA_LUA54_AI_INDEX_HUMAN)
+        return dluma_lua_runtime_api_status(DLUMA_STATUS_INVALID_ARGUMENT, error, api, "world.query", "");
+    if (!slot->api_owner.game_thread_id || slot->api_owner.game_thread_id != GetCurrentThreadId() ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine)) {
+        dluma_lua_runtime_host_error(error, "wrong_thread", "indexed AI requires the script's game frame",
+            api, "world.query", "");
+        if (error && error->struct_size >= sizeof(*error)) error->retryable = 1U;
+        return 0;
+    }
+    if (!dluma_lua_runtime_indexed_ai_current(slot, request->map_generation, owner_id, owner_generation))
+        goto stale;
+    copied = dluma_lua_runtime_player_vector(slot, request->map_generation, 1, &origin, error);
+    if (!dluma_lua_runtime_indexed_ai_current(slot, request->map_generation, owner_id, owner_generation))
+        goto stale;
+    if (!copied) return 0;
+    copied = dluma_native_gameplay_ai_nearby_indexed(request, &origin, &value, error);
+    if (!dluma_lua_runtime_indexed_ai_current(slot, request->map_generation, owner_id, owner_generation))
+        goto stale;
+    if (copied) *output = value;
+    return copied;
+stale:
+    dluma_lua_runtime_host_error(error, "stale_map_generation", "map or owner retired during the indexed AI read",
+        api, "world.query", "");
+    if (error && error->struct_size >= sizeof(*error)) error->retryable = 1U;
+    return 0;
+}
+
 static int dluma_lua_runtime_world_marker_position(
     const DlumaLuaRuntimeSlot* slot, const DlumaLua54MarkerPositionRequest* request,
     DlumaLua54Vec3* output, DlumaLua54Error* error)
@@ -3186,6 +3251,14 @@ static int dluma_lua_runtime_api_invoke(
                 error, "audio.positional", "audio.play", "");
         return dluma_lua_runtime_positional_audio(slot,
             (const DlumaPositionalAudioRequest*)request, (uint32_t*)result, error);
+    }
+    if (operation_id == DLUMA_PRIVATE_LUA_AI_NEARBY_INDEXED) {
+        if (!request || request_size != sizeof(DlumaLua54IndexedAiRequest) ||
+            !result || result_size != sizeof(DlumaLua54IndexedAiResult))
+            return dluma_lua_runtime_api_status(DLUMA_STATUS_INVALID_ARGUMENT,
+                error, "ai.nearby_indexed", "world.query", "");
+        return dluma_lua_runtime_ai_nearby_indexed(slot, (const DlumaLua54IndexedAiRequest*)request,
+            (DlumaLua54IndexedAiResult*)result, error);
     }
     if (operation_id == DLUMA_PRIVATE_LUA_WORLD_MARKER_POSITION) {
         const DlumaLua54MarkerPositionRequest* marker = request;

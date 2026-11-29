@@ -204,6 +204,7 @@ typedef struct FakeWorld {
     uint32_t local_set_calls;
     uint32_t sensor_inside_calls;
     uint32_t object_by_id_calls;
+    uint32_t world_position_calls;
     uint32_t subtitle_show_calls;
     uint32_t subtitle_hide_calls;
     uint32_t radio_dialog_calls;
@@ -580,6 +581,7 @@ static int fake_world_get_position(
     position->x = value->position[0];
     position->y = value->position[1];
     position->z = value->position[2];
+    ++world->world_position_calls;
     if (world->marker_reload_during_read) {
         uint32_t generation = world->marker_reload_during_read;
         world->marker_reload_during_read = 0;
@@ -1505,6 +1507,133 @@ static int case_marker_position_rejects_stale_and_duplicates(void)
     return 1;
 }
 
+
+static int case_ai_nearby_indexed_scope_and_order(void)
+{
+    FakeWorld world;
+    DlumaLua54IndexedAiRequest request = { 201, DLUMA_LUA54_AI_INDEX_HUMAN, 3, 5.0 };
+    DlumaLua54Vec3 origin = { sizeof(origin), 0.0f, 0.0f, 0.0f };
+    DlumaLua54IndexedAiResult result = {0};
+    DlumaLua54Object handle = {0};
+    DlumaLua54Error error;
+    uint32_t i;
+    fake_init_world(&world);
+    /* Two tied identities with the same name; a closer AI of another class;
+     * a closer human in a same-name child level; a PlayerDI at the origin. */
+    fake_init_object(&world, 0, 20, "Duplicate", "HumanAI");
+    fake_init_object(&world, 1, 11, "Duplicate", "HumanAI");
+    fake_init_object(&world, 2, 12, "OtherClass", "AI");
+    fake_init_object(&world, 3, 13, "ChildActor", "HumanAI");
+    fake_init_object(&world, 4, 14, "Player", "PlayerDI");
+    world.objects[3].level = world.same_map_level;
+    world.objects[0].position[0] = 3.0f; world.objects[0].position[1] = 4.0f; world.objects[0].position[2] = 0.0f;
+    world.objects[1].position[0] = 0.0f; world.objects[1].position[1] = 0.0f; world.objects[1].position[2] = 5.0f;
+    for (i = 2; i < world.object_count; ++i)
+        world.objects[i].position[0] = world.objects[i].position[1] = world.objects[i].position[2] = 0.0f;
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world, DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 201));
+    fake_error(&error);
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code, "wrong_thread") && error.retryable);
+    g_fake_authoritative_frame = 1;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.struct_size == sizeof(result) && result.map_generation == 201 && result.count == 2);
+    CHECK(result.rows[0].object_id == 11 && result.rows[1].object_id == 20);
+    CHECK(result.rows[0].distance_squared == 25 && result.rows[1].distance_squared == 25);
+    CHECK(result.rows[0].position.z == 5.0f && result.rows[1].position.y == 4.0f);
+    CHECK(fake_streq(result.rows[0].name,"Duplicate") && fake_streq(result.rows[1].name,"Duplicate"));
+    CHECK(world.world_position_calls == 2U);
+    request.limit = 1;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.count == 1 && result.rows[0].object_id == 11);
+    request.radius = 4.999;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error) && result.count == 0);
+    request.exact_class = DLUMA_LUA54_AI_INDEX_ANY;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.count == 1 && result.rows[0].object_id == 12 && result.rows[0].distance_squared == 0);
+    for (i = 0; i < 600U; ++i)
+        CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_find(77, 201, "OtherClass", "", &handle, &error) && handle.handle_id == 1U);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_ai_nearby_indexed_stale_or_unreadable(void)
+{
+    FakeWorld world;
+    DlumaLua54IndexedAiRequest request = { 202, DLUMA_LUA54_AI_INDEX_ANY, 1, 200.0 };
+    DlumaLua54Vec3 origin = { sizeof(origin), 0.0f, 0.0f, 0.0f };
+    DlumaLua54IndexedAiResult result = {0};
+    DlumaLua54Error error;
+    fake_init_world(&world);
+    fake_init_object(&world, 2, 12, "ActorA", "AI");
+    fake_init_object(&world, 3, 13, "ActorB", "HumanAI");
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world, DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 202));
+    g_fake_authoritative_frame = 1;
+    fake_error(&error);
+    result.count = 99;
+    world.objects[3].world_position_fail = 1;
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"world_position_unavailable") && error.retryable && result.count == 99);
+    world.objects[3].world_position_fail = 0;
+    world.objects[3].dynamic_class = "PlayerDI";
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"ai_index_entry_changed") && error.retryable && result.count == 99);
+    world.objects[3].dynamic_class = "HumanAI";
+    world.marker_reload_during_read = 203;
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"stale_map_generation") && error.retryable && result.count == 99);
+    request.map_generation = 203;
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"world_index_not_ready") && result.count == 99);
+    world.objects[2].position[0] = 99.0f;
+    CHECK(fake_scan_to_terminal());
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.map_generation == 203 && result.count == 1 && result.rows[0].object_id == 13);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_ai_nearby_indexed_budget_no_sampling(void)
+{
+    static FakeObject objects[129];
+    FakeWorld world;
+    DlumaLua54IndexedAiRequest request = { 204, DLUMA_LUA54_AI_INDEX_ANY, 1, 200.0 };
+    DlumaLua54Vec3 origin = { sizeof(origin), 0.0f, 0.0f, 0.0f };
+    DlumaLua54IndexedAiResult result = {0};
+    DlumaLua54Error error;
+    uint32_t i;
+    fake_init_world(&world);
+    world.objects = objects;
+    world.object_count = DLUMA_ARRAY_COUNT(objects);
+    for (i = 0; i < world.object_count; ++i)
+        fake_init_object(&world, i, (int32_t)i, "IndexedActor", i ? "AI" : "HumanAI");
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world, DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 204));
+    g_fake_authoritative_frame = 1;
+    fake_error(&error);
+    result.count = 99;
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"ai_index_query_limit") && !error.retryable);
+    CHECK(result.count == 99 && world.world_position_calls == 0);
+    request.exact_class = DLUMA_LUA54_AI_INDEX_AI;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.map_generation == 204 && result.count == 1 && result.rows[0].object_id == 1);
+    CHECK(world.world_position_calls == 128);
+    request.exact_class = DLUMA_LUA54_AI_INDEX_HUMAN;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.count == 1 && result.rows[0].object_id == 0);
+    CHECK(world.world_position_calls == 129);
+    request.radius = 201.0;
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"invalid_argument") && world.world_position_calls == 129);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
 
 static int case_wrong_expected_class(void)
 {
@@ -2873,6 +3002,9 @@ int main(void)
         {"world_position_revalidates_handle_and_copies_vector", case_world_position_revalidates_handle_and_copies_vector},
         {"marker_position_exact_name_class_and_copy", case_marker_position_exact_name_class_and_copy},
         {"marker_position_rejects_stale_and_duplicates", case_marker_position_rejects_stale_and_duplicates},
+        {"ai_nearby_indexed_scope_and_order", case_ai_nearby_indexed_scope_and_order},
+        {"ai_nearby_indexed_stale_or_unreadable", case_ai_nearby_indexed_stale_or_unreadable},
+        {"ai_nearby_indexed_budget_no_sampling", case_ai_nearby_indexed_budget_no_sampling},
         {"wrong_expected_class", case_wrong_expected_class},
         {"foreign_handle_rejected", case_foreign_handle_rejected},
         {"stale_generation_handle", case_stale_generation_handle},
