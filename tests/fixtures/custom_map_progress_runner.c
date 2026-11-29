@@ -60,8 +60,8 @@ static int run(const DlumaLua54Api* api, const char* source, size_t n,
     c.scope = scope;
     c.map_generation = 17;
     c.approved_permissions = permission;
-    c.capabilities = strcmp(mode, "unsupported") && strcmp(mode, "summary_unsupported")
-        ? DLUMA_LUA54_CAP_STORAGE_MOD : 0;
+    c.capabilities = strcmp(mode, "unsupported") && strcmp(mode, "summary_unsupported") &&
+        strcmp(mode, "resume_unsupported") ? DLUMA_LUA54_CAP_STORAGE_MOD : 0;
     c.owner_id = 123;
     c.source_fingerprint = 456;
     c.instruction_limit = 200000;
@@ -112,8 +112,11 @@ int main(int argc, char** argv)
     DlumaLua54Api api = {0};
     TestStorage shared = {0}, separate = {0}, empty = {0};
     TestStorage summary = {0}, summary_other = {0};
+    TestStorage resume = {0}, resume_other = {0};
+    static const char resume_records[] = "DLP1\n6\nroute-0:2:5:0:Finalz-middle:1:4:0:Camp"
+        "z-roof:1:4:0:Roofa-roof:1:4:6:Roofsecreta-entry:1:5:0:Entrynot-authored:1:7:0:Unknown";
     FILE* fixture;
-    char source[8192];
+    char source[16384];
     size_t n;
     int ok;
     if (argc != 2 || !DLUMA_Lua54_GetApi(DLUMA_LUA54_ABI_VERSION, &api, sizeof(api)))
@@ -173,5 +176,26 @@ int main(int argc, char** argv)
     summary.fail_read = 0;
     strcpy(summary.value, "DLP2\n0\n");
     RUN(summary, "summary_format", MAP, "Fixture", STORAGE, 1, 0);
+    RUN(resume, "resume_empty", MAP, "Fixture", STORAGE, 1, 0);
+    strcpy(resume.value, resume_records);
+    RUN(resume, "resume_rank", MAP, "Fixture", STORAGE, 2, 0);
+    RUN(resume, "resume_no_match", MAP, "Fixture", STORAGE, 2, 0);
+    RUN(resume, "resume_limit", PROJECT, "Fixture", STORAGE, 1, 0);
+    RUN(resume, "resume_invalid", MAP, "Fixture", STORAGE, 0, 0);
+    RUN(resume, "resume_denied", MAP, "Fixture", 0, 0, 0);
+    RUN(resume, "resume_unsupported", MAP, "Fixture", STORAGE, 0, 0);
+    RUN(resume, "resume_global", GLOBAL, "Fixture", STORAGE, 0, 0);
+    RUN(resume, "resume_noproject", MAP, "", STORAGE, 0, 0);
+    strcpy(resume_other.value, "DLP1\n1\na-roof:1:4:0:Camp");
+    RUN(resume_other, "resume_other_owner", PROJECT, "Other Fixture", STORAGE, 1, 0);
+    RUN(resume, "resume_rank", MAP, "Fixture", STORAGE, 2, 0);
+    if (strcmp(resume.value, resume_records)) return 1;
+    resume.fail_read = 1;
+    RUN(resume, "resume_readfail", MAP, "Fixture", STORAGE, 1, 0);
+    resume.fail_read = 0;
+    strcpy(resume.value, "DLP1\n2\nright:1:4:0:Roofwrong:1:4:1:Camp\xFF");
+    RUN(resume, "resume_corrupt", MAP, "Fixture", STORAGE, 1, 0);
+    strcpy(resume.value, "DLP2\n0\n");
+    RUN(resume, "resume_format", MAP, "Fixture", STORAGE, 1, 0);
     return 0;
 }

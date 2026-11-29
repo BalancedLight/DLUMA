@@ -1237,4 +1237,35 @@ function std.nearest_indexed_ai(radius, exact_class)
   return {entity=entity,name=row.name,class_name=row.class_name,id=row.id,
     position=row.position,distance=row.distance,map_generation=page.map_generation}
 end
+-- Recommend a compatible script-owned save without interpreting its payload.
+function std.progress_resume_choice(version, ordered_checkpoints)
+  local function invalid()
+    return error_of('invalid_progress_resume_query',
+      'expected a positive schema version and 1..64 distinct checkpoints in authored order','storage.mod','storage.mod')
+  end
+  if not finite(version) or version<1 or version>2147483647 or version%1~=0
+      or type(ordered_checkpoints)~='table' then return invalid() end
+  local rank_by_checkpoint,count,last={},0,0
+  for rank,checkpoint in next,ordered_checkpoints do
+    if math.type(rank)~='integer' or rank<1 or rank>64
+      or type(checkpoint)~='string' or #checkpoint<1 or #checkpoint>64
+      or checkpoint:find('%c') or utf8.len(checkpoint)==nil
+      or rank_by_checkpoint[checkpoint] then return invalid() end
+    rank_by_checkpoint[checkpoint]=rank
+    count,last=count+1,math.max(last,rank)
+  end
+  if count==0 or count~=last then return invalid() end
+  local rows,problem=std.progress_summaries()
+  if not rows then return nil,problem end
+  local best,best_rank
+  for _,row in ipairs(rows) do
+    local rank=rank_by_checkpoint[row.checkpoint]
+    if row.version==version and rank and
+        (not best or rank>best_rank or (rank==best_rank and row.id<best.id)) then
+      best,best_rank=row,rank
+    end
+  end
+  if not best then return nil end
+  return {id=best.id,version=best.version,checkpoint=best.checkpoint,rank=best_rank}
+end
 return { std=std, cond=cond, flow=flow, xui=xui, install_mod=install_mod }

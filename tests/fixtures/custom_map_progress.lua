@@ -12,7 +12,58 @@ end
 local function record()
     return {version=3, checkpoint='Courtyard: arrivée', data='{"ready":true}\nline:2'}
 end
-if mode == 'summary_empty' then
+if mode:match('^resume_') then
+    local pick = p.progress_resume_choice
+    assert(type(pick) == 'function', 'missing progress resume selection API')
+    local order = {'Entry', 'Camp', 'Roof', 'Final'}
+    local function absent(value, err)
+        assert(value == nil and err == nil)
+    end
+    if mode == 'resume_empty' then
+        absent(pick(1, order))
+    elseif mode == 'resume_rank' then
+        local choice = assert(pick(1, order))
+        assert(choice.id == 'a-roof' and choice.version == 1 and choice.checkpoint == 'Roof' and choice.rank == 3)
+        for key in pairs(choice) do assert(key == 'id' or key == 'version' or key == 'checkpoint' or key == 'rank') end
+        choice.id, choice.checkpoint, choice.rank = 'changed', 'changed', -1
+        local different_order = assert(pick(1, {'Roof', 'Entry', 'Camp'}))
+        assert(different_order.id == 'z-middle' and different_order.checkpoint == 'Camp' and different_order.rank == 3)
+    elseif mode == 'resume_no_match' then
+        absent(pick(1, {'Final'}))  -- Known name but incompatible schema version.
+        absent(pick(3, order))
+    elseif mode == 'resume_limit' then
+        local order_max = {}
+        for i=1,63 do order_max[i] = 'Chapter-' .. i end
+        order_max[64] = 'Roof'
+        assert(assert(pick(1, order_max)).rank == 64)
+    elseif mode == 'resume_invalid' then
+        for _, version in ipairs({0, -1, math.huge, 1.5, 2147483648, false, '1'}) do
+            code('invalid_progress_resume_query', pick(version, order))
+        end
+        for _, keys in ipairs({
+            {}, { [2]='Roof' }, { [65]='Roof' }, { [1.5]='Roof' }, {Roof=true},
+            {'Roof', 'Roof'}, {'Roof', false}, {''}, {'a\nb'}, {'a\0b'},
+            {string.char(255)}, {string.rep('a',65)}, 'Roof', false
+        }) do
+            code('invalid_progress_resume_query', pick(1, keys))
+        end
+        code('invalid_progress_resume_query', pick(1, nil))
+    elseif mode == 'resume_other_owner' then
+        local choice = assert(pick(1, order))
+        assert(choice.id == 'a-roof' and choice.checkpoint == 'Camp' and choice.rank == 2)
+    elseif mode == 'resume_noproject' then
+        local value, err = pick(1, order)
+        assert(value == nil and err and err.code == 'progress_project_unavailable' and err.retryable)
+    else
+        local expected = {
+            resume_denied='permission_denied', resume_unsupported='unsupported_capability',
+            resume_global='progress_scope_not_supported', resume_readfail='storage_read_failed',
+            resume_corrupt='progress_corrupt', resume_format='progress_format_unsupported',
+        }
+        assert(expected[mode])
+        code(expected[mode], pick(1, order))
+    end
+elseif mode == 'summary_empty' then
     local rows, err = p.progress_summaries()
     assert(type(rows) == 'table' and next(rows) == nil and err == nil)
 elseif mode == 'summary_sorted' then

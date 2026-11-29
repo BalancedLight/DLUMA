@@ -17,6 +17,7 @@ charge if you need one progress bank across multiple maps.
 | --- | --- |
 | `dluma.std.progress_list()` | Sorted array of saved slot IDs; empty array if none. |
 | `dluma.std.progress_summaries()` | Sorted array of copied `{id, version, checkpoint}` rows from one bank read; empty array if none. |
+| `dluma.std.progress_resume_choice(version, ordered_checkpoints)` | One copied `{id, version, checkpoint, rank}` recommendation; `nil, nil` if no compatible slot. |
 | `dluma.std.progress_load(slot)` | Copy of `{version, checkpoint, data}`; `nil, nil` if absent. |
 | `dluma.std.progress_save(slot, record)` | `true` after storage accepts the replacement. |
 | `dluma.std.progress_reset(slot)` | `true` after removing that slot or if it was already absent. |
@@ -100,6 +101,35 @@ for _, slot in ipairs(slots) do
 end
 -- Give menu_rows to your menu. No rows means Continue can be hidden.
 ```
+
+### Recommend a slot for Continue
+
+Choose a schema version and the checkpoint IDs from earliest to furthest.
+The order must be a dense list of 1 to 64 distinct IDs using the same
+UTF-8 and 64-byte rules as saved checkpoints. A recommendation comes from
+one read of the current script's bank. It excludes unknown checkpoints and
+slots from any other schema version; ties choose the lexically smaller
+slot ID. `rank` is the 1-based position in the list, not a timestamp or
+the native quest phase.
+
+```lua
+local choice, err = dluma.std.progress_resume_choice(1, {
+    "arrival", "after_bridge", "courtyard",
+})
+if err then
+    dluma.log("warn", "Continue unavailable: " .. err.code)
+elseif choice then
+    -- Preselect choice.id in your own menu. Reload that slot with
+    -- progress_load(choice.id) and recheck it after the player chooses.
+    dluma.log("info", "Continue from " .. choice.checkpoint)
+end
+```
+
+No eligible slot returns `nil, nil`; a denied read, invalid order, or
+malformed or unsupported bank returns `nil, error`. Do not order
+mutually exclusive checkpoints unless your map defines how they compare.
+This is a read-only recommendation. It does not load a save or affect
+the game's Continue/Retry menu.
 
 For an explicit "delete save" action, call
 `dluma.std.progress_reset("slot-1")`, then refresh from
