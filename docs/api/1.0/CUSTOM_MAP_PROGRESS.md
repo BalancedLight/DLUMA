@@ -55,6 +55,10 @@ rather than promising saves will follow all package updates.
 
 ## Example
 
+The [Workshop checkpoint example](../../../examples/workshop-checkpoint/README.md)
+wires named quest handlers to record slots, suggest a menu selection, and
+restore only an explicitly selected slot into author-owned Lua state.
+
 At an authored checkpoint event:
 
 ```lua

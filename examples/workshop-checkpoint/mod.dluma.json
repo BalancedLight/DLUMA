@@ -1,0 +1,20 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.workshop.checkpoint",
+  "name": "Workshop Checkpoint Example",
+  "version": "1.0.0",
+  "description": "Record, suggest and explicitly restore a script-owned checkpoint and route.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": [
+    "player"
+  ],
+  "access": [
+    "storage.mod",
+    "quest.phase.handle"
+  ],
+  "load_priority": 0
+}

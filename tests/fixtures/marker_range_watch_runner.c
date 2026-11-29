@@ -56,18 +56,22 @@ static void set_reader(lua_State* s,const char* name,lua_CFunction reader)
     lua_pushlightuserdata(s,pending_setup);
     lua_pushcclosure(s,reader,1); lua_setfield(s,-2,name);
 }
-/* Compile-time test alias on the helper translation unit only. Fill the two
- * unavailable position endpoints; leave the real map lifecycle API alone. */
+/* Compile-time test alias on the helper translation unit only. Model
+ * supplied or absent position endpoints; use the real map lifecycle API. */
 void dluma_fixture_setglobal(lua_State* s,const char* name)
 {
-    if (pending_setup && strcmp(name,"dluma")==0 && lua_istable(s,-1) &&
-        strcmp(pending_setup->mode,"unsupported")!=0) {
+    if (pending_setup && strcmp(name,"dluma")==0 && lua_istable(s,-1)) {
         int bootstrap;
         lua_getfield(s,-1,"_readiness_generation");
         bootstrap=lua_isfunction(s,-1); lua_pop(s,1);
         if (bootstrap) {
-            lua_newtable(s); set_reader(s,"position",player_position); lua_setfield(s,-2,"player");
-            lua_newtable(s); set_reader(s,"marker_position",marker_position); lua_setfield(s,-2,"world");
+            if (strcmp(pending_setup->mode,"unsupported")==0) {
+                /* Model a world namespace without the marker reader. */
+                lua_newtable(s); lua_setfield(s,-2,"world");
+            } else {
+                lua_newtable(s); set_reader(s,"position",player_position); lua_setfield(s,-2,"player");
+                lua_newtable(s); set_reader(s,"marker_position",marker_position); lua_setfield(s,-2,"world");
+            }
         }
     }
     lua_setglobal(s,name);

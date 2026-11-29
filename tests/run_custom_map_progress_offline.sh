@@ -23,4 +23,4 @@ done
 "$cc" -shared -Wl,-z,defs -o "$out/libdluma_lua54.so" "${objects[@]}" -lm
 "$cc" "${flags[@]}" -Wall -Wextra -Werror -Wno-unused-parameter \
     tests/fixtures/custom_map_progress_runner.c -L"$out" -Wl,-rpath,"$out" -ldluma_lua54 -lm -o "$out/progress-slots-regression"
-"$out/progress-slots-regression" tests/fixtures/custom_map_progress.lua
+"$out/progress-slots-regression" tests/fixtures/custom_map_progress.lua examples/workshop-checkpoint/main.lua
