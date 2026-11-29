@@ -51,6 +51,9 @@ does not distinguish a missing key from other native rejections. Do
 not automatically replay `audio_start_unconfirmed`; stock dispatch may
 already have entered.
 
+For a fresh map-marker lookup in a quest handler, see the
+[Workshop marker audio example](../../../examples/workshop-marker-audio/README.md).
+
 The stock fixed-world route has previously produced mixer coordinates
 matching an authored impact. This Lua wrapper and gain/bus validation
 are verified offline, not on a live map. For a later Player smoke,

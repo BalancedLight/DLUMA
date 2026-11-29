@@ -138,6 +138,190 @@ static int run(const DlumaLua54Api* api, const char* src, size_t length, const c
     return 1;
 }
 
+typedef struct WorkshopAudio {
+    uint32_t generation;
+    unsigned subscriptions, invalid, errors, count;
+    char trace[8], log[96];
+    const char *marker, *cue, *marker_issue, *audio_issue;
+    float x, gain;
+} WorkshopAudio;
+
+static void workshop_log(void* user,const char* level,const char* text)
+{
+    WorkshopAudio* f=user;
+    if (!strcmp(level,"error")) { ++f->errors; fprintf(stderr,"%s\n",text); }
+    if (f->log[0] || strlen(text)>=sizeof(f->log)) { ++f->invalid; return; }
+    strcpy(f->log,text);
+}
+static int workshop_subscription(void* user,uint32_t token,uint32_t kind,
+                                 const char* name,DlumaLua54Error* error)
+{
+    WorkshopAudio* f=user;
+    if (!token || kind!=DLUMA_LUA54_EVENT_MOD_HANDLER || strcmp(name,"play-at-marker"))
+        return 0;
+    ++f->subscriptions;
+    return 1;
+}
+static int workshop_unsubscribe(void* user,uint32_t token,uint32_t kind,
+                                const char* name,DlumaLua54Error* error)
+{
+    WorkshopAudio* f=user;
+    if (!token || kind!=DLUMA_LUA54_EVENT_MOD_HANDLER || strcmp(name,"play-at-marker") || f->subscriptions!=1)
+        return 0;
+    --f->subscriptions;
+    return 1;
+}
+
+static int workshop_invoke(void* user,uint32_t op,const void* q,uint32_t qn,
+                           void* r,uint32_t rn,DlumaLua54Error* error)
+{
+    WorkshopAudio* f=user;
+    const char* problem=NULL;
+    if (f->count+1U>=sizeof(f->trace) || error->struct_size!=sizeof(*error)) goto bad;
+    if (op==DLUMA_PRIVATE_LUA_WORLD_MARKER_POSITION) {
+        const DlumaLua54MarkerPositionRequest* req=q;
+        DlumaLua54Vec3* value=r;
+        f->trace[f->count++]='M';
+        if (qn!=sizeof(*req) || rn!=sizeof(*value) || req->map_generation!=f->generation ||
+            strcmp(req->exact_name,f->marker) || strcmp(req->expected_class,"ModelObject")) goto bad;
+        problem=f->marker_issue;
+        if (!problem) {
+            value->struct_size=sizeof(*value);
+            value->x=f->x; value->y=8.0f; value->z=25.0f;
+        }
+    } else if (op==DLUMA_PRIVATE_LUA_AUDIO_PLAY_3D) {
+        const DlumaPositionalAudioRequest* req=q;
+        uint32_t* accepted=r;
+        f->trace[f->count++]='P';
+        if (qn!=sizeof(*req) || rn!=sizeof(*accepted) || req->map_generation!=f->generation ||
+            *accepted || !dluma_positional_audio_request_valid(req) ||
+            strcmp(req->event,f->cue) || req->volume!=f->gain || req->point.x!=f->x ||
+            req->point.y!=8.0f || req->point.z!=25.0f) goto bad;
+        problem=f->audio_issue;
+        if (!problem) *accepted=1U;
+    } else goto bad; /* Any attempted 2D fallback or unrelated call fails the fixture. */
+    f->trace[f->count]=0;
+    if (problem) { strcpy(error->code,problem); return 0; }
+    return 1;
+bad:
+    ++f->invalid;
+    return 0;
+}
+
+static DlumaLua54ByteView workshop_view(const char* text)
+{
+    DlumaLua54ByteView value={text,strlen(text)};
+    return value;
+}
+
+static int workshop_dispatch(const DlumaLua54Api* api,void* script,WorkshopAudio* f,
+                             uint32_t kind,const char* args,const char* trace,const char* message)
+{
+    DlumaLua54Event e={0};
+    int result;
+    f->count=0; f->trace[0]=f->log[0]=0;
+    e.struct_size=sizeof(e);
+    e.kind=kind;
+    e.map_generation=f->generation;
+    e.project="WorkshopAudioFixture";
+    e.map="SameRoom";
+    if (kind==DLUMA_LUA54_EVENT_MOD_HANDLER) {
+        e.name="play-at-marker";
+        e.handler_source_kind=1;
+        e.quest_phase.struct_size=sizeof(e.quest_phase);
+        e.quest_phase.map_generation=f->generation;
+        e.quest_phase.provider=workshop_view("example.workshop.marker.audio");
+        e.quest_phase.handler=workshop_view(e.name);
+        e.quest_phase.quest_id=workshop_view("MarkerAudioQuest");
+        e.quest_phase.phase_id=workshop_view("PlayCue");
+        e.quest_phase.arguments_json=workshop_view(args);
+    }
+    if (!api->begin_pump(script)) return 0;
+    result=api->dispatch(script,&e);
+    if (result<0 || (args && result!=1) || f->invalid || f->errors ||
+        strcmp(f->trace,trace) || strcmp(f->log,message)) {
+        fprintf(stderr,"Workshop event %u result %d: trace '%s' (wanted '%s'), log '%s' (wanted '%s')\n",
+                kind,result,f->trace,trace,f->log,message);
+        return 0;
+    }
+    return 1;
+}
+
+static int run_workshop(const DlumaLua54Api* api,const char* source,size_t length)
+{
+    static const char bell[]="{\"marker\":\"WorkshopBellMarker\",\"cue\":\"Workshop_Bell\",\"volume\":0.75}";
+    static const char gate[]="{\"marker\":\"WorkshopGateMarker\",\"cue\":\"Workshop_Gate\"}";
+    WorkshopAudio f={0};
+    DlumaLua54ScriptConfig c={0};
+    static const char* const marker_failures[]={"not_found","ambiguous","wrong_object_class",
+        "world_index_not_ready","stale_map_generation","unsupported_capability"};
+    static const char* const audio_failures[]={"audio_cue_unavailable","audio_not_ready","audio_start_unconfirmed"};
+    unsigned i;
+    void* script;
+    int ok=0;
+    char error_line[96];
+    f.generation=17; f.marker="WorkshopBellMarker"; f.cue="Workshop_Bell"; f.x=-12.5f; f.gain=0.75f;
+    c.struct_size=sizeof(c); c.scope=DLUMA_LUA54_SCOPE_PROJECT; c.map_generation=f.generation;
+    c.approved_permissions=DLUMA_LUA54_PERMISSION_WORLD_QUERY | DLUMA_LUA54_PERMISSION_AUDIO_PLAY |
+        DLUMA_LUA54_PERMISSION_QUEST_PHASE_HANDLE;
+    c.owner_id=91U; c.source_fingerprint=12U; c.instruction_limit=200000U;
+    c.memory_limit_bytes=512U*1024U; c.wall_clock_limit_ms=100U;
+    c.id="example.workshop.marker.audio"; c.name="Workshop Marker Audio Example";
+    c.version="1.0.0"; c.permissions="world.query,audio.play,quest.phase.handle";
+    c.project="WorkshopAudioFixture"; c.map="SameRoom"; c.file_path="main.lua";
+    c.workshop_id=""; c.loader_version="0.6.0pre"; c.is_player=1;
+    c.host_user=&f; c.host.struct_size=sizeof(c.host);
+    c.host.clock_ms=no_clock; c.host.log=workshop_log; c.host.capabilities=caps;
+    c.host.capability_query=no_cap; c.host.config_get=no_config; c.host.module_load=no_module;
+    c.host.module_release=no_release; c.host.api_invoke=workshop_invoke;
+    c.host.subscription_added=workshop_subscription; c.host.subscription_removed=workshop_unsubscribe;
+    script=api->create_script(&c);
+    if (!script) return 0;
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr,"workshop: %s\n",#expr); goto done; } } while(0)
+#define MAP(k) CHECK(workshop_dispatch(api,script,&f,(k),NULL,"",""))
+#define ACTION(a,t,m) CHECK(workshop_dispatch(api,script,&f,DLUMA_LUA54_EVENT_MOD_HANDLER,(a),(t),(m)))
+    CHECK(api->load_script(script,source,length) && f.subscriptions==1);
+    MAP(DLUMA_LUA54_EVENT_MAP_LOAD);
+    ACTION(bell,"MP","marker audio: positional submission accepted");
+    puts("PASS Workshop quest reads the exact class and submits its copied XYZ and gain");
+    ACTION("{\"marker\":\"WorkshopBellMarker\",\"cue\":\"Workshop_Bell\",\"bus\":\"ui\"}",
+        "","marker audio: arguments skipped (invalid_argument)");
+    for (i=0;i<sizeof(marker_failures)/sizeof(marker_failures[0]);++i) {
+        f.marker_issue=marker_failures[i];
+        snprintf(error_line,sizeof(error_line),"marker audio: marker skipped (%s)",f.marker_issue);
+        ACTION(bell,"M",error_line);
+    }
+    f.marker_issue=NULL;
+    puts("PASS Workshop quest never starts audio for refused markers or unexpected arguments");
+    for (i=0;i<sizeof(audio_failures)/sizeof(audio_failures[0]);++i) {
+        f.audio_issue=audio_failures[i];
+        snprintf(error_line,sizeof(error_line),"marker audio: audio skipped (%s)",f.audio_issue);
+        ACTION(bell,"MP",error_line);
+    }
+    f.audio_issue=NULL;
+    puts("PASS Workshop quest reports audio failure without retry or 2D fallback");
+    MAP(DLUMA_LUA54_EVENT_MAP_UNLOAD);
+    ACTION(bell,"","marker audio: map skipped (not_ready)");
+    ++f.generation;
+    f.x=32.0f; /* The same named marker moved in the same-name reload. */
+    MAP(DLUMA_LUA54_EVENT_MAP_LOAD);
+    ACTION(bell,"MP","marker audio: positional submission accepted");
+    f.marker="WorkshopGateMarker"; f.cue="Workshop_Gate"; f.x=64.0f; f.gain=1.0f;
+    ACTION(gate,"MP","marker audio: positional submission accepted");
+    MAP(DLUMA_LUA54_EVENT_UNLOAD);
+    puts("PASS Workshop quest uses a fresh marker and default gain after same-name reload");
+    ok=1;
+done:
+#undef ACTION
+#undef MAP
+#undef CHECK
+    if (!api->destroy_script(script) || f.subscriptions) {
+        fputs("Workshop fixture subscription teardown failed\n",stderr);
+        ok=0;
+    }
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     static const char* const modes[]={
@@ -148,7 +332,7 @@ int main(int argc, char** argv)
     FILE* fixture;
     char src[8192];
     size_t length,i;
-    if (argc!=2 || !DLUMA_Lua54_GetApi(DLUMA_LUA54_ABI_VERSION,&api,sizeof(api))) return 2;
+    if (argc<2 || argc>3 || !DLUMA_Lua54_GetApi(DLUMA_LUA54_ABI_VERSION,&api,sizeof(api))) return 2;
     fixture=fopen(argv[1],"rb");
     if (!fixture) return 2;
     length=fread(src,1,sizeof(src),fixture);
@@ -156,5 +340,13 @@ int main(int argc, char** argv)
     fclose(fixture);
     for (i=0;i<sizeof(modes)/sizeof(*modes);++i)
         if (!run(&api,src,length,modes[i])) return 1;
+    if (argc==3) {
+        fixture=fopen(argv[2],"rb");
+        if (!fixture) return 2;
+        length=fread(src,1,sizeof(src),fixture);
+        if (length==sizeof(src) || !feof(fixture) || ferror(fixture)) { fclose(fixture); return 2; }
+        fclose(fixture);
+        if (!run_workshop(&api,src,length)) return 1;
+    }
     return 0;
 }
