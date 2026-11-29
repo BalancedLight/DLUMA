@@ -742,13 +742,93 @@ function std.cooldown_game(seconds,callback)
   end}
 end
 
+local function vitals_watch_failure(code,message)
+  return error_of(code,message,'player.vitals','player.read')
+end
+
+local function vitals_watch_callback(callback,code,default_message,...)
+  local ok,value,problem=pcall(callback,...)
+  if ok then
+    if not ((value==nil or value==false) and problem~=nil) then return end
+    if type(problem)=='table' and type(problem.code)=='string' then return problem end
+  end
+  local message=not ok and type(value)=='string' and value:sub(1,512) or default_message
+  local _,issue=vitals_watch_failure(code,message)
+  return issue
+end
+
+local function watch_player_vitals_samples(name,interval,reset,consume,on_error,allow_rebaseline)
+  local scope=dluma.script_scope()
+  if scope~='map' and scope~='project' then
+    return vitals_watch_failure('scope_denied',name..' requires project or map Lua')
+  end
+  local map_api,player_api,timer=dluma.map,dluma.player,dluma.timer
+  if not (map_api and type(map_api.current)=='function' and type(map_api.is_current)=='function'
+      and player_api and type(player_api.vitals)=='function' and timer
+      and type(timer.every_game)=='function' and type(timer.cancel)=='function'
+      and type(readiness_generation)=='function') then
+    return vitals_watch_failure('unsupported_capability',name..' requires map identity, vitals and pause-aware timers')
+  end
+  local map,issue=map_api.current()
+  if not map then return nil,issue end
+  local generation,lifetime=readiness_generation()
+  if generation~=map.map_generation or not lifetime then
+    return vitals_watch_failure('unsupported_capability',name..' requires a current map timer lifetime')
+  end
+  local function current()
+    local active_generation,active_lifetime=readiness_generation()
+    return active_generation==generation and active_lifetime==lifetime and map_api.is_current(map)==true
+  end
+  local token
+  local function cancel()
+    if not token then return false end
+    local pending=token
+    token=nil
+    reset()
+    return timer.cancel(pending)
+  end
+  local function fail(problem)
+    cancel()
+    if on_error and pcall(on_error,problem) then return end
+    local code=type(problem.code)=='string' and problem.code:sub(1,80):gsub('%c',' ') or 'player_vitals_watch_failed'
+    dluma.log('warn',name..': '..code..(on_error and ' (error reporter failed)' or ''))
+  end
+  token,issue=timer.every_game(game_delay_at_least(interval),function()
+    if not token then return end
+    if not current() then cancel(); return end
+    local sample,problem=player_api.vitals()
+    if not current() then cancel(); return end
+    if sample==nil then
+      reset() -- First valid sample after a gap can be a new spawn.
+      if type(problem)=='table' and not problem.retryable then fail(problem) end
+      return
+    end
+    if type(sample)~='table' or type(sample.alive)~='boolean' then
+      local _,err=vitals_watch_failure('invalid_host_result','the player vitals sample has no valid alive state')
+      fail(err)
+      return
+    end
+    if sample.map_generation~=map.map_generation then reset(); return end
+    problem=consume(sample)
+    if problem then fail(problem) end
+  end)
+  if not token then return nil,issue end
+  local handle={cancel=cancel}
+  if allow_rebaseline then
+    handle.rebaseline=function()
+      if not token then return false end
+      if not current() then cancel(); return false end
+      reset()
+      return true
+    end
+  end
+  return handle
+end
+
 -- Report edges only across consecutive confirmed stock alive samples.
 function std.watch_player_alive(options)
-  local function failure(code,message)
-    return error_of(code,message,'player.vitals','player.read')
-  end
   local function invalid()
-    return failure('invalid_player_alive_watch','expected an on_change callback, optional on_error and a 0.1..5 second interval')
+    return vitals_watch_failure('invalid_player_alive_watch','expected an on_change callback, optional on_error and a 0.1..5 second interval')
   end
   if type(options)~='table' then return invalid() end
   for key in next,options do
@@ -758,61 +838,47 @@ function std.watch_player_alive(options)
   if interval==nil then interval=0.2 end
   if not finite(interval) or interval<0.1 or interval>5 or type(on_change)~='function'
      or (on_error~=nil and type(on_error)~='function') then return invalid() end
-  local scope=dluma.script_scope()
-  if scope~='map' and scope~='project' then
-    return failure('scope_denied','watch_player_alive requires project or map Lua')
-  end
-  local map_api,player_api,timer=dluma.map,dluma.player,dluma.timer
-  if not (map_api and type(map_api.current)=='function' and type(map_api.is_current)=='function'
-      and player_api and type(player_api.vitals)=='function' and timer
-      and type(timer.every_game)=='function' and type(timer.cancel)=='function') then
-    return failure('unsupported_capability','watch_player_alive requires map identity, vitals and pause-aware timers')
-  end
-  local map,issue=map_api.current()
-  if not map then return nil,issue end
-  local token,previous
-  local function cancel()
-    if not token then return false end
-    local pending=token
-    token,previous=nil,nil
-    return timer.cancel(pending)
-  end
-  local function fail(problem)
-    cancel()
-    if on_error and pcall(on_error,problem) then return end
-    local code=type(problem.code)=='string' and problem.code:sub(1,80):gsub('%c',' ') or 'player_alive_watch_failed'
-    dluma.log('warn','watch_player_alive: '..code..(on_error and ' (error reporter failed)' or ''))
-  end
-  token,issue=timer.every_game(game_delay_at_least(interval),function()
-    if not token then return end
-    if map_api.is_current(map)~=true then cancel(); return end
-    local sample,problem=player_api.vitals()
-    if map_api.is_current(map)~=true then cancel(); return end
-    if sample==nil then
-      previous=nil -- First valid sample after a gap can be a new spawn.
-      if type(problem)=='table' and not problem.retryable then fail(problem) end
-      return
-    end
-    if type(sample)~='table' or type(sample.alive)~='boolean' then
-      local _,err=failure('invalid_host_result','the player vitals sample has no valid alive state')
-      fail(err)
-      return
-    end
-    if sample.map_generation~=map.map_generation then previous=nil; return end
+  local previous
+  local function consume(sample)
     local before=previous
     previous=sample.alive
     if before==nil or previous==before then return end
-    local ok,value,callback_problem=pcall(on_change,sample,before)
-    if ok and not ((value==nil or value==false) and callback_problem~=nil) then return end
-    if not ok or type(callback_problem)~='table' or type(callback_problem.code)~='string' then
-      local message=not ok and type(value)=='string' and value:sub(1,512) or 'player alive callback failed'
-      local _,err=failure('player_alive_callback_failed',message)
-      callback_problem=err
+    return vitals_watch_callback(on_change,'player_alive_callback_failed','player alive callback failed',sample,before)
+  end
+  return watch_player_vitals_samples('watch_player_alive',interval,function() previous=nil end,consume,on_error)
+end
+
+-- Observe a net decline, not a native hit, damage source or death event.
+function std.watch_player_health_loss(options)
+  local function invalid()
+    return vitals_watch_failure('invalid_player_health_loss_watch',
+      'expected an on_loss callback, optional on_error, a 0.1..5 second interval and a nonnegative threshold')
+  end
+  if type(options)~='table' then return invalid() end
+  for key in next,options do
+    if key~='interval' and key~='threshold' and key~='on_loss' and key~='on_error' then return invalid() end
+  end
+  local interval,threshold,on_loss,on_error=options.interval,options.threshold,options.on_loss,options.on_error
+  if interval==nil then interval=0.2 end
+  if threshold==nil then threshold=0 end
+  if not finite(interval) or interval<0.1 or interval>5 or not finite(threshold) or threshold<0
+     or type(on_loss)~='function' or (on_error~=nil and type(on_error)~='function') then return invalid() end
+  local previous
+  local function consume(sample)
+    if not finite(sample.health) or sample.health<0 or not finite(sample.max_health) or sample.max_health<=0 then
+      local _,err=vitals_watch_failure('invalid_host_result','the player vitals sample has invalid health')
+      return err
     end
-    fail(callback_problem)
-  end)
-  if not token then return nil,issue end
-  return {cancel=cancel}
+    local before=previous
+    previous=sample.alive and sample or nil
+    if not previous or not before or before.max_health~=sample.max_health then return end
+    local amount=before.health-sample.health
+    if amount<=0 or amount<threshold then return end
+    -- Own the next baseline; author mutations to the delivered copies are local.
+    local after={health=sample.health,max_health=sample.max_health,alive=true,map_generation=sample.map_generation}
+    return vitals_watch_callback(on_loss,'player_health_loss_callback_failed','player health-loss callback failed',before,after,amount)
+  end
+  return watch_player_vitals_samples('watch_player_health_loss',interval,function() previous=nil end,consume,on_error,true)
 end
 
 -- One queued callback per burst, bound to the current map and its game clock.

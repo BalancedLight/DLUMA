@@ -16,6 +16,7 @@ typedef struct TestHost {
     uint64_t now;
     uint32_t generation;
     int observation;
+    float health, maximum;
 } TestHost;
 
 static uint64_t clock_ms(void* user) { return ((TestHost*)user)->now; }
@@ -67,8 +68,8 @@ static int read_vitals(void* user, uint32_t id, const void* q, uint32_t qn,
         strcpy(error->code, "script_owner_inactive");
         return 0;
     }
-    result->health = 75.5F;
-    result->max_health = 140.0F;
+    result->health = host->health;
+    result->max_health = host->maximum;
     result->alive = 1U;
     result->map_generation = host->generation;
     if (host->observation == unavailable || host->observation == terminal) {
@@ -142,6 +143,54 @@ static unsigned run_watch(const DlumaLua54Api* api, void* script, TestHost* host
         host->observation=dead; TICK();
         host->observation=living; TICK();
         expected=8;
+    } else if (!strcmp(mode,"health_edges")) {
+        TICK(); TICK(); /* Quiet 75.5 baseline. */
+        host->health=72.5F; TICK(); /* Under 5 points, updates baseline. */
+        host->health=67.5F; TICK(); /* Threshold boundary. */
+        host->health=70.0F; TICK(); /* Heal. */
+        host->health=63.0F; TICK(); TICK(); /* Equal health not another loss. */
+        host->health=56.0F; TICK(); /* Callback cannot mutate next baseline. */
+        expected=7;
+    } else if (!strcmp(mode,"health_default")) {
+        TICK(); TICK(); host->health=75.0F; TICK(); TICK();
+        expected=3;
+    } else if (!strcmp(mode,"health_rebaseline")) {
+        TICK(); TICK(); host->observation=unavailable; TICK();
+        host->observation=living; host->health=60.0F; TICK();
+        host->observation=dead; TICK();
+        host->observation=living; host->health=50.0F; TICK();
+        host->maximum=120.0F; host->health=40.0F; TICK();
+        host->health=35.0F; TICK();
+        expected=7;
+    } else if (!strcmp(mode,"health_reset")) {
+        TICK(); TICK(); KEY("117");
+        host->health=50.0F; TICK();
+        host->health=45.0F; TICK();
+        expected=3;
+    } else if (!strcmp(mode,"health_pause")) {
+        TICK(); TICK(); host->health=70.0F;
+        STEP(paused,100); STEP(paused,50000); STEP(unknown,50000);
+        TICK(); KEY("117"); TICK();
+        expected=2;
+    } else if (!strcmp(mode,"health_reload")) {
+        TICK(); TICK(); host->health=70.0F; TICK();
+        EVENT(DLUMA_LUA54_EVENT_MAP_UNLOAD); TICK(); TICK();
+        /* Identical name and numeric generation, new Lua map lifetime. */
+        host->health=60.0F; EVENT(DLUMA_LUA54_EVENT_MAP_LOAD);
+        TICK(); TICK(); host->health=55.0F; TICK();
+        expected=4;
+    } else if (!strcmp(mode,"health_unload")) {
+        TICK(); TICK(); EVENT(DLUMA_LUA54_EVENT_UNLOAD);
+        host->health=70.0F; TICK(); TICK();
+        expected=1;
+    } else if (!strcmp(mode,"health_cancel") || !strcmp(mode,"health_fault") ||
+               !strcmp(mode,"health_return")) {
+        TICK(); TICK(); host->health=70.0F; TICK();
+        host->health=60.0F; TICK(); TICK();
+        expected=2;
+    } else if (!strcmp(mode,"health_terminal") || !strcmp(mode,"health_denied")) {
+        host->observation=terminal; TICK(); TICK(); TICK();
+        expected=!strcmp(mode,"health_terminal") ? 1U : 0U;
     } else if (!strcmp(mode,"watch_pause")) {
         TICK(); TICK();
         host->observation=dead;
@@ -182,18 +231,19 @@ static unsigned run_watch(const DlumaLua54Api* api, void* script, TestHost* host
 
 static int run(const DlumaLua54Api* api, const char* source, size_t length, const char* mode)
 {
-    TestHost host = {mode, 0, 0, 0, 0, 1000U, 17U, living};
-    int watch = !strncmp(mode,"watch_",6);
+    TestHost host = {mode, 0, 0, 0, 0, 1000U, 17U, living, 75.5F, 140.0F};
+    int watch = !strncmp(mode,"watch_",6) || !strncmp(mode,"health_",7);
     DlumaLua54ScriptConfig c = {0};
     unsigned reads = strcmp(mode, "denied") && strcmp(mode, "editor") && strcmp(mode, "no_map");
     void* script;
     int ok;
     c.struct_size = sizeof(c);
-    c.scope = DLUMA_LUA54_SCOPE_MAP;
+    c.scope = !strcmp(mode, "health_scope") ? DLUMA_LUA54_SCOPE_GLOBAL :
+              !strcmp(mode, "health_reload") ? DLUMA_LUA54_SCOPE_PROJECT : DLUMA_LUA54_SCOPE_MAP;
     c.map_generation = 17U;
-    c.approved_permissions = strcmp(mode, "denied") && strcmp(mode,"watch_denied")
+    c.approved_permissions = strcmp(mode, "denied") && strcmp(mode,"watch_denied") && strcmp(mode,"health_denied")
         ? DLUMA_LUA54_PERMISSION_PLAYER_READ : 0U;
-    if (watch && strcmp(mode,"watch_timer_denied"))
+    if (watch && strcmp(mode,"watch_timer_denied") && strcmp(mode,"health_timer_denied"))
         c.approved_permissions |= DLUMA_LUA54_PERMISSION_GAME_READ;
     c.capabilities = caps(NULL);
     c.owner_id = 123U;
@@ -241,7 +291,10 @@ int main(int argc, char** argv)
         "alive", "acting_dead", "zero", "denied", "legacy", "unsupported", "editor", "no_map",
         "stale", "stale_owner_map", "retired", "invalid_bool", "invalid_health", "invalid_max", "invalid_size",
         "watch_edges", "watch_gap", "watch_pause", "watch_reload", "watch_unload", "watch_cancel", "watch_fault",
-        "watch_return", "watch_terminal", "watch_denied", "watch_timer_denied", "watch_invalid"
+        "watch_return", "watch_terminal", "watch_denied", "watch_timer_denied", "watch_invalid",
+        "health_edges", "health_default", "health_rebaseline", "health_reset", "health_pause", "health_reload",
+        "health_unload", "health_cancel", "health_fault", "health_return", "health_terminal", "health_denied",
+        "health_timer_denied", "health_invalid", "health_scope"
     };
     DlumaLua54Api api = {0};
     FILE* fixture;

@@ -342,6 +342,9 @@ API.namespaces.std.push(api('watch_marker_range', 'dluma.std.watch_marker_range(
 API.namespaces.std.push(api('watch_player_alive', 'dluma.std.watch_player_alive(options) -> handle|nil, error?',
     'Observes alive changes in consecutive valid local player samples on one map. Requires game.read and player.read.',
     { parameters: ['options: {on_change, [interval], [on_error]}'], permission: 'player.read', access: ['game.read', 'player.read'] }));
+API.namespaces.std.push(api('watch_player_health_loss', 'dluma.std.watch_player_health_loss(options) -> handle|nil, error?',
+    'Observes sampled net health decreases while the local player stays alive. Optional point threshold; use handle:rebaseline() after authored actor changes. Not a native damage event.',
+    { parameters: ['options: {on_loss, [threshold], [interval], [on_error]}'], capability: 'player.vitals', permission: 'player.read', access: ['game.read', 'player.read'], thread: 'game' }));
 API.namespaces.std.push(api('cooldown_game', 'dluma.std.cooldown_game(seconds, callback) -> handle|nil, error?',
     'Runs the first trigger immediately and drops repeats until a map game-time interval elapses. Use handle:trigger(...).',
     { parameters: ['seconds: number', 'callback: function'], permission: 'game.read' }));
