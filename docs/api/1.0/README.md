@@ -54,6 +54,7 @@ world direction from the local control object, see [control forward](PLAYER_CONT
 see [local player position](PLAYER_POSITION.md). To read an authored object's
 coordinates by exact name, see [named marker position](WORLD_MARKER_POSITION.md).
 For distance, nearest choice and arrival, see [marker recipes](PLAYER_MARKER_DISTANCE.md).
+To verify an indexed actor handle without moving or scanning, see [AI identity inspection](AI_INSPECT.md).
 
 ### Player-variable overrides
 

@@ -4,7 +4,8 @@
 selects the nearest matching object **from the handles you supply**.
 Use it to compare authored, individually tracked NPCs in an encounter
 without polling all map objects. It neither discovers ambient/spawned AI
-nor substitutes for the game's AI debugger.
+nor substitutes for the game's AI debugger. To verify one existing AI
+handle without sampling position, use [AI identity inspection](AI_INSPECT.md).
 
 - Declare `world.query` in `mod.dluma.json`; this also requires the existing
   `world.position` adapter in the current Player build. No new engine

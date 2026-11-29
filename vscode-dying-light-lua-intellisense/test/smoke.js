@@ -148,6 +148,10 @@ const positionalAudio = API.namespaces.audio.find(entry => entry.label === 'play
 assert.strictEqual(positionalAudio.permission, 'audio.play');
 assert.strictEqual(positionalAudio.thread, 'game');
 assert.strictEqual(positionalAudio.capability, 'audio.positional');
+const aiInspect = API.namespaces.ai.find(entry => entry.label === 'inspect');
+assert.strictEqual(aiInspect.permission, 'world.query');
+assert.strictEqual(aiInspect.thread, 'game');
+assert(API.root.some(entry => entry.label === 'ai'));
 const markerPosition = API.namespaces.world.find(entry => entry.label === 'marker_position');
 assert.strictEqual(markerPosition.permission, 'world.query');
 assert.strictEqual(markerPosition.thread, 'game');

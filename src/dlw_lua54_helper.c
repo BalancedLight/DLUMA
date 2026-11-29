@@ -55,6 +55,7 @@ typedef struct DlumaHelperCallback {
 typedef struct DlumaHelperObject {
     struct DlumaHelperScript* script;
     DlumaLua54Object object;
+    uint32_t map_lifetime;
 } DlumaHelperObject;
 
 typedef struct DlumaHelperQuestHudOverride {
@@ -2724,6 +2725,90 @@ static int dluma_helper_tracked_read_info(
     return 1;
 }
 
+/* Read back tracked identity through the existing owner-aware world index.
+ * This never queries health, death, gameplay archetype, or a native actor. */
+static int dluma_helper_ai_inspect(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    const DlumaHelperObject* value = (DlumaHelperObject*)luaL_testudata(
+        state, 1, DLUMA_HELPER_OBJECT_METATABLE);
+    DlumaLua54Object refreshed = {0};
+    DlumaLua54Error error = {0};
+    uint32_t generation;
+    int tracked;
+    if (!script)
+        return dluma_helper_push_error(state, "script_owner_inactive",
+            "the script owner is no longer active", "world.find", "world.query", NULL, 0);
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_WORLD_QUERY,
+            "world.find", "world.query")) return 2;
+    if (!value || lua_gettop(state) != 1 || !value->object.handle_id)
+        return dluma_helper_push_error(state, "invalid_argument",
+            "expected one DLUMA world object handle", "world.find", "world.query", NULL, 0);
+    if (value->script != script || !script->alive || value->object.owner_id != script->owner_id)
+        return dluma_helper_push_error(state, "foreign_object_handle",
+            "the object handle is not owned by this active script",
+            "world.find", "world.query", NULL, 0);
+    generation = value->object.map_generation;
+    if (!dluma_helper_has_current_map(script) || generation != script->map_generation ||
+        value->map_lifetime != script->game_timer_lifetime)
+        goto stale;
+    if (!memchr(value->object.name, 0, sizeof(value->object.name)) ||
+        !memchr(value->object.class_name, 0, sizeof(value->object.class_name)))
+        goto invalid_snapshot;
+    if (!script->host.world_get_info)
+        return dluma_helper_push_error(state, "host_adapter_unavailable",
+            "the copied world identity adapter is unavailable",
+            "world.find", "world.query", value->object.name, 0);
+    refreshed.struct_size = sizeof(refreshed);
+    error.struct_size = sizeof(error);
+    tracked = dluma_helper_host_world_get_info(script,
+        value->object.handle_id, script->owner_id, generation, &refreshed, &error);
+    if (!dluma_helper_has_current_map(script) || generation != script->map_generation ||
+        value->map_lifetime != script->game_timer_lifetime)
+        goto stale;
+    if (!tracked) {
+        if (!strcmp(error.code, "stale_object_handle") || !strcmp(error.code, "unknown_object_handle"))
+            return dluma_helper_push_error(state, "ai_entity_not_tracked",
+                "the NPC handle no longer has a verifiable world-index identity",
+                "world.find", "world.query", value->object.name, error.retryable != 0);
+        return dluma_helper_push_host_error(state, &error, "ai_inspection_unavailable",
+            "the world index could not verify this handle", "world.find", "world.query", value->object.name);
+    }
+    /* Legacy world.find leaves the native ID zero. When it is known, also
+     * require that ID to agree; adoption of a missing ID never mutates the handle. */
+    if (refreshed.struct_size != sizeof(refreshed) ||
+        refreshed.handle_id != value->object.handle_id || refreshed.owner_id != script->owner_id ||
+        refreshed.map_generation != generation || refreshed.object_id < 0 ||
+        (value->object.object_id && refreshed.object_id != value->object.object_id) ||
+        !memchr(refreshed.name, 0, sizeof(refreshed.name)) ||
+        !memchr(refreshed.class_name, 0, sizeof(refreshed.class_name)) ||
+        strcmp(refreshed.name, value->object.name) != 0 ||
+        strcmp(refreshed.class_name, value->object.class_name) != 0)
+        goto invalid_snapshot;
+    if (strcmp(refreshed.class_name, "AI") != 0 && strcmp(refreshed.class_name, "HumanAI") != 0)
+        return dluma_helper_push_error(state, "wrong_object_class",
+            "only indexed AI and HumanAI objects are supported",
+            "world.find", "world.query", refreshed.name, 0);
+    lua_createtable(state, 0, 5);
+    lua_pushboolean(state, 1);
+    lua_setfield(state, -2, "tracked");
+    dluma_helper_set_field_string(state, "name", refreshed.name);
+    dluma_helper_set_field_string(state, "class_name", refreshed.class_name);
+    lua_pushinteger(state, (lua_Integer)refreshed.object_id);
+    lua_setfield(state, -2, "id");
+    lua_pushinteger(state, (lua_Integer)generation);
+    lua_setfield(state, -2, "map_generation");
+    dluma_helper_make_readonly(state);
+    return 1;
+invalid_snapshot:
+    return dluma_helper_push_error(state, "invalid_host_snapshot",
+        "the copied identity does not match the supplied handle", "world.find", "world.query", NULL, 0);
+stale:
+    return dluma_helper_push_error(state, "stale_map_generation",
+        "this handle belongs to a map that is closing or no longer active",
+        "world.find", "world.query", NULL, 0);
+}
+
 static int dluma_helper_tracked_number(double value)
 {
     return isfinite(value) && fabs(value) <= 1000000.0;
@@ -2990,6 +3075,7 @@ static int dluma_helper_world_find(lua_State* state)
     DlumaLua54Object object;
     DlumaLua54Error error;
     DlumaHelperObject* userdata;
+    const uint32_t lifetime = script->game_timer_lifetime;
     if (!dluma_helper_check_gate(state, script, DLUMA_LUA54_CAP_WORLD_FIND,
             DLUMA_LUA54_PERMISSION_WORLD_QUERY, "world.find", "world.query"))
         return 2;
@@ -3020,6 +3106,7 @@ static int dluma_helper_world_find(lua_State* state)
     memset(userdata, 0, sizeof(*userdata));
     userdata->script = script;
     userdata->object = object;
+    userdata->map_lifetime = lifetime;
     luaL_getmetatable(state, DLUMA_HELPER_OBJECT_METATABLE);
     lua_setmetatable(state, -2);
     return 1;
@@ -6741,6 +6828,10 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     dluma_helper_set_function(state, -1, "nearest_tracked_class", script,
         dluma_helper_world_nearest_tracked_class);
     dluma_helper_set_namespace(state, root, "world");
+
+    lua_newtable(state);
+    dluma_helper_set_function(state, -1, "inspect", script, dluma_helper_ai_inspect);
+    dluma_helper_set_namespace(state, root, "ai");
 
     lua_newtable(state);
     {

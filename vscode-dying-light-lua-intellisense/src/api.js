@@ -57,6 +57,7 @@ const API = {
         api('current_map', 'dluma.current_map() -> string|nil', 'Returns the active internal map name, if any.'),
         api('current_project', 'dluma.current_project() -> string|nil', 'Returns the active Workshop project name, if any.'),
         namespace('map', 'Copied Player map identity and same-generation checks.'),
+        namespace('ai', 'Identity inspection for already-tracked local AI handles.'),
         api('script_scope', 'dluma.script_scope() -> "global"|"project"|"map"', 'Returns the scope declared by mod.dluma.json.'),
         operation('core.log', 'dluma.log([level], message) -> true|nil, error?', ['[level: string]', 'message: string'], {
             insertText: 'log(${1:"info"}, ${2:message})',
@@ -109,6 +110,12 @@ const API = {
                 { parameters: ['exact_name: string', '[expected_class: string]'], capability: 'world.position',
                     permission: 'world.query', thread: 'game', status: 'gated' }),
             api('list_indexed', 'dluma.world.list_indexed(class_name, [cursor], [limit]) -> page|nil, error?', 'Lists copied named entries of the exact runtime class from the current published map index (world.query). Not an ambient or alive NPC census.', { parameters: ['class_name: string', '[cursor: userdata]', '[limit: integer]'], permission: 'world.query', capability: 'world.find', thread: 'game', status: 'gated' }),
+        ],
+        ai: [
+            api('inspect', 'dluma.ai.inspect(entity) -> {tracked, name, class_name, id, map_generation}|nil, error?',
+                'Revalidates an existing AI or HumanAI world handle; does not report health, death, or gameplay preset.',
+                { parameters: ['entity: object'], capability: 'world.find',
+                    permission: 'world.query', thread: 'game', status: 'gated' }),
         ],
         events: [namespace('sensor', 'Sensor state and subscriptions are owner-bound and dispatched on the game thread.')],
         'events.sensor': [
