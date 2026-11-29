@@ -64,6 +64,8 @@ invalidates prior handles; reacquire the local player before applying new values
 
 [Watch entry and exit at an authored marker](MARKER_RANGE_WATCH.md)
 
+[Coalesce bursts of map script events](DEBOUNCE_GAME.md)
+
 [Choose project callbacks at random game-time intervals](PERIODIC_CHOICE.md)
 
 ## Companion audio

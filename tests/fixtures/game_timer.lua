@@ -1,5 +1,111 @@
 local mod=dluma.mod()
 local mode=dluma.current_project()
+if mode:sub(1,9)=='debounce_' then
+    local debounce=dluma.std.debounce_game
+    assert(type(debounce)=='function','missing debounce_game helper')
+    local fired, failures, other = {}, 0, 0
+    local handle
+    local function reject(code,value,issue)
+        assert(value==nil and issue and issue.code==code,
+            'expected '..code..', got '..tostring(issue and issue.code))
+    end
+    local function never() error('retired or rejected debounce ran') end
+    local function schedule(h,...)
+        assert(h:trigger(...))
+    end
+    if mode=='debounce_latest' then
+        handle=assert(debounce(0.2,function(...)
+            local args=table.pack(...)
+            assert(args.n==4 and args[1]=='latest' and args[2]==nil and args[3]==false and args[4]==nil)
+            fired[#fired+1]='latest'
+        end))
+        schedule(handle,'old')
+        mod:on_key('117',function()
+            assert(#fired==0)
+            schedule(handle,'latest',nil,false,nil)
+            reject('invalid_debounce_arguments',handle:trigger(table.unpack({},1,17)))
+        end)
+        mod:on_key('118',function() assert(#fired==0) end)
+    elseif mode=='debounce_pause' then
+        handle=assert(debounce(0.2,function(value) fired[#fired+1]=value end))
+        schedule(handle,'old')
+        mod:on_key('117',function()
+            assert(#fired==0)
+            schedule(handle,'new')
+        end)
+        mod:on_key('118',function() assert(#fired==0) end)
+    elseif mode=='debounce_cancel' then
+        handle=assert(debounce(0.05,function(value) fired[#fired+1]=value end))
+        schedule(handle,'old')
+        assert(handle:cancel() and not handle:cancel())
+        mod:on_key('117',function()
+            assert(#fired==0)
+            schedule(handle,'new')
+        end)
+    elseif mode=='debounce_reload' or mode=='debounce_reload_same_generation' then
+        local old
+        mod:on_map_load(function(ctx)
+            if not old then
+                old=assert(debounce(0.05,never))
+                schedule(old,'old')
+                return
+            end
+            assert(ctx.map=='DemoMap')
+            reject('stale_map_generation',old:trigger('still old'))
+            handle=assert(debounce(0.05,function() fired[#fired+1]='new' end))
+            schedule(handle,'new')
+        end)
+        mod:on_map_unload(function()
+            assert(not old:cancel())
+        end)
+    elseif mode=='debounce_unload' then
+        handle=assert(debounce(0.05,never))
+        schedule(handle)
+        mod:on_unload(function()
+            assert(not handle:cancel())
+            reject('stale_map_generation',handle:trigger())
+        end)
+    elseif mode=='debounce_faults' then
+        local fault={code='fixture_rejected'}
+        handle=assert(debounce(0.05,function(value)
+            if value=='one' then
+                schedule(handle,'two')
+                error('fixture failure')
+            elseif value=='two' then
+                schedule(handle,'three')
+                return nil,fault
+            end
+            fired[#fired+1]=value
+        end,function(issue)
+            if failures==0 then
+                assert(issue.code=='debounce_callback_failed' and issue.message:find('fixture failure',1,true))
+            else
+                assert(issue==fault)
+            end
+            failures=failures+1
+        end))
+        schedule(handle,'one')
+        assert(dluma.timer.every_game(0.05,function() other=other+1 end))
+    elseif mode=='debounce_denied' then
+        handle=assert(debounce(0.05,never))
+        reject('permission_denied',handle:trigger())
+        assert(not handle:cancel())
+    elseif mode=='debounce_invalid' then
+        for _,t in ipairs({math.huge,0/0,0,0.009,86401,'1'}) do
+            reject('invalid_debounce',debounce(t,never))
+        end
+        reject('invalid_debounce',debounce(1,nil))
+        reject('invalid_debounce',debounce(1,never,false))
+    end
+    mod:on_key('119',function()
+        local expected={debounce_latest='latest',debounce_pause='new',debounce_cancel='new',
+                        debounce_reload='new',debounce_reload_same_generation='new',debounce_faults='three'}
+        assert(table.concat(fired,',')==(expected[mode] or ''),mode..': '..table.concat(fired,','))
+        if mode=='debounce_faults' then assert(failures==2 and other==3) end
+        dluma.log('info','fixture-ok')
+    end)
+    return mod
+end
 if mode:sub(1,8)=='chooser_' then
     local choose=dluma.std.periodic_choice
     assert(type(choose)=='function','missing periodic_choice helper')

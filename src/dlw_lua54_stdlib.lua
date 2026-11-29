@@ -686,6 +686,86 @@ function xui.replace_document(screen, original, replacement)
   if name~='hud' and name~='hud.xui' then return error_of('unsupported_capability','No document replacement backend for this screen','hud.document','ui.overlay',screen) end
   return hud.swap_document(original,replacement)
 end
+-- One queued callback per burst, bound to the current map and its game clock.
+function std.debounce_game(seconds,callback,on_error)
+  local function failure(code,message)
+    return error_of(code,message,'core.timers','game.read')
+  end
+  if not finite(seconds) or seconds<0.01 or seconds>86400 or type(callback)~='function'
+     or (on_error~=nil and type(on_error)~='function') then
+    return failure('invalid_debounce','expected 0.01..86400 seconds, a callback and optional error callback')
+  end
+  local scope=dluma.script_scope()
+  if scope~='project' and scope~='map' then
+    return failure('scope_denied','debounce_game requires project or map Lua')
+  end
+  local map_api,timer=dluma.map,dluma.timer
+  if not (map_api and type(map_api.current)=='function' and type(map_api.is_current)=='function'
+      and timer and type(timer.after_game)=='function' and type(timer.cancel)=='function') then
+    return failure('unsupported_capability','debounce_game requires map identity and pause-aware timers')
+  end
+  local snapshot,issue=map_api.current()
+  if not snapshot then return nil,issue end
+  -- Round up fractional milliseconds without losing exact intervals to
+  -- double rounding in the game timer's seconds-to-milliseconds conversion.
+  local ms=math.floor(seconds*1000)
+  if ms/1000<seconds then ms=ms+1 end
+  local delay=ms==86400000 and 86400 or (ms+0.25)/1000
+  local token,retired
+  local function cancel()
+    if not token then return false end
+    local pending=token
+    token=nil
+    if timer.cancel(pending) then return true end
+    -- A private pending token can only disappear through timer retirement.
+    retired=true
+    return false
+  end
+  local function stale()
+    retired=true
+    return failure('stale_map_generation','this debounce belongs to an earlier map load; create a new handle')
+  end
+  local function report(ok,result,problem)
+    if ok and not ((result==nil or result==false) and problem~=nil) then return end
+    if not ok or type(problem)~='table' or type(problem.code)~='string' then
+      local message=not ok and type(result)=='string' and result:sub(1,512) or 'debounce callback failed'
+      local _,callback_error=failure('debounce_callback_failed',message)
+      problem=callback_error
+    end
+    if on_error and pcall(on_error,problem) then return end
+    local code=problem.code:sub(1,80):gsub('%c',' ')
+    dluma.log('warn','debounce_game: '..code..(on_error and ' (error reporter failed)' or ''))
+  end
+  local function trigger(_,...)
+    if select('#',...)>16 then
+      return failure('invalid_debounce_arguments','debounce_game accepts up to 16 callback arguments')
+    end
+    if retired then return stale() end
+    local current,current_issue=map_api.is_current(snapshot)
+    if not current then
+      cancel()
+      if current_issue then return nil,current_issue end
+      return stale()
+    end
+    if token and not cancel() then return stale() end
+    -- The timer owns these references. Cancel and unload unref the callback,
+    -- so even a retained Lua handle does not retain old arguments.
+    local args=table.pack(...)
+    local scheduled,problem
+    scheduled,problem=timer.after_game(delay,function()
+      if token~=scheduled then return end
+      token=nil
+      timer.cancel(scheduled) -- free the one-shot slot before reentrant author code
+      if not map_api.is_current(snapshot) then retired=true; return end
+      report(pcall(callback,table.unpack(args,1,args.n)))
+    end)
+    if not scheduled then return nil,problem end
+    token=scheduled
+    return true
+  end
+  return {trigger=trigger,cancel=cancel}
+end
+
 -- Keep this seed separate from flow/rule random streams.
 local periodic_seed=script_random_seed
 function std.periodic_choice(options)

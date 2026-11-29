@@ -72,10 +72,10 @@ static void* create_script(const DlumaLua54Api* api,Fixture* f,uint64_t owner_id
     c.scope=(!strcmp(mode,"lifecycle") || !strcmp(mode,"chooser_global"))
         ? DLUMA_LUA54_SCOPE_GLOBAL : DLUMA_LUA54_SCOPE_PROJECT;
     c.max_timers=(!strcmp(mode,"chooser_cancel") || !strcmp(mode,"chooser_rearm_limit") ||
-        !strcmp(mode,"chooser_quota")) ? 1 :
-        (!strcmp(mode,"quota") || !strcmp(mode,"lifecycle")) ? 2 : 32;
+        !strcmp(mode,"chooser_quota") || !strcmp(mode,"debounce_latest")) ? 1 :
+        (!strcmp(mode,"quota") || !strcmp(mode,"lifecycle") || !strcmp(mode,"debounce_faults")) ? 2 : 32;
     c.map_generation=f->generation;
-    c.approved_permissions=(!strcmp(mode,"blocked") || !strcmp(mode,"chooser_denied"))
+    c.approved_permissions=(!strcmp(mode,"blocked") || !strcmp(mode,"chooser_denied") || !strcmp(mode,"debounce_denied"))
         ? 0 : DLUMA_LUA54_PERMISSION_GAME_READ;
     c.capabilities=caps(NULL);
     c.owner_id=owner_id;
@@ -192,6 +192,25 @@ static int run(const DlumaLua54Api* api,const char* source,size_t length,const c
         f.map="";
         f.generation=0;
         EVENT(DLUMA_LUA54_EVENT_MAP_UNLOAD); KEY("117");
+    } else if (!strcmp(mode,"debounce_latest")) {
+        TICK(running); TICK(running); KEY("117");
+        TICK(running); KEY("118"); TICK(running); TICK(running);
+    } else if (!strcmp(mode,"debounce_pause")) {
+        TICK(running); TICK(running); TICK(paused);
+        KEY("117"); UPDATE(paused,50000,50.0); TICK(unknown);
+        TICK(running); TICK(running); KEY("118"); TICK(running); TICK(running);
+    } else if (!strcmp(mode,"debounce_cancel")) {
+        TICK(running); TICK(running); KEY("117"); TICK(running); TICK(running);
+    } else if (!strcmp(mode,"debounce_reload") || !strcmp(mode,"debounce_reload_same_generation")) {
+        EVENT(DLUMA_LUA54_EVENT_MAP_LOAD); TICK(running);
+        f.now+=100U; EVENT(DLUMA_LUA54_EVENT_MAP_UNLOAD);
+        if (!strcmp(mode,"debounce_reload")) ++f.generation;
+        EVENT(DLUMA_LUA54_EVENT_MAP_LOAD);
+        TICK(running); TICK(running); TICK(running);
+    } else if (!strcmp(mode,"debounce_unload")) {
+        TICK(running); EVENT(DLUMA_LUA54_EVENT_UNLOAD); TICK(running); TICK(running);
+    } else if (!strcmp(mode,"debounce_faults")) {
+        TICK(running); TICK(running); TICK(running); TICK(running);
     } else if (!strcmp(mode,"chooser_pause")) {
         TICK(paused); UPDATE(paused,50000,50.0); TICK(unknown);
         TICK(running); TICK(running); TICK(paused); UPDATE(paused,50000,50.0);
@@ -216,7 +235,8 @@ static int run(const DlumaLua54Api* api,const char* source,size_t length,const c
                strcmp(mode,"quota") && strcmp(mode,"validation") &&
                strcmp(mode,"chooser_invalid") && strcmp(mode,"chooser_denied") &&
                strcmp(mode,"chooser_quota") && strcmp(mode,"chooser_no_map") &&
-               strcmp(mode,"chooser_global") && strcmp(mode,"chooser_editor")) {
+               strcmp(mode,"chooser_global") && strcmp(mode,"chooser_editor") &&
+               strcmp(mode,"debounce_denied") && strcmp(mode,"debounce_invalid")) {
         CHECK(0);
     }
     KEY("119");
@@ -283,10 +303,12 @@ int main(int argc,char** argv)
         "chooser_pause", "chooser_range", "chooser_cancel", "chooser_reload",
         "chooser_script_unload", "chooser_faults", "chooser_log", "chooser_rearm_limit",
         "chooser_invalid", "chooser_denied", "chooser_quota", "chooser_no_map",
-        "chooser_global", "chooser_editor"
+        "chooser_global", "chooser_editor", "debounce_latest", "debounce_pause", "debounce_cancel",
+        "debounce_reload", "debounce_reload_same_generation", "debounce_unload", "debounce_faults",
+        "debounce_invalid", "debounce_denied"
     };
     FILE* fixture;
-    char source[16384];
+    char source[32768];
     size_t length,i;
     int ok;
     if (argc!=2 || !DLUMA_Lua54_GetApi(DLUMA_LUA54_ABI_VERSION,&api,sizeof(api))) return 2;

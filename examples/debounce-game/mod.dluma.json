@@ -1,0 +1,19 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.debounce.game",
+  "name": "Debounce Game Timer Example",
+  "version": "1.0.0",
+  "description": "Log the most recent F8 press after a pause-aware quiet interval.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": [
+    "player"
+  ],
+  "access": [
+    "game.read"
+  ],
+  "load_priority": 0
+}
