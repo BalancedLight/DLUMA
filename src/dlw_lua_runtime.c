@@ -3019,7 +3019,7 @@ static int dluma_lua_runtime_capability_query(
     return 1;
 }
 
-static int dluma_lua_runtime_player_vector_map_current(
+static int dluma_lua_runtime_map_read_current(
     const DlumaLuaRuntimeSlot* slot, uint32_t generation)
 {
     return slot->api_owner.state == DLUMA_MOD_OWNER_ACTIVE &&
@@ -3040,7 +3040,7 @@ static int dluma_lua_runtime_player_vector(
     if (!(slot->approved_permissions & DLUMA_LUA54_PERMISSION_PLAYER_READ)) {
         code = "permission_denied";
         message = "local player vector read requires player.read";
-    } else if (!dluma_lua_runtime_player_vector_map_current(slot, generation)) {
+    } else if (!dluma_lua_runtime_map_read_current(slot, generation)) {
         code = "stale_map_generation";
         message = "local player vector read requires the current map";
         retryable = 1;
@@ -3052,7 +3052,7 @@ static int dluma_lua_runtime_player_vector(
     } else {
         const int copied = position ? dluma_native_gameplay_player_position(generation, &value) :
             dluma_native_gameplay_player_control_forward(generation, &value);
-        if (!dluma_lua_runtime_player_vector_map_current(slot, generation)) {
+        if (!dluma_lua_runtime_map_read_current(slot, generation)) {
             code = "stale_map_generation";
             message = "map changed during the player vector read";
             retryable = 1;
@@ -3070,6 +3070,44 @@ static int dluma_lua_runtime_player_vector(
     return 0;
 }
 
+static int dluma_lua_runtime_world_marker_position(
+    const DlumaLuaRuntimeSlot* slot, const DlumaLua54MarkerPositionRequest* request,
+    DlumaLua54Vec3* output, DlumaLua54Error* error)
+{
+    DlumaLua54Vec3 value = {0};
+    if (!(slot->approved_permissions & DLUMA_LUA54_PERMISSION_WORLD_QUERY)) {
+        dluma_lua_runtime_host_error(error, "permission_denied",
+            "marker position requires world.query", "world.position", "world.query", "");
+        return 0;
+    }
+    if (!slot->api_owner.game_thread_id ||
+        slot->api_owner.game_thread_id != GetCurrentThreadId()) {
+        dluma_lua_runtime_host_error(error, "wrong_thread", "marker position requires the script's game thread",
+            "world.position", "world.query", request->exact_name);
+        if (error && error->struct_size >= sizeof(*error)) error->retryable = 1U;
+        return 0;
+    }
+    if (dluma_lua_runtime_map_read_current(slot, request->map_generation)) {
+        const int copied = dluma_native_gameplay_world_marker_position(request->map_generation,
+            request->exact_name, request->expected_class, &value, error);
+        if (dluma_lua_runtime_map_read_current(slot, request->map_generation)) {
+            if (copied) *output = value;
+            return copied;
+        }
+    }
+    dluma_lua_runtime_host_error(error, "stale_map_generation", "the current map changed during the marker read",
+        "world.position", "world.query", request->exact_name);
+    if (error && error->struct_size >= sizeof(*error)) error->retryable = 1U;
+    return 0;
+}
+
+static int dluma_lua_runtime_marker_terminated(const char* value, size_t max)
+{
+    size_t i;
+    for (i = 0; i < max; ++i) if (!value[i]) return 1;
+    return 0;
+}
+
 static int dluma_lua_runtime_api_invoke(
     void* host_user,
     uint32_t operation_id,
@@ -3084,6 +3122,16 @@ static int dluma_lua_runtime_api_invoke(
     const char* capability = "";
     const char* permission = "";
     if (!dluma_lua_runtime_host_slot(host_user, &slot, error)) return 0;
+    if (operation_id == DLUMA_PRIVATE_LUA_WORLD_MARKER_POSITION) {
+        const DlumaLua54MarkerPositionRequest* marker = request;
+        if (!marker || request_size != sizeof(*marker) ||
+            !dluma_lua_runtime_marker_terminated(marker->exact_name, sizeof(marker->exact_name)) ||
+            !dluma_lua_runtime_marker_terminated(marker->expected_class, sizeof(marker->expected_class)) ||
+            !result || result_size != sizeof(DlumaLua54Vec3))
+            return dluma_lua_runtime_api_status(DLUMA_STATUS_INVALID_ARGUMENT, error,
+                "world.position", "world.query", "");
+        return dluma_lua_runtime_world_marker_position(slot, marker, (DlumaLua54Vec3*)result, error);
+    }
     if (operation_id == DLUMA_PRIVATE_LUA_PLAYER_CONTROL_FORWARD ||
         operation_id == DLUMA_PRIVATE_LUA_PLAYER_POSITION) {
         const int position = operation_id == DLUMA_PRIVATE_LUA_PLAYER_POSITION;

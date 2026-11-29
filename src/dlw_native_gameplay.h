@@ -198,6 +198,9 @@ int dluma_native_gameplay_subscription_remove_ex(
     uint64_t owner_id,
     uint64_t registration_token,
     DlumaGameError* error);
+int dluma_native_gameplay_world_marker_position(
+    uint32_t map_generation, const char* exact_name, const char* expected_class,
+    DlumaGameVec3* position, DlumaGameError* error);
 int dluma_native_gameplay_world_find(
     uint64_t owner_id,
     uint32_t map_generation,

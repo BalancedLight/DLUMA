@@ -3039,6 +3039,69 @@ static int dluma_helper_index_class_valid(const char* value, size_t length)
     return 1;
 }
 
+static int dluma_helper_world_marker_position(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaLua54MarkerPositionRequest request = {0};
+    DlumaLua54Vec3 value = {0};
+    DlumaLua54Error error = {0};
+    size_t name_length = 0, class_length = 0;
+    const char* exact_name = lua_type(state, 1) == LUA_TSTRING ?
+        lua_tolstring(state, 1, &name_length) : NULL;
+    const char* expected_class = lua_type(state, 2) == LUA_TSTRING ?
+        lua_tolstring(state, 2, &class_length) : NULL;
+    uint32_t lifetime;
+    if (!script)
+        return dluma_helper_push_error(state, "script_owner_inactive", "marker script owner is inactive",
+            "world.position", "world.query", NULL, 0);
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_WORLD_QUERY,
+            "world.position", "world.query")) return 2;
+    if (lua_gettop(state) > 2 || name_length >= sizeof(request.exact_name) ||
+        !dluma_helper_index_class_valid(exact_name, name_length) ||
+        (!lua_isnoneornil(state, 2) && !dluma_helper_index_class_valid(expected_class, class_length)))
+        return dluma_helper_push_error(state, "invalid_argument",
+            "marker_position requires a bounded exact name and optional class",
+            "world.position", "world.query", NULL, 0);
+    if (!dluma_helper_has_current_map(script))
+        return dluma_helper_push_error(state, "not_ready", "marker position requires an active map",
+            "world.position", "world.query", exact_name, 1);
+    if (!script->host.api_invoke)
+        return dluma_helper_push_error(state, "host_adapter_unavailable",
+            "named marker position requires a compatible loader host",
+            "world.position", "world.query", exact_name, 0);
+    request.map_generation = script->map_generation;
+    lifetime = script->game_timer_lifetime;
+    memcpy(request.exact_name, exact_name, name_length);
+    if (expected_class) memcpy(request.expected_class, expected_class, class_length);
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, DLUMA_PRIVATE_LUA_WORLD_MARKER_POSITION,
+            &request, sizeof(request), &value, sizeof(value), &error)) {
+        if (!strcmp(error.code, "invalid_argument") && !error.capability[0] && !error.permission[0])
+            return dluma_helper_push_error(state, "unsupported_capability",
+                "this loader does not expose the named marker adapter",
+                "world.position", "world.query", exact_name, 0);
+        return dluma_helper_push_host_error(state, &error, "world_position_unavailable",
+            "no validated named marker position", "world.position", "world.query", exact_name);
+    }
+    if (!dluma_helper_has_current_map(script) || request.map_generation != script->map_generation ||
+        lifetime != script->game_timer_lifetime)
+        return dluma_helper_push_error(state, "stale_map_generation", "map changed during the marker read",
+            "world.position", "world.query", exact_name, 1);
+    if (value.struct_size != sizeof(value) ||
+        !(value.x >= -1000000.0f && value.x <= 1000000.0f &&
+          value.y >= -1000000.0f && value.y <= 1000000.0f &&
+          value.z >= -1000000.0f && value.z <= 1000000.0f))
+        return dluma_helper_push_error(state, "invalid_host_result", "invalid copied marker position",
+            "world.position", "world.query", exact_name, 0);
+    lua_createtable(state, 0, 4);
+    lua_pushnumber(state, value.x); lua_setfield(state, -2, "x");
+    lua_pushnumber(state, value.y); lua_setfield(state, -2, "y");
+    lua_pushnumber(state, value.z); lua_setfield(state, -2, "z");
+    lua_pushinteger(state, request.map_generation); lua_setfield(state, -2, "map_generation");
+    dluma_helper_make_readonly(state);
+    return 1;
+}
+
 static int dluma_helper_world_list_indexed(lua_State* state)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
@@ -6572,6 +6635,7 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     dluma_helper_set_stub(state, -1, "find", script,
         DLUMA_LUA54_CAP_WORLD_FIND, DLUMA_LUA54_PERMISSION_WORLD_QUERY,
         "world.find", "world.query", dluma_helper_world_find);
+    dluma_helper_set_function(state, -1, "marker_position", script, dluma_helper_world_marker_position);
     dluma_helper_set_function(state, -1, "list_indexed", script,
         dluma_helper_world_list_indexed);
     dluma_helper_set_stub(state, -1, "set_enabled_many", script,

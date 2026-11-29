@@ -14,6 +14,7 @@ extern "C" {
 /* Private helper-to-loader invoke: uint32_t map generation -> DlumaLua54Vec3. */
 #define DLUMA_PRIVATE_LUA_PLAYER_CONTROL_FORWARD 0xFFFF0007U
 #define DLUMA_PRIVATE_LUA_PLAYER_POSITION 0xFFFF0008U
+#define DLUMA_PRIVATE_LUA_WORLD_MARKER_POSITION 0xFFFF0009U
 
 #define DLUMA_LUA54_MAX_ERROR 1024u
 #define DLUMA_LUA54_MAX_EVENT 160u
@@ -38,6 +39,13 @@ extern "C" {
 #define DLUMA_LUA54_MAX_CONFIG_LABEL 96u
 #define DLUMA_LUA54_MAX_CONFIG_DESCRIPTION 256u
 #define DLUMA_LUA54_MAX_CONFIG_TEXT_CHARS 1024u
+
+/* Bounded private request. An empty class means no inheritance filter. */
+typedef struct DlumaLua54MarkerPositionRequest {
+    uint32_t map_generation;
+    char exact_name[DLUMA_LUA54_MAX_OBJECT_NAME];
+    char expected_class[DLUMA_LUA54_MAX_CLASS_NAME];
+} DlumaLua54MarkerPositionRequest;
 
 enum DlumaLua54Scope {
     DLUMA_LUA54_SCOPE_GLOBAL = 1,

@@ -144,6 +144,10 @@ assert.strictEqual(progressSummaries.signature,
 const playerVitals = API.namespaces.player.find(entry => entry.label === 'vitals');
 assert.strictEqual(playerVitals.permission, 'player.read');
 assert.strictEqual(playerVitals.operationId, 'player.vitals');
+const markerPosition = API.namespaces.world.find(entry => entry.label === 'marker_position');
+assert.strictEqual(markerPosition.permission, 'world.query');
+assert.strictEqual(markerPosition.thread, 'game');
+assert.strictEqual(markerPosition.capability, 'world.position');
 const localPlayerPosition = API.namespaces.player.find(entry => entry.label === 'position');
 assert.strictEqual(localPlayerPosition.permission, 'player.read');
 assert.strictEqual(localPlayerPosition.thread, 'game');

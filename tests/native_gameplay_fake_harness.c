@@ -42,13 +42,14 @@
  * bridge has its own copied-ABI contract tests and deliberately remains
  * unavailable without the exact Player PE. */
 static int g_fake_hud_available;
+static int g_fake_authoritative_frame;
 
 /* The general world fixture has no authoritative Player frame. Its fake
  * objects must not qualify the production-only local control direction. */
 int dluma_engine_game_frame_dispatch_active_on_current_thread(const DlumaEngineState* state)
 {
     (void)state;
-    return 0;
+    return g_fake_authoritative_frame;
 }
 
 int dluma_player_actor_binding_frame_ready(void)
@@ -214,6 +215,7 @@ typedef struct FakeWorld {
     FakeObject* last_action_chain;
     int action_chain_fail;
     uint32_t active_generation;
+    uint32_t marker_reload_during_read;
     int32_t alias_id;
     FakeObject* alias_object;
     int32_t promote_owner_on_lookup_id;
@@ -578,6 +580,11 @@ static int fake_world_get_position(
     position->x = value->position[0];
     position->y = value->position[1];
     position->z = value->position[2];
+    if (world->marker_reload_during_read) {
+        uint32_t generation = world->marker_reload_during_read;
+        world->marker_reload_during_read = 0;
+        fake_change_generation(world, generation);
+    }
     return 1;
 }
 
@@ -1421,6 +1428,83 @@ static int case_world_position_revalidates_handle_and_copies_vector(void)
     dluma_native_gameplay_stop();
     return 1;
 }
+
+static int case_marker_position_exact_name_class_and_copy(void)
+{
+    FakeWorld world;
+    DlumaLua54Vec3 position = {0};
+    DlumaLua54Object object = {0};
+    DlumaLua54Error error;
+    uint32_t i;
+    fake_init_world(&world);
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world,
+        DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 101));
+    fake_error(&error);
+    position.x = -99.0f;
+    CHECK(!dluma_native_gameplay_world_marker_position(
+        101, "DLUMA_LocalA", "", &position, &error));
+    CHECK(fake_streq(error.code, "wrong_thread") && error.retryable && position.x == -99.0f);
+    g_fake_authoritative_frame = 1;
+    for (i = 0; i < 600U; ++i)
+        CHECK(dluma_native_gameplay_world_marker_position(
+            101, "DLUMA_LocalA", "IGSObject", &position, &error));
+    CHECK(position.x == 12.0f && position.y == 12.25f && position.z == 12.5f);
+    CHECK(fake_find(44, 101, "DLUMA_LocalA", "ModelObject", &object, &error));
+    CHECK(object.handle_id == 1U);
+    position.x = -99.0f;
+    CHECK(!dluma_native_gameplay_world_marker_position(101, "dluma_locala", "", &position, &error));
+    CHECK(fake_streq(error.code, "not_found") && position.x == -99.0f);
+    CHECK(!dluma_native_gameplay_world_marker_position(101, "DLUMA_LocalA", "SensorArea", &position, &error));
+    CHECK(fake_streq(error.code, "wrong_object_class") && position.x == -99.0f);
+    world.objects[2].base_class_flags &= ~FAKE_BASE_CONTROL_OBJECT;
+    CHECK(!dluma_native_gameplay_world_marker_position(101, "DLUMA_LocalA", "", &position, &error));
+    CHECK(fake_streq(error.code, "world_position_unavailable") && position.x == -99.0f);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_marker_position_rejects_stale_and_duplicates(void)
+{
+    FakeWorld world;
+    DlumaLua54Vec3 position = {0};
+    DlumaLua54Error error;
+    fake_init_world(&world);
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world,
+        DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 103));
+    position.x = -99.0f;
+    fake_error(&error);
+    g_fake_authoritative_frame = 1;
+    world.marker_reload_during_read = 104;
+    CHECK(!dluma_native_gameplay_world_marker_position(103, "DLUMA_LocalA", "", &position, &error));
+    CHECK(fake_streq(error.code, "stale_map_generation") && position.x == -99.0f && error.retryable);
+    CHECK(!dluma_native_gameplay_world_marker_position(103, "DLUMA_LocalA", "", &position, &error));
+    CHECK(fake_streq(error.code, "stale_map_generation") && position.x == -99.0f);
+    CHECK(!dluma_native_gameplay_world_marker_position(104, "DLUMA_LocalA", "", &position, &error));
+    CHECK(fake_streq(error.code, "world_index_not_ready") && error.retryable && position.x == -99.0f);
+    world.objects[2].position[0] = 42.0f;
+    CHECK(fake_scan_to_terminal());
+    CHECK(dluma_native_gameplay_world_marker_position(104, "DLUMA_LocalA", "ModelObject", &position, &error));
+    CHECK(position.x == 42.0f);
+    world.objects[2].position[0] = 1000001.0f;
+    CHECK(!dluma_native_gameplay_world_marker_position(104,"DLUMA_LocalA","",&position,&error));
+    CHECK(fake_streq(error.code,"world_position_unavailable") && position.x == 42.0f);
+    dluma_native_gameplay_stop();
+
+    fake_init_world(&world);
+    world.objects[3].name = "DLUMA_LocalA";
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world,
+        DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 105));
+    CHECK(!dluma_native_gameplay_world_marker_position(105, "DLUMA_LocalA", "ModelObject", &position, &error));
+    CHECK(fake_streq(error.code, "ambiguous") && position.x == 42.0f);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
 
 static int case_wrong_expected_class(void)
 {
@@ -2787,6 +2871,8 @@ int main(void)
         {"duplicate_exact_names_rejected", case_duplicate_exact_names_rejected},
         {"handle_copies_metadata", case_handle_copies_metadata},
         {"world_position_revalidates_handle_and_copies_vector", case_world_position_revalidates_handle_and_copies_vector},
+        {"marker_position_exact_name_class_and_copy", case_marker_position_exact_name_class_and_copy},
+        {"marker_position_rejects_stale_and_duplicates", case_marker_position_rejects_stale_and_duplicates},
         {"wrong_expected_class", case_wrong_expected_class},
         {"foreign_handle_rejected", case_foreign_handle_rejected},
         {"stale_generation_handle", case_stale_generation_handle},

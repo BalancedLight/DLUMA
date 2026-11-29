@@ -1,0 +1,15 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.named.marker.position",
+  "name": "Named Marker Position",
+  "version": "1.0.0",
+  "description": "Read one authored named marker position per map.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": ["player"],
+  "access": ["game.read", "world.query"],
+  "load_priority": 0
+}
