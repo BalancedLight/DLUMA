@@ -4,7 +4,7 @@
 #include "dlw_native_mods.h"
 #include "dlw_quest_hud.h"
 #include "game/dlw_hud_visibility_service.h"
-#include "game/dlw_player_control_forward.h"
+#include "game/dlw_player_vector_read.h"
 #include "dlw_boss_actions.h"
 
 #include <math.h>
@@ -1241,7 +1241,7 @@ static int dluma_native_capture_player_frame(void* user, DlumaPlayerActorFrame* 
     return dluma_player_actor_binding_current_frame(frame);
 }
 
-static int dluma_native_control_forward_context_current(
+static int dluma_native_player_vector_context_current(
     void* user, uint32_t expected_generation, void* expected_level)
 {
     (void)user;
@@ -1252,33 +1252,62 @@ static int dluma_native_control_forward_context_current(
         dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine);
 }
 
-int dluma_native_gameplay_player_control_forward_supported(void)
+typedef int (*DlumaNativePlayerVectorReader)(void*, void*, DlumaGameVec3*);
+typedef int (*DlumaNativePlayerVectorValidator)(const DlumaGameVec3*);
+
+static int dluma_native_gameplay_player_vector_supported(DlumaNativePlayerVectorReader accessor)
 {
     return g_dluma_native.started && g_dluma_native.production_backend &&
         (g_dluma_native.static_readiness & DLUMA_NATIVE_READY_WORLD_POSITION) &&
         g_dluma_native.backend.user == &g_dluma_native.production &&
         g_dluma_native.backend.control_object_interface == dluma_native_prod_control_object_interface &&
-        g_dluma_native.backend.world_get_forward == dluma_native_prod_world_get_forward &&
+        ((accessor == dluma_native_prod_world_get_position &&
+          g_dluma_native.backend.world_get_position == accessor) ||
+         (accessor == dluma_native_prod_world_get_forward &&
+          g_dluma_native.backend.world_get_forward == accessor)) &&
         dluma_player_actor_binding_frame_ready();
 }
 
-int dluma_native_gameplay_player_control_forward(uint32_t generation, DlumaGameVec3* output)
+static int dluma_native_gameplay_player_vector(uint32_t generation, DlumaGameVec3* output,
+    DlumaNativePlayerVectorReader accessor, DlumaNativePlayerVectorValidator validity)
 {
-    const DlumaPlayerControlForwardBackend backend = {
+    const DlumaPlayerVectorReadBackend backend = {
         NULL, &g_dluma_native.production, dluma_native_capture_player_frame,
-        dluma_native_control_forward_context_current, dluma_native_prod_control_object_interface,
-        dluma_native_prod_world_get_forward
+        dluma_native_player_vector_context_current, dluma_native_prod_control_object_interface,
+        accessor, validity
     };
     DlumaGameVec3 result = {0};
     int ok = 0;
-    if (!output || !dluma_native_gameplay_player_control_forward_supported()) return 0;
+    if (!output || !dluma_native_gameplay_player_vector_supported(accessor)) return 0;
     __try {
-        ok = dluma_player_control_forward_read(&backend, generation,
+        ok = dluma_player_vector_read(&backend, generation,
             (uintptr_t)g_dluma_native.production.gamedll,
             g_dluma_native.production.gamedll_image_size, g_dluma_native.level, &result);
     } __except (1) { ok = 0; }
     if (ok) *output = result;
     return ok;
+}
+
+int dluma_native_gameplay_player_control_forward_supported(void)
+{
+    return dluma_native_gameplay_player_vector_supported(dluma_native_prod_world_get_forward);
+}
+
+int dluma_native_gameplay_player_control_forward(uint32_t generation, DlumaGameVec3* output)
+{
+    return dluma_native_gameplay_player_vector(generation, output,
+        dluma_native_prod_world_get_forward, dluma_player_forward_vector_valid);
+}
+
+int dluma_native_gameplay_player_position_supported(void)
+{
+    return dluma_native_gameplay_player_vector_supported(dluma_native_prod_world_get_position);
+}
+
+int dluma_native_gameplay_player_position(uint32_t generation, DlumaGameVec3* output)
+{
+    return dluma_native_gameplay_player_vector(generation, output,
+        dluma_native_prod_world_get_position, dluma_player_position_vector_valid);
 }
 
 static void* dluma_native_prod_sensor_area_interface(void* user, void* object)

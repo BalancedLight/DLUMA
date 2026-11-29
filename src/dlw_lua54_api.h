@@ -13,6 +13,7 @@ extern "C" {
 #define DLUMA_LUA54_EXPECTED_RELEASE "Lua 5.4.8"
 /* Private helper-to-loader invoke: uint32_t map generation -> DlumaLua54Vec3. */
 #define DLUMA_PRIVATE_LUA_PLAYER_CONTROL_FORWARD 0xFFFF0007U
+#define DLUMA_PRIVATE_LUA_PLAYER_POSITION 0xFFFF0008U
 
 #define DLUMA_LUA54_MAX_ERROR 1024u
 #define DLUMA_LUA54_MAX_EVENT 160u

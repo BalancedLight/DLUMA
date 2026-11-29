@@ -144,6 +144,10 @@ assert.strictEqual(progressSummaries.signature,
 const playerVitals = API.namespaces.player.find(entry => entry.label === 'vitals');
 assert.strictEqual(playerVitals.permission, 'player.read');
 assert.strictEqual(playerVitals.operationId, 'player.vitals');
+const localPlayerPosition = API.namespaces.player.find(entry => entry.label === 'position');
+assert.strictEqual(localPlayerPosition.permission, 'player.read');
+assert.strictEqual(localPlayerPosition.thread, 'game');
+assert.strictEqual(localPlayerPosition.signature, 'dluma.player.position() -> {x, y, z, map_generation}|nil, error?');
 const playerControlForward = API.namespaces.player.find(entry => entry.label === 'control_forward');
 assert.strictEqual(playerControlForward.permission, 'player.read');
 assert.strictEqual(playerControlForward.thread, 'game');

@@ -50,7 +50,8 @@ usable sample (for example an absent map, unavailable Player build, or missing
 permission), not a dead player. The existing individual player-handle methods
 are unchanged. To observe changes across samples, see
 [watching the player's alive state](WATCH_PLAYER_ALIVE.md). For a copied normalized
-world direction from the local control object, see [control forward](PLAYER_CONTROL_FORWARD.md).
+world direction from the local control object, see [control forward](PLAYER_CONTROL_FORWARD.md). To read coordinates without a handle,
+see [local player position](PLAYER_POSITION.md).
 
 ### Player-variable overrides
 

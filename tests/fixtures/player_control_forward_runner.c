@@ -10,6 +10,7 @@ typedef struct TestHost {
     const char* mode;
     unsigned reads, bad_call, errors;
     uint32_t generation;
+    int use_position;
 } TestHost;
 
 static uint64_t no_clock(void* user) { return 0; }
@@ -34,12 +35,13 @@ static int invoke(void* user, uint32_t id, const void* q, uint32_t qn,
     const uint32_t* generation = q;
     DlumaLua54Vec3* out = r;
     ++t->reads;
-    if (id != 0xFFFF0007U || qn != sizeof(*generation) || rn != sizeof(*out) ||
+    if (id != (t->use_position ? 0xFFFF0008U : 0xFFFF0007U) || qn != sizeof(*generation) || rn != sizeof(*out) ||
         !generation || !out || *generation != t->generation || !error ||
         error->struct_size != sizeof(*error)) { t->bad_call=1; return 0; }
     if (!strcmp(t->mode,"retired") || !strcmp(t->mode,"missing")) {
         strcpy(error->code,!strcmp(t->mode,"retired") ?
-            "stale_map_generation" : "player_control_forward_unavailable");
+            "stale_map_generation" : (t->use_position ?
+                "player_position_unavailable" : "player_control_forward_unavailable"));
         error->retryable=1;
         return 0;
     }
@@ -48,8 +50,11 @@ static int invoke(void* user, uint32_t id, const void* q, uint32_t qn,
         return 0;
     }
     out->struct_size = sizeof(*out);
-    out->y = -0.6f;
-    out->z = 0.8f;
+    out->x = t->use_position ? 23.5f : 0.0f;
+    out->y = t->use_position ? -42.0f : -0.6f;
+    out->z = t->use_position ? 5.25f : 0.8f;
+    if (!strcmp(t->mode,"origin")) out->x = out->y = out->z = 0;
+    if (!strcmp(t->mode,"malformed_range")) out->z = -1000001.0f;
     if (!strcmp(t->mode,"malformed_size")) --out->struct_size;
     if (!strcmp(t->mode,"malformed_nan")) out->y = NAN;
     if (!strcmp(t->mode,"malformed_norm")) out->x = 1.0f;
@@ -62,15 +67,17 @@ static int event(const DlumaLua54Api* api, void* script, uint32_t kind, const Te
     e.struct_size=sizeof(e);
     e.kind=kind;
     e.map_generation=t->generation;
-    e.project=t->mode;
+    /* Per-frame fixture context retains the position/direction selector. */
+    e.project=NULL;
     e.map="DemoMap";
     return api->begin_pump(script) && api->dispatch(script,&e)==1;
 }
 
-static int run(const DlumaLua54Api* api, const char* src, size_t length, const char* mode)
+static int run(const DlumaLua54Api* api, const char* src, size_t length, const char* mode, int use_position)
 {
-    TestHost t={mode,0,0,0,17};
+    TestHost t={mode,0,0,0,17,use_position};
     DlumaLua54ScriptConfig c={0};
+    char project[64];
     void* script;
     int ok;
     unsigned reads=strcmp(mode,"denied") && strcmp(mode,"editor") &&
@@ -83,7 +90,8 @@ static int run(const DlumaLua54Api* api, const char* src, size_t length, const c
     c.instruction_limit=200000; c.memory_limit_bytes=512U*1024U; c.wall_clock_limit_ms=100;
     c.id="test.player.control_forward"; c.name="Control forward fixture"; c.version="1.0.0";
     c.permissions="game.read,player.read"; c.file_path="player_control_forward.lua";
-    c.project=mode; c.map=strcmp(mode,"no_map") ? "DemoMap" : ""; c.workshop_id="";
+    snprintf(project,sizeof(project),"%s%s",use_position ? "position__" : "",mode);
+    c.project=project; c.map=strcmp(mode,"no_map") ? "DemoMap" : ""; c.workshop_id="";
     c.loader_version="0.6.0pre"; c.is_editor=!strcmp(mode,"editor"); c.is_player=!c.is_editor;
     c.host_user=&t; c.host.struct_size=sizeof(c.host);
     c.host.clock_ms=no_clock; c.host.log=log_text; c.host.capabilities=no_caps;
@@ -104,7 +112,7 @@ static int run(const DlumaLua54Api* api, const char* src, size_t length, const c
         fprintf(stderr,"%s: reads %u expected %u, errors %u, bad call %u\n",mode,t.reads,reads,t.errors,t.bad_call);
         return 0;
     }
-    printf("PASS %s\n",mode);
+    printf("PASS %s %s\n",use_position ? "position" : "forward",mode);
     return 1;
 }
 
@@ -125,6 +133,9 @@ int main(int argc, char** argv)
     if (length==sizeof(src) || !feof(fixture) || ferror(fixture)) { fclose(fixture); return 2; }
     fclose(fixture);
     for (i=0;i<sizeof(modes)/sizeof(*modes);++i)
-        if (!run(&api,src,length,modes[i])) return 1;
+        if (!run(&api,src,length,modes[i],0)) return 1;
+    for (i=0;i<sizeof(modes)/sizeof(*modes);++i)
+        if (strcmp(modes[i],"malformed_norm") && !run(&api,src,length,modes[i],1)) return 1;
+    if (!run(&api,src,length,"malformed_range",1) || !run(&api,src,length,"origin",1)) return 1;
     return 0;
 }

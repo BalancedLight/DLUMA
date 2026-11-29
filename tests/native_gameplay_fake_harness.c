@@ -1386,6 +1386,8 @@ static int case_world_position_revalidates_handle_and_copies_vector(void)
     memset(&position, 0, sizeof(position));
     position.x = 9.0f;
     CHECK(!dluma_native_gameplay_player_control_forward(70, &position));
+    CHECK(!dluma_native_gameplay_player_position_supported());
+    CHECK(!dluma_native_gameplay_player_position(70, &position));
     CHECK(position.x == 9.0f);
     CHECK(fake_find(44, 70, "DLUMA_LocalA", "ModelObject", &object, &error));
     memset(&position, 0, sizeof(position));

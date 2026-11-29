@@ -2,7 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
-#include "../../src/game/dlw_player_control_forward.h"
+#include "../../src/game/dlw_player_vector_read.h"
 
 typedef struct Fixture {
     DlumaPlayerActorFrame frame;
@@ -53,10 +53,11 @@ static int forward(void* user, void* receiver, DlumaGameVec3* out)
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %u: %s\n",__LINE__,#x); return 1; } } while (0)
 
-int main(void)
+static int check_reader(int position)
 {
     Fixture f = {0};
-    const DlumaPlayerControlForwardBackend b = {&f, &f, capture, current, control, forward};
+    const DlumaPlayerVectorReadBackend b = {&f, &f, capture, current, control, forward,
+        position ? dluma_player_position_vector_valid : dluma_player_forward_vector_valid};
     DlumaGameVec3 result = {0};
     unsigned mode;
     f.frame.gamedll = 1;
@@ -66,52 +67,67 @@ int main(void)
     f.frame.token = 7;
     f.generation = 27;
     f.direction.struct_size = sizeof(f.direction);
-    f.direction.x = 0.6f;
-    f.direction.y = -0.8f;
+    f.direction.x = position ? 23.5f : 0.6f;
+    f.direction.y = position ? -42.0f : -0.8f;
+    f.direction.z = position ? 5.25f : 0.0f;
 
-    CHECK(dluma_player_control_forward_read(&b,27,1,4096,&f.level,&result));
-    CHECK(result.x == 0.6f && result.y == -0.8f && result.z == 0);
+    CHECK(dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
+    CHECK(result.x == f.direction.x && result.y == f.direction.y && result.z == f.direction.z);
     CHECK(f.frames == 2 && f.native_reads == 1 && f.current_calls == 2);
-    puts("PASS validated actor/frame, copied unit vector");
+    printf("PASS %s validated actor/frame and copied vector\n", position ? "position" : "forward");
 
     for (mode=1; mode<=9; ++mode) {
         f.scenario = mode;
         f.generation = 27;
         f.frames = f.native_reads = f.current_calls = 0;
         result.x = 99.0f;
-        CHECK(!dluma_player_control_forward_read(&b,27,1,4096,&f.level,&result));
+        CHECK(!dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
         CHECK(result.x == 99.0f);
         CHECK(f.native_reads == (mode>2 ? 1U : 0U));
-        printf("PASS rejected changed or unavailable context %u\n",mode);
+        printf("PASS %s rejected changed or unavailable context %u\n",position ? "position" : "forward",mode);
     }
     f.scenario = 0;
     f.generation = 27;
     f.frames = f.native_reads = f.current_calls = 0;
-    CHECK(!dluma_player_control_forward_read(&b,28,1,4096,&f.level,&result));
-    CHECK(!dluma_player_control_forward_read(&b,27,2,4096,&f.level,&result));
-    CHECK(!dluma_player_control_forward_read(&b,27,1,8192,&f.level,&result));
-    CHECK(!dluma_player_control_forward_read(&b,27,1,4096,&f.replacement,&result));
+    CHECK(!dluma_player_vector_read(&b,28,1,4096,&f.level,&result));
+    CHECK(!dluma_player_vector_read(&b,27,2,4096,&f.level,&result));
+    CHECK(!dluma_player_vector_read(&b,27,1,8192,&f.level,&result));
+    CHECK(!dluma_player_vector_read(&b,27,1,4096,&f.replacement,&result));
     CHECK(f.native_reads == 0 && result.x == 99.0f);
     puts("PASS rejects stale generation and wrong initial image/level before native read");
 
     f.frame.token = 0;
-    CHECK(!dluma_player_control_forward_read(&b,27,1,4096,&f.level,&result));
+    CHECK(!dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
     CHECK(f.native_reads == 0 && result.x == 99.0f);
     f.frame.token = 7;
     puts("PASS requires authoritative frame token");
 
     f.direction.x = 0;
     f.direction.y = 0;
-    CHECK(!dluma_player_control_forward_read(&b,27,1,4096,&f.level,&result));
+    f.direction.z = 0;
+    if (position) {
+        CHECK(dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
+        CHECK(result.x == 0 && result.y == 0 && result.z == 0);
+        result.x = 99.0f;
+    } else {
+        CHECK(!dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
+    }
     f.direction.x = NAN;
-    CHECK(!dluma_player_control_forward_read(&b,27,1,4096,&f.level,&result));
-    f.direction.x = 1.0f;
+    CHECK(!dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
+    f.direction.x = position ? -1000001.0f : 1.0f;
     f.direction.y = 1.0f;
-    CHECK(!dluma_player_control_forward_read(&b,27,1,4096,&f.level,&result));
+    CHECK(!dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
+    f.direction.x = 1.0f;
     f.direction.y = 0;
     --f.direction.struct_size;
-    CHECK(!dluma_player_control_forward_read(&b,27,1,4096,&f.level,&result));
+    CHECK(!dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
     CHECK(result.x == 99.0f);
-    puts("PASS rejects zero, nonfinite, nonunit and wrong-sized copies");
+    puts(position ? "PASS position accepts origin; rejects range/nonfinite/size" :
+        "PASS forward rejects zero, nonfinite, nonunit and wrong-sized copies");
     return 0;
+}
+
+int main(void)
+{
+    return check_reader(0) || check_reader(1);
 }
