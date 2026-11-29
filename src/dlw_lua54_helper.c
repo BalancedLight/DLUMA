@@ -1,6 +1,7 @@
 #define DLUMA_LUA54_HELPER_BUILD 1
 
 #include "dlw_lua54_api.h"
+#include "game/dlw_audio_positional.h"
 #include "../sdk/c/dluma_api.h"
 
 #include <math.h>
@@ -90,6 +91,7 @@ typedef struct DlumaHelperScript {
     uint32_t map_generation;
     int last_update_pause;
     int map_scope_closed;
+    int positional_audio_owner_retiring;
     int game_timer_context_observed;
     uint32_t game_timer_lifetime;
     uint32_t approved_permissions;
@@ -5554,6 +5556,101 @@ static int dluma_helper_ui_update_subtitle(lua_State* state)
     return 1;
 }
 
+static int dluma_helper_positional_audio_number(lua_State* state,
+    const char* field, float* value)
+{
+    double n;
+    lua_pushstring(state, field);
+    lua_rawget(state, 2);
+    if (lua_type(state, -1) != LUA_TNUMBER) { lua_pop(state, 1); return 0; }
+    n = lua_tonumber(state, -1);
+    lua_pop(state, 1);
+    if (!(n >= -DLUMA_POSITIONAL_AUDIO_COORD_LIMIT && n <= DLUMA_POSITIONAL_AUDIO_COORD_LIMIT))
+        return 0;
+    *value = (float)n;
+    return 1;
+}
+
+static int dluma_helper_audio_play_3d(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaPositionalAudioRequest request = {0};
+    DlumaLua54Error error = {0};
+    uint32_t accepted = 0;
+    size_t length;
+    const char* event;
+    if (lua_gettop(state) > 3 || lua_type(state, 1) != LUA_TSTRING ||
+        lua_type(state, 2) != LUA_TTABLE ||
+        !dluma_helper_positional_audio_number(state, "x", &request.point.x) ||
+        !dluma_helper_positional_audio_number(state, "y", &request.point.y) ||
+        !dluma_helper_positional_audio_number(state, "z", &request.point.z))
+        goto invalid;
+    event = lua_tolstring(state, 1, &length);
+    if (!dluma_positional_audio_name_valid(event, length)) goto invalid;
+    memcpy(request.event, event, length);
+    request.volume = 1.0f;
+    if (!lua_isnoneornil(state, 3)) {
+        if (lua_type(state, 3) != LUA_TTABLE) goto invalid;
+        lua_pushnil(state);
+        while (lua_next(state, 3) != 0) {
+            size_t key_size;
+            const char* key;
+            if (lua_type(state, -2) != LUA_TSTRING) goto invalid;
+            key = lua_tolstring(state, -2, &key_size);
+            if (key_size == 6U && memcmp(key, "volume", 6U) == 0) {
+                double volume;
+                if (lua_type(state, -1) != LUA_TNUMBER) goto invalid;
+                volume = lua_tonumber(state, -1);
+                if (!(volume >= 0.0 && volume <= DLUMA_POSITIONAL_AUDIO_GAIN_LIMIT)) goto invalid;
+                request.volume = (float)volume;
+            } else if (key_size == 3U && memcmp(key, "bus", 3U) == 0) {
+                size_t bus_size = 0;
+                const char* bus = lua_type(state, -1) == LUA_TSTRING
+                    ? lua_tolstring(state, -1, &bus_size) : NULL;
+                if (!bus || bus_size != 8U || memcmp(bus, "authored", 8U) != 0)
+                    return dluma_helper_push_error(state, "unsupported_bus",
+                        "omit bus or use authored; no bus override is supported",
+                        "audio.positional", "audio.play", event, 0);
+            } else goto invalid;
+            lua_pop(state, 1);
+        }
+    }
+    if (!script || !(script->approved_permissions & DLUMA_LUA54_PERMISSION_AUDIO_PLAY))
+        return dluma_helper_push_error(state, "permission_denied", "positional audio requires audio.play",
+            "audio.positional", "audio.play", event, 0);
+    if (script->scope != DLUMA_LUA54_SCOPE_PROJECT && script->scope != DLUMA_LUA54_SCOPE_MAP)
+        return dluma_helper_push_error(state, "scope_denied", "positional audio is for project and map Lua",
+            "audio.positional", "audio.play", event, 0);
+    if (!script->is_player || script->is_editor || !script->host.api_invoke)
+        return dluma_helper_push_error(state, "unsupported_capability",
+            "positional audio requires a compatible qualified Player host",
+            "audio.positional", "audio.play", event, 0);
+    if (!dluma_helper_has_current_map(script) || script->positional_audio_owner_retiring)
+        return dluma_helper_push_error(state, "not_ready", "positional audio needs an active map",
+            "audio.positional", "audio.play", event, 0);
+    request.map_generation = script->map_generation;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, DLUMA_PRIVATE_LUA_AUDIO_PLAY_3D,
+            &request, sizeof(request), &accepted, sizeof(accepted), &error)) {
+        if (!strcmp(error.code, "invalid_argument") && !error.capability[0] && !error.permission[0])
+            return dluma_helper_push_error(state, "unsupported_capability",
+                "this loader does not expose positional audio",
+                "audio.positional", "audio.play", event, 0);
+        return dluma_helper_push_host_error(state, &error, "audio_positional_unavailable",
+            "this Player did not accept positional audio", "audio.positional", "audio.play", event);
+    }
+    if (accepted != 1U)
+        return dluma_helper_push_error(state, "audio_start_unconfirmed",
+            "the backend did not acknowledge a start; do not automatically replay",
+            "audio.positional", "audio.play", event, 0);
+    lua_pushboolean(state, 1);
+    return 1;
+invalid:
+    return dluma_helper_push_error(state, "invalid_argument",
+        "expected a registered cue name, bounded x/y/z, volume 0..2, and optional authored bus",
+        "audio.positional", "audio.play", NULL, 0);
+}
+
 static int dluma_helper_audio_play_radio_dialog(lua_State* state)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
@@ -6717,6 +6814,7 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     dluma_helper_set_stub(state, -1, "stop", script,
         DLUMA_LUA54_CAP_AUDIO_REGISTERED_CUES, DLUMA_LUA54_PERMISSION_AUDIO_PLAY,
         "audio.registered_cues", "audio.play", NULL);
+    dluma_helper_set_function(state, -1, "play_3d", script, dluma_helper_audio_play_3d);
     dluma_helper_set_stub(state, -1, "play_radio_dialog", script,
         DLUMA_LUA54_CAP_AUDIO_RADIO_DIALOG, DLUMA_LUA54_PERMISSION_AUDIO_PLAY,
         "audio.radio_dialog", "audio.play",
@@ -7378,6 +7476,7 @@ static int dluma_helper_dispatch_impl(void* handle, const DlumaLua54Event* event
             event->kind == DLUMA_LUA54_EVENT_MAP_UNLOAD ||
             event->kind == DLUMA_LUA54_EVENT_UNLOAD;
     }
+    if (event->kind == DLUMA_LUA54_EVENT_UNLOAD) script->positional_audio_owner_retiring = 1;
     if (event->project) dluma_helper_copy(script->project, sizeof(script->project), event->project);
     if (event->map) dluma_helper_copy(script->map, sizeof(script->map), event->map);
     script->map_generation = event->map_generation;

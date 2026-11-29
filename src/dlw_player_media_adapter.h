@@ -3,6 +3,7 @@
 
 #include "dlw_common.h"
 #include "dlw_companion_archive.h"
+#include "game/dlw_audio_positional.h"
 #include "../sdk/c/dluma_api.h"
 
 #define DLUMA_PLAYER_MEDIA_CAP_VEHICLE_STATE 0x00000001U
@@ -30,6 +31,10 @@
 #define DLUMA_MEDIA_PREPARED_FINGERPRINT_CAPACITY 65U
 
 typedef uint64_t DlumaMediaToken;
+
+/* Game-frame-only stock one-shot. No native handle leaves this call. */
+DlumaPositionalAudioStatus dluma_player_media_adapter_play_3d(
+    const DlumaPositionalAudioRequest* request);
 
 typedef struct DlumaVehicleAdapterState {
     unsigned int size;

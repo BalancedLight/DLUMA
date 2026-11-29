@@ -75,6 +75,12 @@ invalidates prior handles; reacquire the local player before applying new values
 
 [Choose project callbacks at random game-time intervals](PERIODIC_CHOICE.md)
 
+## Positional one-shots
+
+Use [positional audio](POSITIONAL_AUDIO.md) for a loaded stock or Workshop
+cue at a fixed world point. It does not open a companion bank or expose a
+playback handle.
+
 ## Companion audio
 
 [Play and stop exact cue instances](AUDIO_CUE_INSTANCES.md)

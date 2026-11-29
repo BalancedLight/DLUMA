@@ -71,6 +71,7 @@
 #define DLUMA_DL_LOAD_WAVE_BANK_RVA 0x000FA3B0UL
 #define DLUMA_DL_LOAD_WAVE_BANK_CALL_RVA 0x000FA44DUL
 #define DLUMA_DL_SOUND_BANK_LOAD_RVA 0x00100920UL
+#define DLUMA_DL_PLAY_SOUND_3D_RVA 0x0027B2B0UL
 #define DLUMA_DL_PLAY_WAVE_2D_RVA 0x0027C890UL
 #define DLUMA_DL_STOP_WAVE_RVA 0x0027D7C0UL
 #define DLUMA_DL_IS_WAVE_PLAYING_RVA 0x0027DA30UL
@@ -4171,6 +4172,52 @@ int dluma_player_actor_binding_current_frame(DlumaPlayerActorFrame* output)
     frame.gamedll_size = profile->gamedll_size;
     *output = frame;
     return 1;
+}
+
+/* Exact DevTools Player: reuse the qualified stock fixed-world IGSObject
+ * dispatch, the validated local actor frame, and the live audio singleton.
+ * This does not keep an emitter or sound handle after the frame. */
+DlumaPositionalAudioStatus dluma_player_media_adapter_play_3d(
+    const DlumaPositionalAudioRequest* request)
+{
+    static const char name[] =
+        "?PlaySound3D@IGSObject@@QEAAHAEBV?$string_base@D@ttl@@AEBVvec3@@_NMMMI@Z";
+    static const BYTE prefix[] = {
+        0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x48,
+        0x89,0x70,0x10,0x48,0x89,0x78,0x18,0x55
+    };
+    DlumaPlayerMediaPlayerProfile* profile = &g_dluma_player_media_player;
+    DlumaPlayerActorFrame frame = {0}, current = {0};
+    void* function = 0;
+    void* audio = 0;
+    DlumaPlayerVitalsSnapshot vitals = {0};
+    volatile int entered = 0;
+    DlumaPositionalAudioStatus status = DLUMA_POSITIONAL_AUDIO_NOT_READY;
+    if (!dluma_positional_audio_request_valid(request))
+        return DLUMA_POSITIONAL_AUDIO_INVALID;
+    if (g_dluma.stop_requested ||
+        !dluma_player_actor_binding_current_frame(&frame)) return status;
+    __try {
+        if (!dluma_player_media_engine_export(profile, name,
+                DLUMA_DL_PLAY_SOUND_3D_RVA, prefix, sizeof(prefix), &function) ||
+            !dluma_player_media_validate_audio_object(profile, &audio) ||
+            !dluma_player_actor_binding_read_vitals(&vitals) || !vitals.alive ||
+            !dluma_player_actor_binding_current_frame(&current) ||
+            current.token != frame.token || current.player != frame.player ||
+            current.level != frame.level || g_dluma.stop_requested)
+            __leave;
+        entered = 1;
+        status = dluma_positional_audio_submit(request,
+            (BYTE*)current.player + DLUMA_DL_PLAYERDI_ACTOR_SUBOBJECT_OFFSET,
+            (DlumaPositionalAudioPlayFn)function);
+    } __except (1) {
+        status = entered ? DLUMA_POSITIONAL_AUDIO_UNCONFIRMED :
+            DLUMA_POSITIONAL_AUDIO_NOT_READY;
+    }
+    /* IGSObject dispatch resolves the name and copies XYZ for an
+     * engine-owned, non-looping cue. No retries, start queue or private
+     * persistent engine pointer/handle survives this frame. */
+    return status;
 }
 
 /* CBC7 Player evidence: original leaf/factory d5894c4a..., controller

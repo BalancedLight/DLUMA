@@ -144,6 +144,10 @@ assert.strictEqual(progressSummaries.signature,
 const playerVitals = API.namespaces.player.find(entry => entry.label === 'vitals');
 assert.strictEqual(playerVitals.permission, 'player.read');
 assert.strictEqual(playerVitals.operationId, 'player.vitals');
+const positionalAudio = API.namespaces.audio.find(entry => entry.label === 'play_3d');
+assert.strictEqual(positionalAudio.permission, 'audio.play');
+assert.strictEqual(positionalAudio.thread, 'game');
+assert.strictEqual(positionalAudio.capability, 'audio.positional');
 const markerPosition = API.namespaces.world.find(entry => entry.label === 'marker_position');
 assert.strictEqual(markerPosition.permission, 'world.query');
 assert.strictEqual(markerPosition.thread, 'game');

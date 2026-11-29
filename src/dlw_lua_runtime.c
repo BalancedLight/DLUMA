@@ -18,6 +18,7 @@
 #include "dlw_native_mod_config.h"
 #include "dlw_lua54_api.h"
 #include "dlw_native_gameplay.h"
+#include "dlw_player_media_adapter.h"
 #include "dlw_boss_actions.h"
 #include "dlw_native_mods.h"
 #include "dlw_quest_phase_player.h"
@@ -3108,6 +3109,62 @@ static int dluma_lua_runtime_marker_terminated(const char* value, size_t max)
     return 0;
 }
 
+static int dluma_lua_runtime_positional_audio(
+    const DlumaLuaRuntimeSlot* slot, const DlumaPositionalAudioRequest* request,
+    uint32_t* accepted, DlumaLua54Error* error)
+{
+    const char* code = "audio_not_ready";
+    const char* message = "positional audio needs an active qualified Player frame";
+    int retryable = 0;
+    DlumaPositionalAudioStatus status;
+    *accepted = 0;
+    if (!(slot->approved_permissions & DLUMA_LUA54_PERMISSION_AUDIO_PLAY)) {
+        code = "permission_denied"; message = "positional audio requires audio.play";
+    } else if (slot->metadata.scope != DLUMA_LUA_SCOPE_PROJECT &&
+               slot->metadata.scope != DLUMA_LUA_SCOPE_MAP) {
+        code = "scope_denied"; message = "positional audio is for project and map Lua";
+    } else if (!dluma_positional_audio_request_valid(request)) {
+        code = "invalid_argument"; message = "invalid copied positional audio request";
+    } else if (!g_dluma_lua_runtime.current_map[0] || slot->map_unload_sent ||
+               slot->unload_sent || slot->teardown_pending || g_dluma.stop_requested ||
+               g_dluma_lua_project_exit_gate ||
+               dluma_atomic_compare_exchange(&g_dluma_map_exit_active, 0, 0)) {
+        code = "not_ready"; message = "positional audio cannot start during map retirement";
+    } else if (request->map_generation != slot->api_owner.map_generation ||
+               request->map_generation != g_dluma_lua_runtime.map_generation) {
+        code = "stale_map_generation"; message = "positional audio map generation changed";
+    } else if (!slot->api_owner.game_thread_id ||
+               slot->api_owner.game_thread_id != GetCurrentThreadId() ||
+               !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine)) {
+        code = "wrong_thread"; message = "positional audio requires the game frame";
+        retryable = 1;
+    } else {
+        status = dluma_player_media_adapter_play_3d(request);
+        switch (status) {
+        case DLUMA_POSITIONAL_AUDIO_ACCEPTED:
+            *accepted = 1U;
+            return 1;
+        case DLUMA_POSITIONAL_AUDIO_INVALID:
+            code = "invalid_argument"; message = "invalid copied positional audio request";
+            break;
+        case DLUMA_POSITIONAL_AUDIO_CUE_UNAVAILABLE:
+            code = "audio_cue_unavailable";
+            message = "stock playback returned no accepted handle; check the cue and loaded map banks";
+            break;
+        case DLUMA_POSITIONAL_AUDIO_UNCONFIRMED:
+            code = "audio_start_unconfirmed";
+            message = "stock dispatch was entered; do not automatically replay this cue";
+            break;
+        default:
+            retryable = 1;
+            break;
+        }
+    }
+    dluma_lua_runtime_host_error(error, code, message, "audio.positional", "audio.play", "");
+    if (error && error->struct_size >= sizeof(*error)) error->retryable = retryable ? 1U : 0U;
+    return 0;
+}
+
 static int dluma_lua_runtime_api_invoke(
     void* host_user,
     uint32_t operation_id,
@@ -3122,6 +3179,14 @@ static int dluma_lua_runtime_api_invoke(
     const char* capability = "";
     const char* permission = "";
     if (!dluma_lua_runtime_host_slot(host_user, &slot, error)) return 0;
+    if (operation_id == DLUMA_PRIVATE_LUA_AUDIO_PLAY_3D) {
+        if (!request || request_size != sizeof(DlumaPositionalAudioRequest) ||
+            !result || result_size != sizeof(uint32_t))
+            return dluma_lua_runtime_api_status(DLUMA_STATUS_INVALID_ARGUMENT,
+                error, "audio.positional", "audio.play", "");
+        return dluma_lua_runtime_positional_audio(slot,
+            (const DlumaPositionalAudioRequest*)request, (uint32_t*)result, error);
+    }
     if (operation_id == DLUMA_PRIVATE_LUA_WORLD_MARKER_POSITION) {
         const DlumaLua54MarkerPositionRequest* marker = request;
         if (!marker || request_size != sizeof(*marker) ||
