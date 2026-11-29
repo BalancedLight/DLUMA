@@ -3019,6 +3019,53 @@ static int dluma_lua_runtime_capability_query(
     return 1;
 }
 
+static int dluma_lua_runtime_control_forward_map_current(
+    const DlumaLuaRuntimeSlot* slot, uint32_t generation)
+{
+    return slot->api_owner.state == DLUMA_MOD_OWNER_ACTIVE &&
+        generation && generation == slot->api_owner.map_generation &&
+        generation == g_dluma_lua_runtime.map_generation && g_dluma_lua_runtime.current_map[0] &&
+        !dluma_atomic_compare_exchange(&g_dluma_map_exit_active, 0, 0) && !g_dluma.stop_requested;
+}
+
+static int dluma_lua_runtime_player_control_forward(
+    const DlumaLuaRuntimeSlot* slot, uint32_t generation,
+    DlumaLua54Vec3* output, DlumaLua54Error* error)
+{
+    DlumaLua54Vec3 value = {0};
+    const char* code;
+    const char* message;
+    int retryable = 0;
+    if (!(slot->approved_permissions & DLUMA_LUA54_PERMISSION_PLAYER_READ)) {
+        code = "permission_denied";
+        message = "local player control direction requires player.read";
+    } else if (!dluma_lua_runtime_control_forward_map_current(slot, generation)) {
+        code = "stale_map_generation";
+        message = "local player control direction requires the current map";
+        retryable = 1;
+    } else if (!dluma_native_gameplay_player_control_forward_supported()) {
+        code = "unsupported_capability";
+        message = "local player control direction requires the validated Player and forward adapters";
+    } else {
+        const int copied = dluma_native_gameplay_player_control_forward(generation, &value);
+        if (!dluma_lua_runtime_control_forward_map_current(slot, generation)) {
+            code = "stale_map_generation";
+            message = "map changed during the control direction read";
+            retryable = 1;
+        } else if (!copied) {
+            code = "player_control_forward_unavailable";
+            message = "local player control direction requires a current authoritative Player frame";
+            retryable = 1;
+        } else {
+            *output = value;
+            return 1;
+        }
+    }
+    dluma_lua_runtime_host_error(error, code, message, "player.control_forward", "player.read", "");
+    if (error && error->struct_size >= sizeof(*error) && retryable) error->retryable = 1U;
+    return 0;
+}
+
 static int dluma_lua_runtime_api_invoke(
     void* host_user,
     uint32_t operation_id,
@@ -3033,6 +3080,14 @@ static int dluma_lua_runtime_api_invoke(
     const char* capability = "";
     const char* permission = "";
     if (!dluma_lua_runtime_host_slot(host_user, &slot, error)) return 0;
+    if (operation_id == DLUMA_PRIVATE_LUA_PLAYER_CONTROL_FORWARD) {
+        if (!request || request_size != sizeof(uint32_t) ||
+            !result || result_size != sizeof(DlumaLua54Vec3))
+            return dluma_lua_runtime_api_status(DLUMA_STATUS_INVALID_ARGUMENT,
+                error, "player.control_forward", "player.read", "");
+        return dluma_lua_runtime_player_control_forward(slot, *(const uint32_t*)request,
+            (DlumaLua54Vec3*)result, error);
+    }
     status = dluma_api_runtime_invoke(
         &slot->api_runtime,
         operation_id,

@@ -121,6 +121,9 @@ typedef struct DlumaNativeGameplayBackend {
 } DlumaNativeGameplayBackend;
 
 int dluma_native_gameplay_start(void);
+/* Exact Player, qualified IControlObject adapter, current frame only. */
+int dluma_native_gameplay_player_control_forward_supported(void);
+int dluma_native_gameplay_player_control_forward(uint32_t generation, DlumaGameVec3* output);
 int dluma_native_gameplay_start_with_backend(
     const DlumaNativeGameplayBackend* backend);
 void dluma_native_gameplay_quiesce(void);

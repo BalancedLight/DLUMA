@@ -115,6 +115,9 @@ const API = {
         player: [
             operation('player.local', 'dluma.player.local_player() -> player|nil, error?'),
             operation('player.vitals', 'dluma.player.vitals() -> {health, max_health, alive, map_generation}|nil, error?'),
+            api('control_forward', 'dluma.player.control_forward() -> {x, y, z, map_generation}|nil, error?',
+                'Copies the local Player control object’s normalized world forward vector. Not body facing, camera look, or weapon aim.',
+                { permission: 'player.read', thread: 'game', status: 'gated' }),
             operation('player.variable_names', 'dluma.player.variable_names() -> string[]|nil, error?'),
             operation('player.vehicle_state', 'dluma.player.vehicle_state() -> vehicle_state|nil, error?'),
         ],

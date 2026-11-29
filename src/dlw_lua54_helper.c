@@ -4480,6 +4480,58 @@ static int dluma_helper_player_vitals(lua_State* state)
     return 1;
 }
 
+static int dluma_helper_player_control_forward(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaLua54Vec3 value = {0};
+    DlumaLua54Error error = {0};
+    uint32_t generation;
+    uint32_t lifetime;
+    double squared;
+    if (lua_gettop(state))
+        return dluma_helper_push_error(state, "invalid_argument",
+            "player.control_forward takes no arguments", "player.control_forward", "player.read", NULL, 0);
+    if (!script) return dluma_helper_public_api_unavailable(state, "player.control_forward", "player.read");
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_PLAYER_READ,
+            "player.control_forward", "player.read")) return 2;
+    if (!script->is_player || script->is_editor)
+        return dluma_helper_push_error(state, "unsupported_capability",
+            "control direction requires a supported Player build", "player.control_forward", "player.read", NULL, 0);
+    if (!script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, "player.control_forward", "player.read");
+    if (!dluma_helper_has_current_map(script))
+        return dluma_helper_push_error(state, "not_ready", "control direction requires an active map",
+            "player.control_forward", "player.read", NULL, 1);
+    generation = script->map_generation;
+    lifetime = script->game_timer_lifetime;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, DLUMA_PRIVATE_LUA_PLAYER_CONTROL_FORWARD,
+            &generation, sizeof(generation), &value, sizeof(value), &error)) {
+        /* An older loader understands the unchanged helper ABI but not this operation. */
+        if (!strcmp(error.code, "invalid_argument") && !error.capability[0] && !error.permission[0])
+            return dluma_helper_push_error(state, "unsupported_capability",
+                "this loader does not expose the control direction adapter",
+                "player.control_forward", "player.read", NULL, 0);
+        return dluma_helper_push_host_error(state, &error, "player_control_forward_unavailable",
+            "no validated control direction sample", "player.control_forward", "player.read", NULL);
+    }
+    if (!dluma_helper_has_current_map(script) || generation != script->map_generation ||
+        lifetime != script->game_timer_lifetime)
+        return dluma_helper_push_error(state, "stale_map_generation", "map changed during the direction read",
+            "player.control_forward", "player.read", NULL, 1);
+    squared = (double)value.x * value.x + (double)value.y * value.y + (double)value.z * value.z;
+    if (value.struct_size != sizeof(value) || !(squared >= 0.999 && squared <= 1.001))
+        return dluma_helper_push_error(state, "invalid_host_result", "invalid copied control direction",
+            "player.control_forward", "player.read", NULL, 0);
+    lua_createtable(state, 0, 4);
+    lua_pushnumber(state, value.x); lua_setfield(state, -2, "x");
+    lua_pushnumber(state, value.y); lua_setfield(state, -2, "y");
+    lua_pushnumber(state, value.z); lua_setfield(state, -2, "z");
+    lua_pushinteger(state, generation); lua_setfield(state, -2, "map_generation");
+    dluma_helper_make_readonly(state);
+    return 1;
+}
+
 static int dluma_helper_player_vehicle_state(lua_State* state)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
@@ -6538,6 +6590,7 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
         state, -1, "vehicle_state", script,
         dluma_helper_player_vehicle_state);
     dluma_helper_set_function(state, -1, "vitals", script, dluma_helper_player_vitals);
+    dluma_helper_set_function(state, -1, "control_forward", script, dluma_helper_player_control_forward);
     dluma_helper_set_function(state, -1, "list_appearances", script, dluma_helper_player_list_appearances);
     dluma_helper_set_function(state, -1, "get_appearance", script, dluma_helper_player_get_appearance);
     dluma_helper_set_function(state, -1, "set_appearance", script, dluma_helper_player_set_appearance);

@@ -1,5 +1,6 @@
 #include "../src/dlw_common.h"
 #include "../src/dlw_native_gameplay.h"
+#include "../src/bindings/dlw_player_actor_binding.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -41,6 +42,25 @@
  * bridge has its own copied-ABI contract tests and deliberately remains
  * unavailable without the exact Player PE. */
 static int g_fake_hud_available;
+
+/* The general world fixture has no authoritative Player frame. Its fake
+ * objects must not qualify the production-only local control direction. */
+int dluma_engine_game_frame_dispatch_active_on_current_thread(const DlumaEngineState* state)
+{
+    (void)state;
+    return 0;
+}
+
+int dluma_player_actor_binding_frame_ready(void)
+{
+    return 0;
+}
+
+int dluma_player_actor_binding_current_frame(DlumaPlayerActorFrame* output)
+{
+    (void)output;
+    return 0;
+}
 
 int dluma_quest_hud_is_available(void)
 {
@@ -1362,6 +1382,11 @@ static int case_world_position_revalidates_handle_and_copies_vector(void)
     CHECK(dluma_native_gameplay_supported_capabilities() &
           DLUMA_LUA54_CAP_WORLD_POSITION);
     CHECK(dluma_native_gameplay_capabilities() & DLUMA_LUA54_CAP_WORLD_POSITION);
+    CHECK(!dluma_native_gameplay_player_control_forward_supported());
+    memset(&position, 0, sizeof(position));
+    position.x = 9.0f;
+    CHECK(!dluma_native_gameplay_player_control_forward(70, &position));
+    CHECK(position.x == 9.0f);
     CHECK(fake_find(44, 70, "DLUMA_LocalA", "ModelObject", &object, &error));
     memset(&position, 0, sizeof(position));
     fake_error(&error);

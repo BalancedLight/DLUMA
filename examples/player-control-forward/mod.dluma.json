@@ -1,0 +1,15 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.player.control.forward",
+  "name": "Local Player Control Direction",
+  "version": "1.0.0",
+  "description": "Log one copied control forward vector per map.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": ["player"],
+  "access": ["game.read", "player.read"],
+  "load_priority": 0
+}

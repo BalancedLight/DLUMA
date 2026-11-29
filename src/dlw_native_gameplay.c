@@ -4,6 +4,7 @@
 #include "dlw_native_mods.h"
 #include "dlw_quest_hud.h"
 #include "game/dlw_hud_visibility_service.h"
+#include "game/dlw_player_control_forward.h"
 #include "dlw_boss_actions.h"
 
 #include <math.h>
@@ -1232,6 +1233,52 @@ static int dluma_native_prod_world_get_forward(
     forward->y = raw.y / length;
     forward->z = raw.z / length;
     return 1;
+}
+
+static int dluma_native_capture_player_frame(void* user, DlumaPlayerActorFrame* frame)
+{
+    (void)user;
+    return dluma_player_actor_binding_current_frame(frame);
+}
+
+static int dluma_native_control_forward_context_current(
+    void* user, uint32_t expected_generation, void* expected_level)
+{
+    (void)user;
+    return g_dluma_native.started && g_dluma_native.production_backend &&
+        !dluma_atomic_compare_exchange(&g_dluma_native.stopping, 0, 0) &&
+        !g_dluma.stop_requested && g_dluma_native.generation == expected_generation &&
+        g_dluma_native.level == expected_level && g_dluma_native.map[0] &&
+        dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine);
+}
+
+int dluma_native_gameplay_player_control_forward_supported(void)
+{
+    return g_dluma_native.started && g_dluma_native.production_backend &&
+        (g_dluma_native.static_readiness & DLUMA_NATIVE_READY_WORLD_POSITION) &&
+        g_dluma_native.backend.user == &g_dluma_native.production &&
+        g_dluma_native.backend.control_object_interface == dluma_native_prod_control_object_interface &&
+        g_dluma_native.backend.world_get_forward == dluma_native_prod_world_get_forward &&
+        dluma_player_actor_binding_frame_ready();
+}
+
+int dluma_native_gameplay_player_control_forward(uint32_t generation, DlumaGameVec3* output)
+{
+    const DlumaPlayerControlForwardBackend backend = {
+        NULL, &g_dluma_native.production, dluma_native_capture_player_frame,
+        dluma_native_control_forward_context_current, dluma_native_prod_control_object_interface,
+        dluma_native_prod_world_get_forward
+    };
+    DlumaGameVec3 result = {0};
+    int ok = 0;
+    if (!output || !dluma_native_gameplay_player_control_forward_supported()) return 0;
+    __try {
+        ok = dluma_player_control_forward_read(&backend, generation,
+            (uintptr_t)g_dluma_native.production.gamedll,
+            g_dluma_native.production.gamedll_image_size, g_dluma_native.level, &result);
+    } __except (1) { ok = 0; }
+    if (ok) *output = result;
+    return ok;
 }
 
 static void* dluma_native_prod_sensor_area_interface(void* user, void* object)

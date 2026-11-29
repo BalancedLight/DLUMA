@@ -49,7 +49,8 @@ the game can report `false` while health is above zero. `nil, err` means no
 usable sample (for example an absent map, unavailable Player build, or missing
 permission), not a dead player. The existing individual player-handle methods
 are unchanged. To observe changes across samples, see
-[watching the player's alive state](WATCH_PLAYER_ALIVE.md).
+[watching the player's alive state](WATCH_PLAYER_ALIVE.md). For a copied normalized
+world direction from the local control object, see [control forward](PLAYER_CONTROL_FORWARD.md).
 
 ### Player-variable overrides
 
