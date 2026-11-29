@@ -39,4 +39,6 @@ named model object, two deliberate duplicates with different classes,
 and a same-name map reload. Check the returned XYZ against the authored
 object and verify the old map generation is no longer current.
 
+For a player-relative distance or arrival, see [marker recipes](PLAYER_MARKER_DISTANCE.md).
+
 Run the compiled Windows fixtures with `tests\run_world_marker_position_offline.bat`.

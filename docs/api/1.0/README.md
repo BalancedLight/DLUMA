@@ -53,6 +53,7 @@ are unchanged. To observe changes across samples, see
 world direction from the local control object, see [control forward](PLAYER_CONTROL_FORWARD.md). To read coordinates without a handle,
 see [local player position](PLAYER_POSITION.md). To read an authored object's
 coordinates by exact name, see [named marker position](WORLD_MARKER_POSITION.md).
+For distance, nearest choice and arrival, see [marker recipes](PLAYER_MARKER_DISTANCE.md).
 
 ### Player-variable overrides
 

@@ -15,13 +15,13 @@ mod:on_map_load(function()
         elseif err then
             dluma.log("info", "Control direction not sampled: " .. err.code)
         end
-        sampler:cancel()
+        dluma.timer.cancel(sampler)
         sampler = nil
     end)
     if not sampler then dluma.log("info", "Control direction timer unavailable: " .. problem.code) end
 end)
 
 mod:on_map_unload(function()
-    if sampler then sampler:cancel(); sampler = nil end
+    if sampler then dluma.timer.cancel(sampler); sampler = nil end
 end)
 return mod
