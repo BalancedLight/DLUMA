@@ -686,6 +686,62 @@ function xui.replace_document(screen, original, replacement)
   if name~='hud' and name~='hud.xui' then return error_of('unsupported_capability','No document replacement backend for this screen','hud.document','ui.overlay',screen) end
   return hud.swap_document(original,replacement)
 end
+-- Round up fractional milliseconds without losing an exact interval to
+-- double rounding in the game timer's seconds-to-milliseconds conversion.
+local function game_delay_at_least(seconds)
+  local ms=math.floor(seconds*1000)
+  if ms/1000<seconds then ms=ms+1 end
+  return ms==86400000 and 86400 or (ms+0.25)/1000
+end
+
+-- Admit a leading edge immediately; the timer only reopens the gate.
+function std.cooldown_game(seconds,callback)
+  local function failure(code,message)
+    return error_of(code,message,'core.timers','game.read')
+  end
+  if not finite(seconds) or seconds<0.01 or seconds>86400 or type(callback)~='function' then
+    return failure('invalid_cooldown','expected 0.01..86400 seconds and a callback')
+  end
+  local scope=dluma.script_scope()
+  if scope~='project' and scope~='map' then
+    return failure('scope_denied','cooldown_game requires project or map Lua')
+  end
+  local map_api,timer=dluma.map,dluma.timer
+  if not (map_api and type(map_api.current)=='function' and type(map_api.is_current)=='function'
+      and timer and type(timer.after_game)=='function' and type(readiness_generation)=='function') then
+    return failure('unsupported_capability','cooldown_game requires map identity and pause-aware timers')
+  end
+  local snapshot,issue=map_api.current()
+  if not snapshot then return nil,issue end
+  local _,lifetime=readiness_generation()
+  if not lifetime then
+    return failure('unsupported_capability','cooldown_game requires a map timer lifetime')
+  end
+  local delay=game_delay_at_least(seconds)
+  local cooling=false
+  return {trigger=function(_,...)
+    local _,active_lifetime=readiness_generation()
+    local current,problem=map_api.is_current(snapshot)
+    if problem then return nil,problem end
+    if not current or active_lifetime~=lifetime then
+      return failure('stale_map_generation','this cooldown belongs to an earlier map load; create a new handle')
+    end
+    if cooling then return false end
+    -- Reserve a single timer before author code. Permission, quota failure,
+    -- and synchronous reentrant calls must not run a second effect.
+    local token,err=timer.after_game(delay,function() cooling=false end)
+    if not token then return nil,err end
+    cooling=true
+    local ok,result,callback_issue=pcall(callback,...)
+    if ok and not ((result==nil or result==false) and callback_issue~=nil) then return true end
+    if ok and type(callback_issue)=='table' and type(callback_issue.code)=='string' then
+      return nil,callback_issue
+    end
+    local message=not ok and type(result)=='string' and result:sub(1,512) or 'cooldown callback failed'
+    return failure('cooldown_callback_failed',message)
+  end}
+end
+
 -- One queued callback per burst, bound to the current map and its game clock.
 function std.debounce_game(seconds,callback,on_error)
   local function failure(code,message)
@@ -706,11 +762,7 @@ function std.debounce_game(seconds,callback,on_error)
   end
   local snapshot,issue=map_api.current()
   if not snapshot then return nil,issue end
-  -- Round up fractional milliseconds without losing exact intervals to
-  -- double rounding in the game timer's seconds-to-milliseconds conversion.
-  local ms=math.floor(seconds*1000)
-  if ms/1000<seconds then ms=ms+1 end
-  local delay=ms==86400000 and 86400 or (ms+0.25)/1000
+  local delay=game_delay_at_least(seconds)
   local token,retired
   local function cancel()
     if not token then return false end

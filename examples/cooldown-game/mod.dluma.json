@@ -1,0 +1,19 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.cooldown.game",
+  "name": "Map Game-Time Cooldown Example",
+  "version": "1.0.0",
+  "description": "Log an eligible F8 press and drop repeats until an active-time cooldown elapses.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": [
+    "player"
+  ],
+  "access": [
+    "game.read"
+  ],
+  "load_priority": 0
+}

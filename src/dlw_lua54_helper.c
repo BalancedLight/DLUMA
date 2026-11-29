@@ -91,6 +91,7 @@ typedef struct DlumaHelperScript {
     int last_update_pause;
     int map_scope_closed;
     int game_timer_context_observed;
+    uint32_t game_timer_lifetime;
     uint32_t approved_permissions;
     uint32_t capabilities;
     uint64_t owner_id;
@@ -2407,10 +2408,12 @@ static int dluma_helper_has_current_map(const DlumaHelperScript* script)
 static int dluma_helper_readiness_generation(lua_State* state)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
-    if (dluma_helper_has_current_map(script))
+    if (dluma_helper_has_current_map(script)) {
         lua_pushinteger(state, (lua_Integer)script->map_generation);
-    else
-        lua_pushnil(state);
+        lua_pushinteger(state, (lua_Integer)script->game_timer_lifetime);
+        return 2;
+    }
+    lua_pushnil(state);
     return 1;
 }
 
@@ -7037,6 +7040,7 @@ static void* dluma_helper_create_script(const DlumaLua54ScriptConfig* config)
     }
     script->scope = config->scope;
     script->map_generation = config->map_generation;
+    script->game_timer_lifetime = 1U;
     script->owner_id = config->owner_id;
     script->approved_permissions = config->approved_permissions;
     script->capabilities = config->capabilities | DLUMA_LUA54_CAP_LUA_RUNTIME;
@@ -7225,8 +7229,12 @@ static int dluma_helper_dispatch_impl(void* handle, const DlumaLua54Event* event
             script->map[0] && event->map && event->project;
         script->game_timer_context_observed = 1;
         script->last_update_pause = DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN;
-        if (!initial_announcement)
+        if (!initial_announcement) {
             dluma_helper_retire_game_timers(script);
+            /* The helper also accepts hosts which reannounce the same numeric
+             * map generation. Drain idle Lua timer handles at the same edge. */
+            if (++script->game_timer_lifetime == 0U) ++script->game_timer_lifetime;
+        }
         script->map_scope_closed =
             event->kind == DLUMA_LUA54_EVENT_MAP_UNLOAD ||
             event->kind == DLUMA_LUA54_EVENT_UNLOAD;

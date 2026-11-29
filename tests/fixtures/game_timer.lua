@@ -1,5 +1,103 @@
 local mod=dluma.mod()
 local mode=dluma.current_project()
+if mode:sub(1,9)=='cooldown_' then
+    local cooldown=dluma.std.cooldown_game
+    assert(type(cooldown)=='function','missing cooldown_game helper')
+    local ran,other=0,0
+    local handle
+    local function reject(code,value,err)
+        assert(value==nil and err and err.code==code,
+               'expected '..code..', got '..tostring(err and err.code))
+    end
+    local function hit() ran=ran+1 end
+    local function never() error('rejected cooldown ran') end
+    if mode=='cooldown_edge' then
+        handle=assert(cooldown(0.2,function(...)
+            local values=table.pack(...)
+            assert(values.n==4 and values[1]=='event' and values[2]==nil and values[3]==false and values[4]==nil)
+            hit()
+            assert(handle:trigger('reentrant')==false)
+        end))
+        assert(handle:trigger('event',nil,false,nil) and ran==1)
+        assert(handle:trigger('discard')==false and ran==1)
+        mod:on_key('117',function() assert(handle:trigger('still cooling')==false and ran==1) end)
+        mod:on_key('118',function()
+            assert(ran==1,'queued callback ran')
+            assert(handle:trigger('event',nil,false,nil) and ran==2)
+        end)
+    elseif mode=='cooldown_pause' then
+        handle=assert(cooldown(0.2,hit))
+        assert(handle:trigger() and ran==1)
+        mod:on_key('117',function() assert(handle:trigger()==false and ran==1) end)
+        mod:on_key('118',function()
+            assert(ran==1,'pause replayed work')
+            assert(handle:trigger() and ran==2)
+        end)
+    elseif mode=='cooldown_reload' then
+        local pending,idle
+        mod:on_map_load(function(ctx)
+            if not pending then
+                pending=assert(cooldown(0.05,hit))
+                idle=assert(cooldown(0.05,never))
+                assert(pending:trigger() and ran==1)
+            else
+                assert(ctx.map=='DemoMap' and ctx.map_generation==17)
+                reject('stale_map_generation',pending:trigger())
+                reject('stale_map_generation',idle:trigger())
+                handle=assert(cooldown(0.05,hit))
+                assert(handle:trigger() and ran==2)
+            end
+        end)
+        mod:on_map_unload(function()
+            reject('stale_map_generation',pending:trigger())
+            -- Do not touch idle here: it still must reject on a later load.
+        end)
+    elseif mode=='cooldown_unload' then
+        handle=assert(cooldown(0.01,hit))
+        assert(handle:trigger() and ran==1)
+        mod:on_unload(function()
+            reject('stale_map_generation',handle:trigger())
+        end)
+    elseif mode=='cooldown_faults' then
+        local authored={code='fixture_refused',message='effect was not applied'}
+        handle=assert(cooldown(0.05,function(value)
+            hit()
+            if value=='throw' then error('fixture fault') end
+            if value=='author' then return false,authored end
+        end))
+        local value,err=handle:trigger('throw')
+        reject('cooldown_callback_failed',value,err)
+        assert(err.message:find('fixture fault',1,true) and handle:trigger('not eligible')==false)
+        assert(dluma.timer.every_game(0.05,function() other=other+1 end))
+        mod:on_key('117',function()
+            local accepted,problem=handle:trigger('author')
+            assert(accepted==nil and problem==authored and handle:trigger()==false)
+        end)
+        mod:on_key('118',function() assert(handle:trigger('recover')) end)
+    elseif mode=='cooldown_denied' then
+        handle=assert(cooldown(0.05,never))
+        reject('permission_denied',handle:trigger())
+    elseif mode=='cooldown_quota' then
+        handle=assert(cooldown(0.05,hit))
+        local wall=assert(dluma.timer.after(30,never))
+        reject('timer_limit',handle:trigger())
+        assert(ran==0 and dluma.timer.cancel(wall))
+        assert(handle:trigger() and ran==1 and handle:trigger()==false)
+    elseif mode=='cooldown_invalid' then
+        for _,t in ipairs({math.huge,0/0,0.009,86401,'1'}) do
+            reject('invalid_cooldown',cooldown(t,never))
+        end
+        reject('invalid_cooldown',cooldown(1,nil))
+    end
+    mod:on_key('119',function()
+        local expected={cooldown_edge=2,cooldown_pause=2,cooldown_reload=2,
+                        cooldown_unload=1,cooldown_faults=3,cooldown_quota=1}
+        assert(ran==(expected[mode] or 0),mode..': '..ran)
+        if mode=='cooldown_faults' then assert(other==3) end
+        dluma.log('info','fixture-ok')
+    end)
+    return mod
+end
 if mode:sub(1,9)=='debounce_' then
     local debounce=dluma.std.debounce_game
     assert(type(debounce)=='function','missing debounce_game helper')

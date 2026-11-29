@@ -72,10 +72,11 @@ static void* create_script(const DlumaLua54Api* api,Fixture* f,uint64_t owner_id
     c.scope=(!strcmp(mode,"lifecycle") || !strcmp(mode,"chooser_global"))
         ? DLUMA_LUA54_SCOPE_GLOBAL : DLUMA_LUA54_SCOPE_PROJECT;
     c.max_timers=(!strcmp(mode,"chooser_cancel") || !strcmp(mode,"chooser_rearm_limit") ||
-        !strcmp(mode,"chooser_quota") || !strcmp(mode,"debounce_latest")) ? 1 :
-        (!strcmp(mode,"quota") || !strcmp(mode,"lifecycle") || !strcmp(mode,"debounce_faults")) ? 2 : 32;
+        !strcmp(mode,"chooser_quota") || !strcmp(mode,"debounce_latest") || !strcmp(mode,"cooldown_quota")) ? 1 :
+        (!strcmp(mode,"quota") || !strcmp(mode,"lifecycle") || !strcmp(mode,"debounce_faults") || !strcmp(mode,"cooldown_faults")) ? 2 : 32;
     c.map_generation=f->generation;
-    c.approved_permissions=(!strcmp(mode,"blocked") || !strcmp(mode,"chooser_denied") || !strcmp(mode,"debounce_denied"))
+    c.approved_permissions=(!strcmp(mode,"blocked") || !strcmp(mode,"chooser_denied") || !strcmp(mode,"debounce_denied") ||
+        !strcmp(mode,"cooldown_denied"))
         ? 0 : DLUMA_LUA54_PERMISSION_GAME_READ;
     c.capabilities=caps(NULL);
     c.owner_id=owner_id;
@@ -192,6 +193,24 @@ static int run(const DlumaLua54Api* api,const char* source,size_t length,const c
         f.map="";
         f.generation=0;
         EVENT(DLUMA_LUA54_EVENT_MAP_UNLOAD); KEY("117");
+    } else if (!strcmp(mode,"cooldown_edge")) {
+        TICK(running); TICK(running); KEY("117");
+        TICK(running); KEY("118"); TICK(running); TICK(running); TICK(running);
+    } else if (!strcmp(mode,"cooldown_pause")) {
+        TICK(running); TICK(running); TICK(paused);
+        UPDATE(paused,50000,50.0); TICK(unknown);
+        TICK(running); KEY("117"); TICK(running); KEY("118");
+        TICK(running); TICK(running); TICK(running);
+    } else if (!strcmp(mode,"cooldown_reload")) {
+        EVENT(DLUMA_LUA54_EVENT_MAP_LOAD); TICK(running);
+        EVENT(DLUMA_LUA54_EVENT_MAP_UNLOAD);
+        EVENT(DLUMA_LUA54_EVENT_MAP_LOAD);
+        TICK(running); TICK(running);
+    } else if (!strcmp(mode,"cooldown_unload")) {
+        TICK(running); EVENT(DLUMA_LUA54_EVENT_UNLOAD); TICK(running); TICK(running);
+    } else if (!strcmp(mode,"cooldown_faults")) {
+        TICK(running); TICK(running); KEY("117");
+        TICK(running); KEY("118"); TICK(running);
     } else if (!strcmp(mode,"debounce_latest")) {
         TICK(running); TICK(running); KEY("117");
         TICK(running); KEY("118"); TICK(running); TICK(running);
@@ -236,7 +255,8 @@ static int run(const DlumaLua54Api* api,const char* source,size_t length,const c
                strcmp(mode,"chooser_invalid") && strcmp(mode,"chooser_denied") &&
                strcmp(mode,"chooser_quota") && strcmp(mode,"chooser_no_map") &&
                strcmp(mode,"chooser_global") && strcmp(mode,"chooser_editor") &&
-               strcmp(mode,"debounce_denied") && strcmp(mode,"debounce_invalid")) {
+               strcmp(mode,"debounce_denied") && strcmp(mode,"debounce_invalid") &&
+               strcmp(mode,"cooldown_denied") && strcmp(mode,"cooldown_invalid") && strcmp(mode,"cooldown_quota")) {
         CHECK(0);
     }
     KEY("119");
@@ -305,7 +325,8 @@ int main(int argc,char** argv)
         "chooser_invalid", "chooser_denied", "chooser_quota", "chooser_no_map",
         "chooser_global", "chooser_editor", "debounce_latest", "debounce_pause", "debounce_cancel",
         "debounce_reload", "debounce_reload_same_generation", "debounce_unload", "debounce_faults",
-        "debounce_invalid", "debounce_denied"
+        "debounce_invalid", "debounce_denied", "cooldown_edge", "cooldown_pause",
+        "cooldown_reload", "cooldown_unload", "cooldown_faults", "cooldown_invalid", "cooldown_denied", "cooldown_quota"
     };
     FILE* fixture;
     char source[32768];
