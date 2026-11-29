@@ -122,6 +122,9 @@ assert.strictEqual(
 assert.strictEqual(
     API.namespaces.std.find(entry => entry.label === 'player_within_marker').signature,
     'dluma.std.player_within_marker(name, radius, vertical_tolerance[, expected_class]) -> boolean|nil, error?');
+const playerAliveWatch = API.namespaces.std.find(entry => entry.label === 'watch_player_alive');
+assert.deepStrictEqual(playerAliveWatch.access, ['game.read', 'player.read']);
+assert.strictEqual(playerAliveWatch.permission, 'player.read');
 assert.strictEqual(
     API.namespaces.std.find(entry => entry.label === 'cooldown_game').permission,
     'game.read');

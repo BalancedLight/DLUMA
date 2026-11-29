@@ -7,15 +7,26 @@
 
 extern int DLUMA_Lua54_GetApi(uint32_t, DlumaLua54Api*, uint32_t);
 
+enum { unknown=0, running=1, paused=2 };
+enum { living, dead, unavailable, terminal };
+
 typedef struct TestHost {
     const char* mode;
-    unsigned reads, bad_call;
+    unsigned reads, bad_call, complete, errors;
+    uint64_t now;
+    uint32_t generation;
+    int observation;
 } TestHost;
 
-static uint64_t clock_ms(void* user) { return 1000U; }
+static uint64_t clock_ms(void* user) { return ((TestHost*)user)->now; }
 static void log_text(void* user, const char* level, const char* message)
 {
-    if (!strcmp(level, "error")) fprintf(stderr, "%s\n", message);
+    TestHost* host = user;
+    if (!strcmp(level, "error")) {
+        fprintf(stderr, "%s\n", message);
+        ++host->errors;
+    }
+    if (!strcmp(message,"fixture-ok")) ++host->complete;
 }
 static uint32_t caps(void* user) { return DLUMA_LUA54_CAP_PLAYER_VITALS; }
 static int no_cap(void* user, uint32_t id, uint32_t* configured, uint32_t* ready,
@@ -59,7 +70,16 @@ static int read_vitals(void* user, uint32_t id, const void* q, uint32_t qn,
     result->health = 75.5F;
     result->max_health = 140.0F;
     result->alive = 1U;
-    result->map_generation = 17U;
+    result->map_generation = host->generation;
+    if (host->observation == unavailable || host->observation == terminal) {
+        strcpy(error->code,host->observation == unavailable ? "unsupported_capability" : "script_owner_inactive");
+        error->retryable = host->observation == unavailable ? 1U : 0U;
+        return 0;
+    }
+    if (host->observation == dead) {
+        result->health = 10.0F; /* Stock alive can be false with positive health. */
+        result->alive = 0U;
+    }
     if (!strcmp(host->mode, "acting_dead")) {
         result->health = 10.0F;
         result->alive = 0U;
@@ -80,9 +100,90 @@ static int read_vitals(void* user, uint32_t id, const void* q, uint32_t qn,
     return 1;
 }
 
+static int event(const DlumaLua54Api* api, void* script, TestHost* host,
+    uint32_t kind, int state, const char* name, unsigned elapsed)
+{
+    DlumaLua54Event e = {0};
+    host->now += elapsed;
+    e.struct_size = sizeof(e);
+    e.kind = kind;
+    e.map_generation = host->generation;
+    e.project = host->mode;
+    e.map = "DemoMap";
+    e.name = name;
+    e.state = state;
+    e.number = elapsed/1000.0;
+    if (!api->begin_pump(script)) return -1;
+    return api->dispatch(script,&e);
+}
+
+static unsigned run_watch(const DlumaLua54Api* api, void* script, TestHost* host)
+{
+    const char* mode = host->mode;
+    unsigned expected = 0;
+#define CHECK(x) do { if (!(x)) { fprintf(stderr,"%s: %s\n",mode,#x); return 0xFFFFFFFFU; } } while (0)
+#define EVENT(k) CHECK(event(api,script,host,(k),0,NULL,0)>=0)
+#define STEP(s,ms) CHECK(event(api,script,host,DLUMA_LUA54_EVENT_UPDATE,(s),NULL,(ms))>=0)
+#define TICK() STEP(running,100)
+#define KEY(k) CHECK(event(api,script,host,DLUMA_LUA54_EVENT_KEY,1,(k),0)==1)
+    EVENT(DLUMA_LUA54_EVENT_MAP_LOAD);
+    if (!strcmp(mode,"watch_edges")) {
+        TICK(); TICK();
+        host->observation=dead; TICK(); TICK();
+        host->observation=living; TICK();
+        expected=4;
+    } else if (!strcmp(mode,"watch_gap")) {
+        host->observation=unavailable; TICK(); TICK();
+        host->observation=dead; TICK();
+        host->observation=unavailable; TICK();
+        host->observation=living; TICK(); /* Fresh baseline, not recovery edge. */
+        host->observation=dead; TICK();
+        host->observation=unavailable; TICK();
+        host->observation=dead; TICK();
+        host->observation=living; TICK();
+        expected=8;
+    } else if (!strcmp(mode,"watch_pause")) {
+        TICK(); TICK();
+        host->observation=dead;
+        STEP(paused,100); STEP(paused,50000); STEP(unknown,50000);
+        TICK(); KEY("117"); TICK();
+        expected=2;
+    } else if (!strcmp(mode,"watch_reload")) {
+        TICK(); TICK(); host->observation=dead; TICK();
+        EVENT(DLUMA_LUA54_EVENT_MAP_UNLOAD); TICK(); TICK();
+        ++host->generation;
+        host->observation=living; EVENT(DLUMA_LUA54_EVENT_MAP_LOAD);
+        TICK(); TICK(); host->observation=dead; TICK();
+        expected=4;
+    } else if (!strcmp(mode,"watch_unload")) {
+        TICK(); TICK(); EVENT(DLUMA_LUA54_EVENT_UNLOAD);
+        host->observation=dead; TICK(); TICK();
+        expected=1;
+    } else if (!strcmp(mode,"watch_cancel") || !strcmp(mode,"watch_fault") || !strcmp(mode,"watch_return")) {
+        TICK(); TICK(); host->observation=dead; TICK();
+        host->observation=living; TICK(); TICK();
+        expected=2;
+    } else if (!strcmp(mode,"watch_terminal") || !strcmp(mode,"watch_denied")) {
+        host->observation=terminal;
+        TICK(); TICK(); TICK(); TICK();
+        expected=!strcmp(mode,"watch_terminal") ? 1U : 0U;
+    } else {
+        TICK(); TICK();
+    }
+    KEY("119");
+    CHECK(host->complete==1U);
+    return expected;
+#undef KEY
+#undef TICK
+#undef STEP
+#undef EVENT
+#undef CHECK
+}
+
 static int run(const DlumaLua54Api* api, const char* source, size_t length, const char* mode)
 {
-    TestHost host = {mode, 0, 0};
+    TestHost host = {mode, 0, 0, 0, 0, 1000U, 17U, living};
+    int watch = !strncmp(mode,"watch_",6);
     DlumaLua54ScriptConfig c = {0};
     unsigned reads = strcmp(mode, "denied") && strcmp(mode, "editor") && strcmp(mode, "no_map");
     void* script;
@@ -90,7 +191,10 @@ static int run(const DlumaLua54Api* api, const char* source, size_t length, cons
     c.struct_size = sizeof(c);
     c.scope = DLUMA_LUA54_SCOPE_MAP;
     c.map_generation = 17U;
-    c.approved_permissions = strcmp(mode, "denied") ? DLUMA_LUA54_PERMISSION_PLAYER_READ : 0U;
+    c.approved_permissions = strcmp(mode, "denied") && strcmp(mode,"watch_denied")
+        ? DLUMA_LUA54_PERMISSION_PLAYER_READ : 0U;
+    if (watch && strcmp(mode,"watch_timer_denied"))
+        c.approved_permissions |= DLUMA_LUA54_PERMISSION_GAME_READ;
     c.capabilities = caps(NULL);
     c.owner_id = 123U;
     c.source_fingerprint = 456U;
@@ -100,7 +204,7 @@ static int run(const DlumaLua54Api* api, const char* source, size_t length, cons
     c.id = "test.player.vitals";
     c.name = "Player vitals snapshot regression";
     c.version = "1.0.0";
-    c.permissions = "player.read";
+    c.permissions = watch ? "game.read,player.read" : "player.read";
     c.file_path = "player_vitals_snapshot.lua";
     c.project = mode;
     c.map = strcmp(mode, "no_map") ? "DemoMap" : "";
@@ -121,8 +225,9 @@ static int run(const DlumaLua54Api* api, const char* source, size_t length, cons
     script = api->create_script(&c);
     if (!script) return 0;
     ok = api->load_script(script, source, length);
+    if (ok && watch) reads = run_watch(api,script,&host);
     api->destroy_script(script);
-    if (!ok || host.bad_call || host.reads != reads) {
+    if (!ok || host.bad_call || host.errors || host.reads != reads) {
         fprintf(stderr, "%s: reads %u, expected %u\n", mode, host.reads, reads);
         return 0;
     }
@@ -134,11 +239,13 @@ int main(int argc, char** argv)
 {
     static const char* const modes[] = {
         "alive", "acting_dead", "zero", "denied", "legacy", "unsupported", "editor", "no_map",
-        "stale", "stale_owner_map", "retired", "invalid_bool", "invalid_health", "invalid_max", "invalid_size"
+        "stale", "stale_owner_map", "retired", "invalid_bool", "invalid_health", "invalid_max", "invalid_size",
+        "watch_edges", "watch_gap", "watch_pause", "watch_reload", "watch_unload", "watch_cancel", "watch_fault",
+        "watch_return", "watch_terminal", "watch_denied", "watch_timer_denied", "watch_invalid"
     };
     DlumaLua54Api api = {0};
     FILE* fixture;
-    char source[4096];
+    char source[16384];
     size_t length, i;
     int ok;
     if (argc != 2 || !DLUMA_Lua54_GetApi(DLUMA_LUA54_ABI_VERSION, &api, sizeof(api))) return 2;

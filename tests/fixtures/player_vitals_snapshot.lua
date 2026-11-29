@@ -1,5 +1,76 @@
 local mod = dluma.mod()
 local mode = dluma.current_project()
+if mode:sub(1,6)=='watch_' then
+    local watch=dluma.std.watch_player_alive
+    assert(type(watch)=='function','missing watch_player_alive helper')
+    local edges,errors,ticks='',0,0
+    local handle
+    local function error_is(code,value,problem)
+        assert(value==nil and problem and problem.code==code,
+            'expected '..code..', got '..tostring(problem and problem.code))
+    end
+    local function never() error('unexpected player-life transition') end
+    local function bind(generation)
+        handle=assert(watch{
+            interval=0.1,
+            on_change=function(sample,previous)
+                assert(sample.map_generation==generation and type(previous)=='boolean' and previous~=sample.alive)
+                assert(sample.max_health==140 and (sample.alive or sample.health==10))
+                edges=edges..(sample.alive and 'A' or 'D')
+                if mode=='watch_cancel' then
+                    assert(handle:cancel() and not handle:cancel())
+                elseif mode=='watch_fault' then
+                    error('fixture edge fault')
+                elseif mode=='watch_return' then
+                    return nil,{code='edge_rejected'}
+                end
+                sample.alive=not sample.alive -- Detached; cannot corrupt the next baseline.
+            end,
+            on_error=function(problem)
+                assert(not handle:cancel(),'only the failed watcher stops')
+                local expected={
+                    watch_fault='player_alive_callback_failed',watch_return='edge_rejected',
+                    watch_terminal='script_owner_inactive',watch_denied='permission_denied',
+                }
+                assert(problem.code==expected[mode],problem.code)
+                if mode=='watch_fault' then assert(problem.message:find('fixture edge fault',1,true)) end
+                errors=errors+1
+            end
+        })
+    end
+    if mode=='watch_invalid' then
+        for _,opts in ipairs({
+            false,{}, {on_change=false}, {on_change=never,on_error=false},
+            {on_change=never,interval=0.09}, {on_change=never,interval=5.01},
+            {on_change=never,interval=0/0}, {on_change=never,unknown=true},
+        }) do error_is('invalid_player_alive_watch',watch(opts)) end
+    elseif mode=='watch_timer_denied' then
+        error_is('permission_denied',watch{on_change=never})
+    elseif mode=='watch_reload' then
+        mod:on_map_load(function(ctx) bind(ctx.map_generation) end)
+        mod:on_map_unload(function() assert(not handle:cancel()) end)
+    else
+        bind(17)
+        if mode=='watch_unload' then
+            mod:on_unload(function() assert(not handle:cancel()) end)
+        elseif mode=='watch_pause' then
+            mod:on_key('117',function() assert(edges=='','watch sampled during pause or caught up on resume') end)
+        elseif mode=='watch_fault' or mode=='watch_return' then
+            assert(dluma.timer.every_game(0.1,function() ticks=ticks+1 end))
+        end
+    end
+    mod:on_key('119',function()
+        local expected={watch_edges='DA',watch_gap='DA',watch_reload='DD',
+                        watch_pause='D',watch_cancel='D',watch_fault='D',watch_return='D'}
+        assert(edges==(expected[mode] or ''),mode..' edges: '..edges)
+        local failing={watch_fault=true,watch_return=true,watch_terminal=true,watch_denied=true}
+        assert(errors==(failing[mode] and 1 or 0))
+        if mode=='watch_fault' or mode=='watch_return' then assert(ticks==4) end
+        dluma.log('info','fixture-ok')
+    end)
+    return mod
+end
+
 local function read_error(code, retryable)
     local result, err = dluma.player.vitals()
     assert(result == nil and err and err.code == code and err.retryable == retryable)

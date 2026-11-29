@@ -302,6 +302,9 @@ API.namespaces.std.push(api('watch_marker_range', 'dluma.std.watch_marker_range(
     'Watches player entry and exit around an exact marker with independent enter/exit X/Z and Y tolerances. Requires game.read, player.read and world.query.',
     { parameters: ['options: {name, enter_radius, exit_radius, enter_vertical_tolerance, exit_vertical_tolerance, [interval], [on_enter], [on_exit], [expected_class], [on_error]}'], capability: 'world.position', permission: 'world.query', thread: 'game' }));
 
+API.namespaces.std.push(api('watch_player_alive', 'dluma.std.watch_player_alive(options) -> handle|nil, error?',
+    'Observes alive changes in consecutive valid local player samples on one map. Requires game.read and player.read.',
+    { parameters: ['options: {on_change, [interval], [on_error]}'], permission: 'player.read', access: ['game.read', 'player.read'] }));
 API.namespaces.std.push(api('cooldown_game', 'dluma.std.cooldown_game(seconds, callback) -> handle|nil, error?',
     'Runs the first trigger immediately and drops repeats until a map game-time interval elapses. Use handle:trigger(...).',
     { parameters: ['seconds: number', 'callback: function'], permission: 'game.read' }));

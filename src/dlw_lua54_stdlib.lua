@@ -742,6 +742,79 @@ function std.cooldown_game(seconds,callback)
   end}
 end
 
+-- Report edges only across consecutive confirmed stock alive samples.
+function std.watch_player_alive(options)
+  local function failure(code,message)
+    return error_of(code,message,'player.vitals','player.read')
+  end
+  local function invalid()
+    return failure('invalid_player_alive_watch','expected an on_change callback, optional on_error and a 0.1..5 second interval')
+  end
+  if type(options)~='table' then return invalid() end
+  for key in next,options do
+    if key~='interval' and key~='on_change' and key~='on_error' then return invalid() end
+  end
+  local interval,on_change,on_error=options.interval,options.on_change,options.on_error
+  if interval==nil then interval=0.2 end
+  if not finite(interval) or interval<0.1 or interval>5 or type(on_change)~='function'
+     or (on_error~=nil and type(on_error)~='function') then return invalid() end
+  local scope=dluma.script_scope()
+  if scope~='map' and scope~='project' then
+    return failure('scope_denied','watch_player_alive requires project or map Lua')
+  end
+  local map_api,player_api,timer=dluma.map,dluma.player,dluma.timer
+  if not (map_api and type(map_api.current)=='function' and type(map_api.is_current)=='function'
+      and player_api and type(player_api.vitals)=='function' and timer
+      and type(timer.every_game)=='function' and type(timer.cancel)=='function') then
+    return failure('unsupported_capability','watch_player_alive requires map identity, vitals and pause-aware timers')
+  end
+  local map,issue=map_api.current()
+  if not map then return nil,issue end
+  local token,previous
+  local function cancel()
+    if not token then return false end
+    local pending=token
+    token,previous=nil,nil
+    return timer.cancel(pending)
+  end
+  local function fail(problem)
+    cancel()
+    if on_error and pcall(on_error,problem) then return end
+    local code=type(problem.code)=='string' and problem.code:sub(1,80):gsub('%c',' ') or 'player_alive_watch_failed'
+    dluma.log('warn','watch_player_alive: '..code..(on_error and ' (error reporter failed)' or ''))
+  end
+  token,issue=timer.every_game(game_delay_at_least(interval),function()
+    if not token then return end
+    if map_api.is_current(map)~=true then cancel(); return end
+    local sample,problem=player_api.vitals()
+    if map_api.is_current(map)~=true then cancel(); return end
+    if sample==nil then
+      previous=nil -- First valid sample after a gap can be a new spawn.
+      if type(problem)=='table' and not problem.retryable then fail(problem) end
+      return
+    end
+    if type(sample)~='table' or type(sample.alive)~='boolean' then
+      local _,err=failure('invalid_host_result','the player vitals sample has no valid alive state')
+      fail(err)
+      return
+    end
+    if sample.map_generation~=map.map_generation then previous=nil; return end
+    local before=previous
+    previous=sample.alive
+    if before==nil or previous==before then return end
+    local ok,value,callback_problem=pcall(on_change,sample,before)
+    if ok and not ((value==nil or value==false) and callback_problem~=nil) then return end
+    if not ok or type(callback_problem)~='table' or type(callback_problem.code)~='string' then
+      local message=not ok and type(value)=='string' and value:sub(1,512) or 'player alive callback failed'
+      local _,err=failure('player_alive_callback_failed',message)
+      callback_problem=err
+    end
+    fail(callback_problem)
+  end)
+  if not token then return nil,issue end
+  return {cancel=cancel}
+end
+
 -- One queued callback per burst, bound to the current map and its game clock.
 function std.debounce_game(seconds,callback,on_error)
   local function failure(code,message)
