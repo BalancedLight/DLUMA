@@ -45,6 +45,8 @@ or copied points are not treated as missing positions.
 This Lua helper uses [`dluma.map.current` and `dluma.map.is_current`](MAP_CONTEXT.md)
 for lifecycle, and the integrated [player](PLAYER_POSITION.md) and
 [named marker](WORLD_MARKER_POSITION.md) readers. For a distance or nearest
-marker with those readers, see [marker recipes](PLAYER_MARKER_DISTANCE.md). A preview without either position
+marker with those readers, see [marker recipes](PLAYER_MARKER_DISTANCE.md).
+For a one-shot observation of arrival after a stock portal, see
+[Await marker arrival](AWAIT_MARKER_ARRIVAL.md). A preview without either position
 reader reports `unsupported_capability`. The compiled offline tests use
 controlled position samples and do not qualify the Windows game bindings.

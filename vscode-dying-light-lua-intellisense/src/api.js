@@ -331,6 +331,10 @@ const API = {
     },
 };
 
+API.namespaces.std.push(api('await_marker_arrival', 'dluma.std.await_marker_arrival(options) -> attempt|nil, error?',
+    'Verifies one same-floor arrival from an outside baseline with a pause-aware deadline. Requires game.read, player.read and world.query. Never teleports.',
+    { parameters: ['options: table'], capability: 'world.position', permission: 'world.query', thread: 'game' }));
+
 API.namespaces.std.push(api('watch_marker_range', 'dluma.std.watch_marker_range(options) -> handle|nil, error?',
     'Watches player entry and exit around an exact marker with independent enter/exit X/Z and Y tolerances. Requires game.read, player.read and world.query.',
     { parameters: ['options: {name, enter_radius, exit_radius, enter_vertical_tolerance, exit_vertical_tolerance, [interval], [on_enter], [on_exit], [expected_class], [on_error]}'], capability: 'world.position', permission: 'world.query', thread: 'game' }));

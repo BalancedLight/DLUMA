@@ -13,6 +13,7 @@ typedef struct TestHost {
     float player_x, player_y;
     unsigned player_reads, marker_reads, forward_reads, errors, bad_call;
     unsigned enters, exits, nearest_example, arrival_example, single_example;
+    unsigned marker_fault, arrival_events, arrival_warnings, arrival_ok;
 } TestHost;
 
 typedef struct Case {
@@ -31,6 +32,9 @@ static void log_text(void* user, const char* level, const char* message)
     if (!strcmp(message,"edge:exit")) ++t->exits;
     if (!strcmp(message,"Nearest marker: BridgeCheckpoint (2.00 world units)")) ++t->nearest_example;
     if (!strcmp(message,"Arrived at BridgeCheckpoint")) ++t->arrival_example;
+    if (!strncmp(message,"arrival-result:",15)) ++t->arrival_events;
+    if (!strncmp(message,"await_marker_arrival callback failed",36)) ++t->arrival_warnings;
+    if (!strcmp(message,"arrival-fixture-ok")) ++t->arrival_ok;
     if (!strcmp(message,"Local player position: 2.00 0.00 0.00 (map 17)") ||
         !strcmp(message,"Finale arrival: 0.00 0.00 0.00") ||
         !strcmp(message,"Control forward: 0.000 0.000 1.000 (map 17)")) ++t->single_example;
@@ -80,6 +84,8 @@ static int invoke(void* user, uint32_t id, const void* q, uint32_t qn,
         if (!strcmp(t->mode,"ambiguity")) return fail(error,"ambiguous",0);
         if (!strcmp(t->mode,"index_wait")) return fail(error,"world_index_not_ready",1);
         if (!strcmp(t->mode,"stale")) return fail(error,"stale_map_generation",1);
+        if (t->marker_fault==1) return fail(error,"not_found",1);
+        if (t->marker_fault==2) return fail(error,"wrong_object_class",0);
         if (!strcmp(req->exact_name,"Missing")) return fail(error,"not_found",1);
         if (!strcmp(req->exact_name,"ArrivalNear")) {
             out->x=3; out->y=4; out->z=12;
@@ -112,6 +118,7 @@ static int event(const DlumaLua54Api* api, void* script, TestHost* t, uint32_t k
     e.map="SameNameMap";
     e.number=elapsed/1000.0;
     e.state=state;
+    if (kind==DLUMA_LUA54_EVENT_KEY) e.name="119";
     return api->begin_pump(script) && api->dispatch(script,&e)>=0;
 }
 
@@ -152,6 +159,76 @@ static int check_watch(const DlumaLua54Api* api, void* script, TestHost* t)
 #undef EVENT
 }
 
+static int check_arrival(const DlumaLua54Api* api, void* script, TestHost* t)
+{
+    const char* mode=t->mode;
+    unsigned before;
+#define EVENT(k) do { if (!event(api,script,t,(k),0,0)) return 0; } while (0)
+#define TICK(state, ms) do { if (!event(api,script,t,DLUMA_LUA54_EVENT_UPDATE,(state),(ms))) return 0; } while (0)
+    t->player_x=strcmp(mode,"arrival_inside") ? 8.0f : 0.0f;
+    if (!strcmp(mode,"arrival_initial_missing")) t->marker_fault=1;
+    EVENT(DLUMA_LUA54_EVENT_MAP_LOAD);
+    if (!strcmp(mode,"arrival_cancelled")) {
+        EVENT(DLUMA_LUA54_EVENT_KEY);
+        t->player_x=0;
+    } else if (!strcmp(mode,"arrival_success")) {
+        t->player_x=0; t->player_y=3;
+        TICK(running,100); TICK(running,100);
+        if (t->arrival_events || t->marker_reads!=2) return 0;
+        before=t->marker_reads;
+        t->player_x=2; t->player_y=1; /* Both arrival boundaries are inclusive. */
+        TICK(paused,10000); TICK(pause_unknown,10000);
+        if (t->marker_reads!=before || t->arrival_events) return 0;
+        TICK(running,100);
+        if (t->marker_reads!=before || t->arrival_events) return 0;
+        t->marker_fault=1;
+        TICK(running,100);
+        if (t->arrival_events || t->marker_reads!=before+1) return 0;
+        t->marker_fault=0;
+        TICK(running,100);
+        if (t->arrival_events!=1) return 0;
+    } else if (!strcmp(mode,"arrival_timeout") || !strcmp(mode,"arrival_deadline") ||
+               !strcmp(mode,"arrival_unavailable")) {
+        t->player_x=0; t->player_y=3;
+        if (!strcmp(mode,"arrival_unavailable")) t->marker_fault=1;
+        TICK(running,100); TICK(running,200);
+        if (t->arrival_events || t->marker_reads!=2) return 0;
+        if (!strcmp(mode,"arrival_deadline")) t->player_y=0;
+        TICK(running,100);
+        if (t->arrival_events!=1) return 0;
+    } else if (!strcmp(mode,"arrival_failed")) {
+        t->marker_fault=2;
+        TICK(running,100); TICK(running,200);
+        if (t->arrival_events!=1) return 0;
+    } else if (!strcmp(mode,"arrival_same_tick") || !strcmp(mode,"arrival_callback_error")) {
+        t->player_x=0;
+        TICK(running,100); TICK(running,200);
+        if (t->arrival_events!=1) return 0;
+    } else if (!strcmp(mode,"arrival_reload") || !strcmp(mode,"arrival_same_generation")) {
+        unsigned generation=t->generation;
+        TICK(running,100);
+        EVENT(DLUMA_LUA54_EVENT_MAP_UNLOAD);
+        t->player_x=0;
+        TICK(running,250); TICK(running,250); TICK(running,250);
+        if (t->arrival_events || t->marker_reads!=1) return 0;
+        t->generation=generation+(unsigned)!strcmp(mode,"arrival_reload");
+        t->player_x=8;
+        EVENT(DLUMA_LUA54_EVENT_MAP_LOAD);
+        t->player_x=0;
+        TICK(running,100); TICK(running,200);
+        if (t->arrival_events!=1) return 0;
+    }
+    before=t->marker_reads;
+    TICK(running,250); TICK(running,250); TICK(running,250); TICK(running,250);
+    if (before!=t->marker_reads) return 0;
+    EVENT(DLUMA_LUA54_EVENT_KEY);
+    if (!strcmp(mode,"arrival_cancelled")) return t->arrival_ok==2 && !t->arrival_warnings;
+    return t->arrival_ok==1 &&
+        t->arrival_warnings==(unsigned)(!strcmp(mode,"arrival_callback_error"));
+#undef TICK
+#undef EVENT
+}
+
 static int run(const DlumaLua54Api* api, const char* src, size_t length, const Case* sample)
 {
     TestHost t={0};
@@ -163,7 +240,8 @@ static int run(const DlumaLua54Api* api, const char* src, size_t length, const C
     c.struct_size=sizeof(c);
     c.scope=DLUMA_LUA54_SCOPE_PROJECT;
     c.map_generation=t.generation;
-    c.approved_permissions=DLUMA_LUA54_PERMISSION_GAME_READ;
+    if (strcmp(mode,"arrival_game_denied")) c.approved_permissions=DLUMA_LUA54_PERMISSION_GAME_READ;
+    if (!strcmp(mode,"arrival_quota")) c.max_timers=1;
     if (strcmp(mode,"denied_player")) c.approved_permissions|=DLUMA_LUA54_PERMISSION_PLAYER_READ;
     if (strcmp(mode,"denied_world")) c.approved_permissions|=DLUMA_LUA54_PERMISSION_WORLD_QUERY;
     c.owner_id=5; c.source_fingerprint=6;
@@ -187,6 +265,8 @@ static int run(const DlumaLua54Api* api, const char* src, size_t length, const C
         ok=ok && event(api,script,&t,DLUMA_LUA54_EVENT_MAP_LOAD,0,0);
     } else if (ok && !strcmp(mode,"watch")) {
         ok=check_watch(api,script,&t);
+    } else if (ok && !strncmp(mode,"arrival_",8)) {
+        ok=check_arrival(api,script,&t);
     } else if (ok && strstr(mode,"example")) {
         t.player_x=2;
         ok=event(api,script,&t,DLUMA_LUA54_EVENT_MAP_LOAD,0,0) &&
@@ -231,16 +311,28 @@ int main(int argc, char** argv)
     static const Case examples[]={
         {"example",2,3}, {"position_example",1,0}, {"marker_example",0,1}, {"forward_example",0,0}
     };
+    static const Case arrivals[]={
+        {"arrival_success",4,4}, {"arrival_inside",1,1}, {"arrival_invalid",0,0},
+        {"arrival_initial_missing",1,1}, {"arrival_quota",1,1}, {"arrival_game_denied",1,1},
+        {"arrival_timeout",3,3}, {"arrival_deadline",3,3}, {"arrival_unavailable",3,3},
+        {"arrival_failed",2,2}, {"arrival_same_tick",2,2}, {"arrival_callback_error",2,2},
+        {"arrival_cancelled",1,1}, {"arrival_reload",3,3}, {"arrival_same_generation",3,3}
+    };
     DlumaLua54Api api={0};
     char src[8192];
     size_t length,i;
-    if (argc!=6 || !DLUMA_Lua54_GetApi(DLUMA_LUA54_ABI_VERSION,&api,sizeof(api))) return 2;
+    if ((argc!=6 && argc!=7) || !DLUMA_Lua54_GetApi(DLUMA_LUA54_ABI_VERSION,&api,sizeof(api))) return 2;
     length=read_fixture(argv[1],src,sizeof(src)); if (!length) return 2;
     for (i=0;i<sizeof(cases)/sizeof(*cases);++i)
         if (!run(&api,src,length,&cases[i])) return 1;
     for (i=0;i<sizeof(examples)/sizeof(*examples);++i) {
         length=read_fixture(argv[2+i],src,sizeof(src)); if (!length) return 2;
         if (!run(&api,src,length,&examples[i])) return 1;
+    }
+    if (argc==7) {
+        length=read_fixture(argv[6],src,sizeof(src)); if (!length) return 2;
+        for (i=0;i<sizeof(arrivals)/sizeof(*arrivals);++i)
+            if (!run(&api,src,length,&arrivals[i])) return 1;
     }
     return 0;
 }

@@ -1268,4 +1268,82 @@ function std.progress_resume_choice(version, ordered_checkpoints)
   if not best then return nil end
   return {id=best.id,version=best.version,checkpoint=best.checkpoint,rank=best_rank}
 end
+-- Verify one authored arrival attempt; never invoke an engine movement route.
+local arrival_fields={name=true,expected_class=true,radius=true,vertical_tolerance=true,
+  interval=true,timeout=true,on_done=true}
+function std.await_marker_arrival(options)
+  local function invalid()
+    return error_of('invalid_marker_arrival','expected an exact marker, arrival bounds, timeout and a completion callback',
+      'world.position','world.query')
+  end
+  if type(options)~='table' then return invalid() end
+  for key in next,options do if not arrival_fields[key] then return invalid() end end
+  local name,class,radius,height=options.name,options.expected_class,options.radius,options.vertical_tolerance
+  local interval,timeout,on_done=options.interval,options.timeout,options.on_done
+  if interval==nil then interval=0.2 end
+  if not nearest_marker_name(name) or (class~=nil and not nearest_marker_name(class))
+     or not marker_extent(radius) or not marker_extent(height)
+     or not finite(interval) or interval<0.1 or interval>5
+     or not finite(timeout) or timeout<0.1 or timeout>60 or type(on_done)~='function' then return invalid() end
+  local map_api=marker_read_apis()
+  if not map_api then return marker_read_unavailable(name) end
+  local timers=dluma.timer
+  if not timers or type(timers.after_game)~='function' or type(timers.every_game)~='function'
+     or type(timers.cancel)~='function' or type(readiness_generation)~='function' then
+    return error_of('unsupported_capability','marker arrival requires pause-aware map timers','core.timers','game.read',name)
+  end
+  local stamp,problem=map_api.current()
+  if not stamp then return nil,problem end
+  local generation,lifetime=readiness_generation()
+  local function current()
+    local now,now_lifetime=readiness_generation()
+    return lifetime~=nil and generation==stamp.map_generation and now==generation and now_lifetime==lifetime
+      and map_api.is_current(stamp)==true
+  end
+  local initially_inside,initial_problem=std.player_within_marker(name,radius,height,class)
+  if not current() then
+    return error_of('stale_map_generation','map changed while arming marker arrival','world.position','world.query',name,true)
+  end
+  if initially_inside==nil then return nil,initial_problem end
+  if initially_inside then
+    return error_of('already_at_destination','start outside the destination bounds before triggering the portal',
+      'world.position','world.query',name)
+  end
+
+  local active,poll,deadline=true,nil,nil
+  local function cancel()
+    if not active then return false end
+    active=false
+    local cancelled_poll=poll and timers.cancel(poll) or false
+    local cancelled_deadline=deadline and timers.cancel(deadline) or false
+    poll,deadline=nil,nil
+    return cancelled_poll or cancelled_deadline
+  end
+  local function sample(ctx,at_deadline)
+    if not active then return end
+    if not current() then cancel(); return end
+    local inside,issue=std.player_within_marker(name,radius,height,class)
+    if not current() then cancel(); return end
+    local status
+    if inside then status='arrived'
+    elseif inside==nil and not issue.retryable then status='failed'
+    elseif at_deadline then status=inside==nil and 'unavailable' or 'timed_out'
+    else return end
+    cancel()
+    local result={status=status,name=name,map_generation=generation,error=issue}
+    if inside then result.same_floor=true end
+    local ok,reason=pcall(on_done,ctx,result)
+    if not ok then
+      local detail=type(reason)=='string' and reason:sub(1,240):gsub('%c',' ') or 'callback raised an error'
+      dluma.log('warn','await_marker_arrival callback failed: '..detail)
+    end
+  end
+  -- Reserve the deadline first: when both timers are due on one update the
+  -- final sample settles the attempt before the poll can sample again.
+  deadline,problem=timers.after_game(game_delay_at_least(timeout),function(ctx) sample(ctx,true) end)
+  if not deadline then return nil,problem end
+  poll,problem=timers.every_game(game_delay_at_least(interval),function(ctx) sample(ctx,false) end)
+  if not poll then cancel(); return nil,problem end
+  return {cancel=cancel}
+end
 return { std=std, cond=cond, flow=flow, xui=xui, install_mod=install_mod }
