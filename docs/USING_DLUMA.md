@@ -59,3 +59,14 @@ If a problem starts after enabling or updating a mod, disable that mod and resta
 Runtime files, logs, and crash reports are stored in the loader's `dluma_runtime` directory. The creator application's **Open logs** command can help locate a log. First-launch acknowledgement is stored separately in your Windows user profile.
 
 When reporting a problem, include the DLUMA version, Player or Editor version, installed mods, and reproduction steps. Remove private paths or account details from shared logs.
+
+### Editor stalls while editing EDS groups
+
+DLUMA reduces repeated drive-root `.dmt` checks in the stock Material Editor's
+scene-list refresh. The two display passes share a temporary snapshot of the
+local drive root. Nested assets and direct material open, save, and
+source-control operations keep the stock lookup. If DLUMA cannot recognize the
+Material Editor or take a snapshot, it keeps stock behavior.
+
+For comparison, launch the Editor with `DLUMA_EDITOR_MATERIAL_REFRESH=off` in its
+environment. This setting does not affect Player or retail Dying Light.
