@@ -24,3 +24,6 @@ done
 "$cc" "${flags[@]}" -Wall -Wextra -Werror -Wno-unused-parameter \
     tests/fixtures/xui_inspect_runner.c -L"$out" -Wl,-rpath,"$out" -ldluma_lua54 -lm -o "$out/xui-inspect-regression"
 "$out/xui-inspect-regression" tests/fixtures/xui_inspect.lua
+"$cc" "${flags[@]}" -Wall -Wextra -Werror -Wno-unused-parameter \
+    tests/fixtures/workshop_overlay_runner.c -L"$out" -Wl,-rpath,"$out" -ldluma_lua54 -lm -o "$out/workshop-overlay-regression"
+"$out/workshop-overlay-regression" examples/workshop-overlay/main.lua

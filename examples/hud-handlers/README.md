@@ -51,6 +51,9 @@ CallMod("example.hud.lua", "hide-radar", "{}")
 CallMod("example.hud.csharp", "hide-radar", "{}")
 ```
 
+For project-scoped quest phases that show or play one supported authored leaf,
+see the [Workshop overlay example](../workshop-overlay/README.md).
+
 ## Move an authored element
 
 The direct XUI element operations in this section currently return
