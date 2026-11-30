@@ -194,6 +194,7 @@
     <ClCompile Include="src\dlw_new_mod_ticker.c" />
     <ClCompile Include="src\dlw_mod_row_format_core.c" />
     <ClCompile Include="src\dlw_crash.c" />
+    <ClCompile Include="src\dlw_crash_dialog.c" />
     <ClCompile Include="src\dlw_loader_symbols.c" />
     <ClCompile Include="src\dlw_playerdi_teardown.c" />
     <ClCompile Include="src\dlw_player_inventory_recorder.c" />
@@ -1303,6 +1304,13 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="build\exports.def" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="src\dlw_crash_dialog.rc" />
+    <ClInclude Include="src\dlw_crash_dialog.h" />
+    <ClInclude Include="src\dlw_crash_dialog_resource.h" />
+    <Image Include="assets\crash_header_light.png" />
+    <Image Include="assets\crash_header_dark.png" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

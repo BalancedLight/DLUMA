@@ -58,6 +58,8 @@ If a problem starts after enabling or updating a mod, disable that mod and resta
 
 Runtime files, logs, and crash reports are stored in the loader's `dluma_runtime` directory. The creator application's **Open logs** command can help locate a log. First-launch acknowledgement is stored separately in your Windows user profile.
 
+The Windows crash dialog follows your light or dark app theme. **Open Log Folder** opens the folder containing the DLUMA crash-info log; **Open Dump Folder** opens the expected Chrome crash-dump folder. A button is disabled if its folder does not exist. The crash details remain available as selectable text.
+
 When reporting a problem, include the DLUMA version, Player or Editor version, installed mods, and reproduction steps. Remove private paths or account details from shared logs.
 
 ### Editor stalls while editing EDS groups

@@ -38,6 +38,14 @@ for /l %%I in (1,1,8) do (
   "build\crash-core-fake\crash_worker_stack_fake_harness.exe" || exit /b 1
 )
 echo Built: build\crash-core-fake\crash_worker_stack_fake_harness.exe
+
+rc.exe /nologo /fo "build\crash-core-fake\crash_dialog.res" src\dlw_crash_dialog.rc || exit /b 1
+cl.exe /nologo /TC /MT /O2 /W4 /WX ^
+  /Fo"build\crash-core-fake\crash_dialog_harness.obj" ^
+  /Fe"build\crash-core-fake\crash_dialog_harness.exe" ^
+  tests\crash_dialog_harness.c /link "build\crash-core-fake\crash_dialog.res" user32.lib gdi32.lib advapi32.lib || exit /b 1
+"build\crash-core-fake\crash_dialog_harness.exe" || exit /b 1
+
 exit /b 0
 
 :toolchain_missing

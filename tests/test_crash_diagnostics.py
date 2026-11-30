@@ -39,6 +39,7 @@ def test_crash_core_native_harness() -> None:
     )
     assert "crash core fake harness passed" in completed.stdout
     assert "crash worker constrained-stack harness passed" in completed.stdout
+    assert "crash dialog hidden-window harness passed" in completed.stdout
 
 
 def test_report_schema_is_bounded_and_detailed() -> None:

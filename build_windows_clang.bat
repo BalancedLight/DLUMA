@@ -65,9 +65,10 @@ for /f "usebackq delims=" %%F in (`python tools\list_vcxproj_sources.py --projec
 set "DLUMA_CLANG_OBJECTS=!DLUMA_CLANG_OBJECTS! "%DLUMA_CLANG_OBJ_DIR%\chkstk.obj""
 set "DLUMA_CLANG_EXPECTED=!DLUMA_CLANG_EXPECTED!,chkstk.obj"
 python tools\verify_object_set.py --object-dir "%DLUMA_CLANG_OBJ_DIR%" --expected "!DLUMA_CLANG_EXPECTED!" || exit /b 1
+rc.exe /nologo /fo "%DLUMA_CLANG_OBJ_DIR%\dluma_crash_dialog.res" src\dlw_crash_dialog.rc || exit /b 1
 %LINKER% /dll /machine:x64 /entry:DllMain /nodefaultlib %DLUMA_CLANG_LINKFLAGS% /dynamicbase /nxcompat /highentropyva /guard:cf ^
   /def:build\exports.def /out:"%DLUMA_CLANG_OUTPUT_DIR%\%DLUMA_MOD_FILENAME%" ^
-  !DLUMA_CLANG_OBJECTS! kernel32.lib user32.lib BufferOverflowU.lib libvcruntime.lib %DLUMA_CLANG_RUNTIME_LIB% || exit /b 1
+  !DLUMA_CLANG_OBJECTS! "%DLUMA_CLANG_OBJ_DIR%\dluma_crash_dialog.res" kernel32.lib user32.lib gdi32.lib winhttp.lib bcrypt.lib advapi32.lib BufferOverflowU.lib libvcruntime.lib %DLUMA_CLANG_RUNTIME_LIB% || exit /b 1
 
 call tools\build_lua54_helper_clang.bat %DLUMA_CLANG_CONFIG% || exit /b 1
 
