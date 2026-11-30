@@ -1271,6 +1271,110 @@ function std.watch_marker_range(options)
   if not token then return nil,err end
   return {cancel=cancel}
 end
+-- Sample a moving, authored AI without claiming to drive its navigation.
+local ai_range_fields={entity=true,interval=true,reach_radius=true,release_radius=true,
+  vertical_tolerance=true,on_approach=true,on_reach=true,on_error=true}
+function std.watch_ai_player_range(options)
+  local function invalid()
+    return error_of('invalid_ai_player_range','expected an AI handle, nested radii and a reach callback','world.position','world.query')
+  end
+  if type(options)~='table' then return invalid() end
+  for key in next,options do if not ai_range_fields[key] then return invalid() end end
+  local entity=options.entity
+  local reach,release,y=options.reach_radius,options.release_radius,options.vertical_tolerance
+  local interval=options.interval
+  if interval==nil then interval=0.2 end
+  local approach,reached,on_error=options.on_approach,options.on_reach,options.on_error
+  if (type(entity)~='table' and type(entity)~='userdata')
+     or not finite(interval) or interval<0.1 or interval>5
+     or not marker_extent(reach) or not marker_extent(release) or release<reach
+     or not marker_extent(y) or type(reached)~='function'
+     or (approach~=nil and type(approach)~='function')
+     or (on_error~=nil and type(on_error)~='function') then return invalid() end
+  local scope=dluma.script_scope()
+  if scope~='map' and scope~='project' then
+    return error_of('scope_denied','AI range requires project or map Lua','world.position','world.query')
+  end
+  local ai,player_api,map_api,timer=dluma.ai,dluma.player,dluma.map,dluma.timer
+  if not (ai and type(ai.inspect)=='function' and player_api and type(player_api.position)=='function'
+    and map_api and type(map_api.current)=='function' and type(map_api.is_current)=='function'
+    and timer and type(timer.every_game)=='function' and type(timer.cancel)=='function') then
+    return error_of('unsupported_capability','AI range requires identity, position and pause-aware map timers','world.position','world.query')
+  end
+  local stamp,err=map_api.current()
+  if not stamp then return nil,err end
+  local generation=stamp.map_generation
+  local token,inside=nil,false
+  local function cancel()
+    if not token then return false end
+    local old=token
+    token=nil
+    return timer.cancel(old)
+  end
+  local function current()
+    if token and map_api.is_current(stamp) then return true end
+    cancel()
+    return false
+  end
+  local function failed(ctx,problem,code)
+    if type(problem)~='table' or type(problem.code)~='string' then
+      local _,fallback=error_of(code,'AI range could not produce a usable sample or callback result','world.position','world.query')
+      problem=fallback
+    end
+    if problem.code=='stale_map_generation' then cancel(); return end
+    if problem.retryable==true or not cancel() then return end
+    if on_error and pcall(on_error,ctx,problem) then return end
+    dluma.log('warn','watch_ai_player_range: '..problem.code:sub(1,80):gsub('%c',' '))
+  end
+  token,err=timer.every_game(interval,function(ctx)
+    if not current() then return end
+    local identity,problem=ai.inspect(entity)
+    if not current() then return end
+    if not identity then failed(ctx,problem,'ai_range_inspection_failed'); return end
+    if identity.map_generation~=generation then cancel(); return end
+    local p
+    p,problem=player_api.position()
+    if not current() then return end
+    if not p then failed(ctx,problem,'ai_range_player_position_failed'); return end
+    if p.map_generation~=generation then cancel(); return end
+    local a
+    a,problem=entity:position()
+    if not current() then return end
+    if not a then failed(ctx,problem,'ai_range_actor_position_failed'); return end
+    if not nearest_marker_point(a) or not nearest_marker_point(p) then
+      failed(ctx,nil,'ai_range_invalid_position'); return
+    end
+    local dx,dy,dz=p.x+0.0-a.x,p.y+0.0-a.y,p.z+0.0-a.z
+    local distance=math.sqrt(dx*dx+dz*dz)
+    if not finite(distance) or not finite(dy) then
+      failed(ctx,nil,'ai_range_invalid_position'); return
+    end
+    local callback,is_reach
+    if inside then
+      if distance<=release and math.abs(dy)<=y then return end
+      inside=false
+      callback=approach
+    elseif distance<=reach and math.abs(dy)<=y then
+      callback,is_reach=reached,true
+    else
+      callback=approach
+    end
+    if not callback then return end
+    local ok,result,detail=pcall(callback,ctx,{
+      entity=entity,map_generation=generation,
+      actor={x=a.x,y=a.y,z=a.z},player={x=p.x,y=p.y,z=p.z},
+      horizontal_distance=distance,vertical_offset=dy,
+    })
+    if not current() then return end
+    if not ok or ((result==nil or result==false) and detail~=nil) then
+      failed(ctx,ok and detail or nil,'ai_range_callback_failed')
+    elseif is_reach then
+      inside=true
+    end
+  end)
+  if not token then return nil,err end
+  return {cancel=cancel}
+end
 -- Resolve at most one previously selected row through the existing world API.
 function std.nearest_indexed_ai(radius, exact_class)
   local ai,world,map_api=dluma.ai,dluma.world,dluma.map

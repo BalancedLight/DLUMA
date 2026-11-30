@@ -58,6 +58,8 @@ For distance, nearest choice and arrival, see [marker recipes](PLAYER_MARKER_DIS
 For proximity among actors in the active level's named index, see
 [indexed AI proximity](AI_NEARBY_INDEXED.md). To verify an existing actor
 handle without a position query, see [AI identity inspection](AI_INSPECT.md).
+For Lua callbacks as a moving actor approaches and reaches the player, see
+[AI/player range](AI_PLAYER_RANGE.md).
 
 ### Player-variable overrides
 
