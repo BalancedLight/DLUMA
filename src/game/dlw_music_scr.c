@@ -205,6 +205,13 @@ int dluma_music_scr_is_ambient(int32_t type)
     return ambient_name(type) != 0;
 }
 
+int dluma_music_scr_combat_coexist(int32_t type, int32_t forced,
+    int enemy_cue_present, int stop_day_night, int background_idle)
+{
+    return type == 14 && forced == -1 && !enemy_cue_present &&
+        !stop_day_night && background_idle;
+}
+
 int32_t dluma_music_scr_output_type(int32_t wanted, int32_t forced, int reserve_ambient)
 {
     /* The stock update handles -1 as its ordinary no-music dispatch. A

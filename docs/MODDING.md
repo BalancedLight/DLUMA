@@ -68,7 +68,7 @@ python tools/validate_mod_package.py package "path/to/mod-directory" --out "buil
 
 These commands are run from the loader repository root. The lock records the package's manifest, files, sizes, and hashes. Rebuild it whenever package content changes. Keep the ZIP output outside the mod directory.
 
-Native and C# mods require player approval and a restart. Updates to approved content may require approval again. Package manifests should describe the mod clearly and declare the access it uses; full-trust native and managed code must still be treated as part of the game process.
+Native and C# mods require player approval and a restart. A project- or map-scoped native mod for Player can set `required` to `true` in its manifest. This applies to every map in the owning project for project scope, or to the named map for map scope. If the mod is unavailable, DLUMA asks the player to enable it in Mods and restart. The player can also continue with their current mods. Updates to approved content may require approval again. Package manifests should describe the mod clearly and declare the access it uses; full-trust native and managed code must still be treated as part of the game process.
 
 ## Custom-map chapters
 

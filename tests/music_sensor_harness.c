@@ -20,6 +20,8 @@ static int missing_main;
 static int finite_end;
 static int stop_refused;
 static int reset_during_stop;
+static int fail_main_play;
+static int fail_wave_state;
 static DlumaMusicScrPlaybackInfo displayed;
 
 int dluma_music_scr_native_has_presets(void) { return 1; }
@@ -61,13 +63,24 @@ int dluma_music_scr_native_lookup(const void* manager, const void* preset,
     return 1;
 }
 
-int dluma_music_scr_native_allows_playback(const void* manager)
+int dluma_music_scr_native_allows_playback(const void* manager, const void* preset)
 {
+    (void)preset;
     return manager == &manager_anchor && allowed;
 }
 
-int dluma_music_scr_native_reserve_ambient(const void* manager, int reserved)
+void dluma_music_scr_native_stock_status(const void* manager, DlumaMusicStockStatus* status)
 {
+    memset(status, 0, sizeof(*status));
+    status->manager_matches = manager == &manager_anchor;
+    status->forced = -1;
+    status->ambient_requested = ambient_requested;
+    status->ambient_held = ambient_requested && ambient_ready;
+}
+
+int dluma_music_scr_native_reserve_ambient(const void* manager, const void* preset, int reserved)
+{
+    (void)preset;
     ambient_requested = manager == &manager_anchor && reserved;
     return ambient_requested && ambient_ready;
 }
@@ -88,6 +101,10 @@ int dluma_player_media_adapter_play_music_preset_cue(
 {
     assert(manager == &manager_anchor);
     assert(!playing && !strchr(cue, '.') && ambient_requested && ambient_ready);
+    if (fail_main_play && !strcmp(cue, "main")) {
+        --fail_main_play;
+        return DLUMA_MEDIA_RESULT_UNAVAILABLE;
+    }
     assert((request->flags != 0) ==
         (strcmp(cue, "intro") != 0 && !(finite_end && !strcmp(cue, "end"))));
     started_position = current_position = request->start_ms;
@@ -101,6 +118,7 @@ int dluma_player_media_adapter_play_music_preset_cue(
 int dluma_player_media_adapter_wave_state(DlumaMediaToken wave, DlumaMediaCueState* state)
 {
     if (wave != token) return DLUMA_MEDIA_RESULT_STALE;
+    if (fail_wave_state) return DLUMA_MEDIA_RESULT_UNAVAILABLE;
     state->playing = playing != 0;
     state->position_ms = current_position;
     return DLUMA_MEDIA_RESULT_SUCCESS;
@@ -255,6 +273,57 @@ int main(void)
     assert(dluma_music_sensor_begin_close() == 1);
     assert(dluma_music_sensor_drain_for_close() == 1);
     assert(playing); /* the new owner's wave was not stopped */
+    /* A transient MAIN start failure retries the selected phase after full
+     * retirement, even after more than three failures, without replaying INTRO. */
+    playing = 0;
+    g_sensor_close_frozen = 0;
+    assert(dluma_music_sensor_reset());
+    active_sensor = &sensor_a; active_preset = &enhanced;
+    fail_main_play = 4;
+    dluma_music_sensor_tick(9000, 0, 18);
+    assert(playing && !strcmp(cue_name, "intro"));
+    { unsigned int after_intro = starts;
+      playing = 0;
+      dluma_music_sensor_tick(10500, 0, 18);
+      assert(starts == after_intro && !playing && !g_music_sensor.sequence.lease);
+      dluma_music_sensor_tick(10999, 0, 18);
+      assert(starts == after_intro);
+      dluma_music_sensor_tick(11000, 0, 18);
+      dluma_music_sensor_tick(12000, 0, 18);
+      dluma_music_sensor_tick(14000, 0, 18);
+      assert(starts == after_intro && !playing);
+      dluma_music_sensor_tick(18000, 0, 18);
+      assert(starts == after_intro + 1 && playing && !strcmp(cue_name, "main"));
+      fail_wave_state = 1;
+      stop_refused = 1;
+      dluma_music_sensor_tick(18010, 0, 18);
+      assert(g_music_sensor.sequence.lease && g_music_sensor.retry_phase == DLUMA_MUSIC_MAIN);
+      fail_wave_state = 0;
+      stop_refused = 0;
+      allowed = 0;
+      dluma_music_sensor_tick(18020, 0, 18);
+      assert(!g_music_sensor.sequence.lease && starts == after_intro + 1);
+      allowed = 1;
+      dluma_music_sensor_tick(18030, 0, 18);
+      assert(starts == after_intro + 1 && g_music_sensor.retry_at > 18030);
+      dluma_music_sensor_tick(g_music_sensor.retry_at, 0, 18);
+      assert(starts == after_intro + 2 && playing && !strcmp(cue_name, "main"));
+      {
+          uint64_t failure_time = g_music_sensor.retry_at + 10;
+          fail_wave_state = 1;
+          stop_refused = 1;
+          dluma_music_sensor_tick(failure_time, 0, 18);
+          assert(g_music_sensor.sequence.lease && g_music_sensor.retry_phase == DLUMA_MUSIC_MAIN);
+          fail_wave_state = 0;
+          stop_refused = 0;
+          ambient_ready = 0;
+          dluma_music_sensor_tick(failure_time + 1, 0, 18);
+          assert(!g_music_sensor.sequence.lease && !playing);
+          ambient_ready = 1;
+          dluma_music_sensor_tick(g_music_sensor.retry_at, 0, 18);
+          assert(starts == after_intro + 3 && playing && !strcmp(cue_name, "main"));
+      }
+    }
     puts("Stock music sensor offline cases passed");
     return 0;
 }

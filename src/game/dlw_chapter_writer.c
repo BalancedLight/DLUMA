@@ -363,7 +363,9 @@ int dluma_chapter_writer_start(void)
     return 1;
 }
 void dluma_chapter_writer_set_generation(unsigned int generation)
-{ dluma_atomic_exchange(&g_chapter_writer.generation, (LONG)generation); }
+{
+    dluma_atomic_exchange(&g_chapter_writer.generation, (LONG)generation);
+}
 
 int dluma_chapter_writer_submit(const DlumaChapterWriteEvent *event)
 {

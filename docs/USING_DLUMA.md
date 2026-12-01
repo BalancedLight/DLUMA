@@ -38,7 +38,7 @@ Open **Options → DLUMA** to change loader settings. General options include pr
 
 Project and map permissions default to on. A permission still has to be declared by the mod, and existing settings you turned off stay off. Permission changes apply after a restart. These settings govern Lua and the matching DLUMA SDK calls in project and map native mods. Native mods still need their usual package approval.
 
-Before starting a custom map, DLUMA checks whether its mods need a disabled permission. The warning lists the permissions it found. Choose **Yes** to play with your current settings or **No** to stay in the menu. If DLUMA cannot finish checking the selected project, it tells you before asking whether to play anyway.
+Before starting a custom map, DLUMA checks for disabled permissions and required native mods that are unavailable. The warning lists the required mods to enable in **Mods** before restarting Player, along with any disabled permissions. Choose **Yes** to play with your current settings or **No** to stay in the menu. If DLUMA cannot finish checking the selected project, it tells you before asking whether to play anyway.
 
 In the supported Developer Tools Player, leaving **DLUMA** after saving a restart-required setting opens **Restart required**. Press **Enter** to choose **OK** and return to Options. Restart Player when you are ready to apply the change. Acknowledging the notice keeps the current session running.
 

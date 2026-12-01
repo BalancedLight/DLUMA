@@ -81,7 +81,9 @@ const void* choice_manager;
 int32_t choice = -1;
 int32_t forced_choice = -1;
 const void* ambient_requested_manager;
+const void* ambient_requested_preset;
 const void* ambient_held_manager;
+bool ambient_combat_coexisting;
 uint32_t ambient_request_revision;
 uint32_t ambient_held_revision;
 
@@ -109,6 +111,40 @@ int Read(const void* address, void* out, unsigned int size)
     } __except (1) {
         return 0;
     }
+}
+
+/* Player CBC7 exact-build receipts 9d2485497da8c45555b9bf51a86c23bd,
+ * a12e0adb7aa2e45f024de0b6d134cba5 and db564eb619b439667a0978a8a0e5da29.
+ * During ENEMIES_ATTACK stock keeps its day/night channel only when the
+ * preset has no attack cue and does not request that channel to stop. The
+ * extra idle check avoids layering over a still-running stock background. */
+bool CombatCoexistSafe(const void* manager, const void* preset)
+{
+    const void* active = nullptr;
+    const void* background = nullptr;
+    uint32_t attack_cue = 0;
+    unsigned char stop_day_night = 0;
+    int32_t background_handle = 0;
+    float background_transition = 0;
+    bool binding_found = false;
+    if (!manager || !preset) return false;
+    for (const auto& binding : bindings)
+        if (binding.manager == manager && binding.stock == preset) {
+            binding_found = true;
+            break;
+        }
+    if (!binding_found ||
+        !Read(static_cast<const unsigned char*>(manager) + 176U, &active, sizeof(active)) ||
+        active != preset ||
+        !Read(static_cast<const unsigned char*>(preset) + 728U, &attack_cue, sizeof(attack_cue)) ||
+        !Read(static_cast<const unsigned char*>(preset) + 1033U, &stop_day_night, sizeof(stop_day_night)) ||
+        !Read(static_cast<const unsigned char*>(manager) + 64U, &background, sizeof(background)) ||
+        !background ||
+        !Read(static_cast<const unsigned char*>(background) + 80U, &background_handle, sizeof(background_handle)) ||
+        !Read(static_cast<const unsigned char*>(background) + 96U, &background_transition, sizeof(background_transition)))
+        return false;
+    return dluma_music_scr_combat_coexist(14, -1, attack_cue != 0,
+        stop_day_night != 0, background_handle == 0 && background_transition == 0.0f) != 0;
 }
 
 bool ReadPresetName(const void* preset, char (&name)[DLUMA_MUSIC_SCR_NAME_CAPACITY])
@@ -216,7 +252,9 @@ int32_t __fastcall ChooseTrack(const void* manager, void* description)
         forced_choice = forced;
         output = dluma_music_scr_output_type(track, forced,
             manager && ambient_requested_manager == manager);
-        ambient_held_manager = output != track ? manager : nullptr;
+        ambient_combat_coexisting = manager && ambient_requested_manager == manager &&
+            track == 14 && forced == -1 && CombatCoexistSafe(manager, ambient_requested_preset);
+        ambient_held_manager = output != track || ambient_combat_coexisting ? manager : nullptr;
         ambient_held_revision = ambient_request_revision;
         if (previously_held != ambient_held_manager)
             dluma_log_pair("INFO", "music_stock_ambient",
@@ -380,7 +418,9 @@ int dluma_music_scr_native_stop(void)
     choice = -1;
     forced_choice = -1;
     ambient_requested_manager = nullptr;
+    ambient_requested_preset = nullptr;
     ambient_held_manager = nullptr;
+    ambient_combat_coexisting = false;
     ambient_request_revision = 0;
     ambient_held_revision = 0;
     ReleaseSRWLockExclusive(&lock);
@@ -402,23 +442,40 @@ int dluma_music_scr_native_stop(void)
     return 1;
 }
 
-int dluma_music_scr_native_allows_playback(const void* manager)
+int dluma_music_scr_native_allows_playback(const void* manager, const void* preset)
 {
     AcquireSRWLockShared(&lock);
     // Stock DAY, NIGHT and DAY_COMMING are the normal ambient selection.
     const int allowed = manager && choice_manager == manager &&
-        forced_choice == -1 && dluma_music_scr_is_ambient(choice);
+        forced_choice == -1 && (dluma_music_scr_is_ambient(choice) ||
+            (choice == 14 && CombatCoexistSafe(manager, preset)));
     ReleaseSRWLockShared(&lock);
     return allowed;
 }
 
-int dluma_music_scr_native_reserve_ambient(const void* manager, int reserved)
+void dluma_music_scr_native_stock_status(const void* manager, DlumaMusicStockStatus* status)
+{
+    if (!status) return;
+    AcquireSRWLockShared(&lock);
+    status->choice = choice;
+    status->forced = forced_choice;
+    status->manager_matches = manager && choice_manager == manager;
+    status->ambient_requested = manager && ambient_requested_manager == manager;
+    status->ambient_held = manager && ambient_held_manager == manager &&
+        ambient_held_revision == ambient_request_revision;
+    status->combat_coexisting = status->ambient_held && ambient_combat_coexisting;
+    ReleaseSRWLockShared(&lock);
+}
+
+int dluma_music_scr_native_reserve_ambient(const void* manager, const void* preset, int reserved)
 {
     if (!dluma_music_scr_native_has_presets()) return 0;
     AcquireSRWLockExclusive(&lock);
     const void* requested = reading && reserved ? manager : nullptr;
-    if (ambient_requested_manager != requested) {
+    const void* requested_preset = requested ? preset : nullptr;
+    if (ambient_requested_manager != requested || ambient_requested_preset != requested_preset) {
         ambient_requested_manager = requested;
+        ambient_requested_preset = requested_preset;
         ++ambient_request_revision;
     }
     const int ready = ambient_requested_manager &&

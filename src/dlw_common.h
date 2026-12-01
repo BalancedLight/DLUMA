@@ -1025,6 +1025,7 @@ typedef struct DlumaSelectedProjectLaunch {
     ULONGLONG generation;
     ULONGLONG attempt_ms;
     void *previous_level;
+    int direct_workshop_selection;
 } DlumaSelectedProjectLaunch;
 int dluma_ui_snapshot_selected_project_launch(DlumaSelectedProjectLaunch *out);
 int dluma_ui_lock_selected_project_launch(ULONGLONG generation);

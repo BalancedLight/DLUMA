@@ -483,3 +483,6 @@ String("DLUMA_Nightly_Ok", "Cerrar")
 String("DLUMA_Nightly_UpdateBody", "¿Instalar la versión nocturna disponible al cerrar el juego? Commit: ")
 String("DLUMA_Nightly_RestoreBody", "¿Restaurar la versión anterior al cerrar el juego?")
 String("DLUMA_Nightly_ErrorBody", "No se pudo comprobar ni iniciar la actualización. Inténtalo de nuevo.")
+
+String("DLUMA_Crash_Open_Log_Folder", "Abrir carpeta de registros")
+String("DLUMA_Crash_Open_Dump_Folder", "Abrir carpeta de volcados")

@@ -258,6 +258,41 @@ def preflight_chapters(project: Path, name: str) -> list[ChapterPreflightRow]:
             for i, (key, quest, phase) in enumerate(rows)]
 
 
+def resolve_stock_checkpoint(project: Path, name: str, quest_id: str,
+                             phase_id: str) -> ChapterPreflightRow | None:
+    """Resolve one reached stock checkpoint to an explicit, matching restart entry."""
+    if not quest_id or not phase_id:
+        return None
+    matches: list[list[ET.Element]] = []
+
+    def visit(path: Path, data: bytes) -> None:
+        for quest in ET.fromstring(data).iter("Quest"):
+            if quest.get("name") == quest_id:
+                matches.append([phase for phase in quest.iter("Phase")
+                                if phase.get("name") == phase_id])
+
+    _, rows = _map_content(plain_path(project), name, visit)
+    if len(matches) != 1 or len(matches[0]) != 1:
+        return None
+    checkpoint = matches[0][0]
+    if checkpoint.get("type") != "checkpoint":
+        return None
+    destination = checkpoint.findall("./Destination/QuestObject")
+    debug_spawn = checkpoint.findall("./DebugPlayerPosition/QuestObject")
+    if len(destination) != 1 or len(debug_spawn) != 1:
+        return None
+    spawn = destination[0].get("name")
+    if not spawn or any(node.get("class") != "SpawnPoint" or node.get("name") != spawn
+                        for node in (destination[0], debug_spawn[0])):
+        return None
+    mapped = [(index, key) for index, (key, quest, entry) in enumerate(rows)
+              if quest == quest_id and entry == phase_id]
+    if len(mapped) != 1:
+        return None
+    index, key = mapped[0]
+    return ChapterPreflightRow(index, key, quest_id, phase_id, ())
+
+
 def unpack_text(raw: bytes, optional: bool = False) -> str:
     end = raw.find(b"\0")
     if end == -1 or (end == 0 and not optional) or any(raw[end:]):

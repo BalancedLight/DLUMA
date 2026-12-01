@@ -43,6 +43,8 @@ int dluma_music_scr_read_tree(const void* root, DlumaMusicScrRead read,
 int dluma_music_scr_format_debug(const DlumaMusicScrPlaybackInfo* playback,
     const char* stock_report, char* out, size_t capacity);
 int dluma_music_scr_is_ambient(int32_t type);
+int dluma_music_scr_combat_coexist(int32_t type, int32_t forced,
+    int enemy_cue_present, int stop_day_night, int background_idle);
 int32_t dluma_music_scr_output_type(int32_t wanted, int32_t forced, int reserve_ambient);
 
 #ifdef __cplusplus

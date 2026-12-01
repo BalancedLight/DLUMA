@@ -483,3 +483,6 @@ String("DLUMA_Nightly_Ok", "Kapat")
 String("DLUMA_Nightly_UpdateBody", "Oyun kapandıktan sonra mevcut gecelik derleme kurulsun mu? Commit: ")
 String("DLUMA_Nightly_RestoreBody", "Oyun kapandıktan sonra önceki derleme geri yüklensin mi?")
 String("DLUMA_Nightly_ErrorBody", "Güncelleme kontrol edilemedi veya başlatılamadı. Yeniden deneyin.")
+
+String("DLUMA_Crash_Open_Log_Folder", "Günlük klasörünü aç")
+String("DLUMA_Crash_Open_Dump_Folder", "Döküm klasörünü aç")

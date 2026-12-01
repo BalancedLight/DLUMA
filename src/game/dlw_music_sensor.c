@@ -18,6 +18,14 @@ typedef struct DlumaMusicSensorRuntime {
     uint32_t attempts;
     uint32_t random_state;
     uint32_t logged_revision;
+    DlumaMusicPhase retry_phase;
+    uint64_t retry_position;
+    DlumaMusicStockStatus observed_stock;
+    int observed_stock_valid;
+    int observed_occupied;
+    int observed_allowed;
+    int observed_exclusive;
+    const char* diagnostic;
     uint32_t sample_scope_generation;
     DlumaMusicSensorSample sample;
 } DlumaMusicSensorRuntime;
@@ -47,16 +55,31 @@ static void sensor_leave(void)
 }
 static void sensor_reset_owned(void)
 {
-    (void)dluma_music_scr_native_reserve_ambient(0, 0);
+    (void)dluma_music_scr_native_reserve_ambient(0, 0, 0);
     memset(&g_music_sensor, 0, sizeof(g_music_sensor));
     dluma_atomic_exchange(&g_sensor_occupied, 0);
     dluma_music_scr_native_publish_playback(0);
 }
 
+static void sensor_reason(DlumaMusicSensorRuntime* runtime, const char* reason)
+{
+    if (runtime->diagnostic != reason) {
+        runtime->diagnostic = reason;
+        dluma_log_pair("INFO", "music_sensor_state", reason);
+    }
+}
+
+static void sensor_schedule_retry(DlumaMusicSensorRuntime* runtime, uint64_t now)
+{
+    uint32_t shift = runtime->attempts < 4U ? runtime->attempts : 4U;
+    if (runtime->attempts < 5U) ++runtime->attempts;
+    runtime->retry_at = now + (500ULL << shift);
+}
+
 
 static int sensor_acquire(void* context, uint64_t* lease)
 {
-    const DlumaMusicSensorRuntime* runtime = context;
+    DlumaMusicSensorRuntime* runtime = context;
     if (!runtime->manager) return 0;
     /* This synthetic lease tracks DLUMA's own channels. Native ambient
      * selection and native event blocking continue to run. */
@@ -79,7 +102,7 @@ static int sensor_release(void* context, uint64_t lease)
 static int sensor_play(void* context, const DlumaMusicTrack* track,
     uint64_t position, int loop, uint64_t* wave)
 {
-    const DlumaMusicSensorRuntime* runtime = context;
+    DlumaMusicSensorRuntime* runtime = context;
     DlumaMediaCuePlayRequest request = {0};
     const DlumaMusicScrTrack* source;
     if (track->asset < 1 || track->asset > 3) return 0;
@@ -92,8 +115,14 @@ static int sensor_play(void* context, const DlumaMusicTrack* track,
     request.flags = loop ? DLUMA_MEDIA_CUE_FLAG_LOOP : 0;
     request.fade_in_ms = track->fade_in_ms;
     request.fade_out_ms = track->fade_out_ms;
-    return dluma_player_media_adapter_play_music_preset_cue(runtime->manager,
-        source->cue, &request, wave) == DLUMA_MEDIA_RESULT_SUCCESS;
+    if (dluma_player_media_adapter_play_music_preset_cue(runtime->manager,
+            source->cue, &request, wave) == DLUMA_MEDIA_RESULT_SUCCESS)
+        return 1;
+    if (track->asset <= DLUMA_MUSIC_MAIN) {
+        runtime->retry_phase = (DlumaMusicPhase)track->asset;
+        runtime->retry_position = position;
+    }
+    return 0;
 }
 
 static int sensor_wave_state(void* context, uint64_t wave, uint64_t* position)
@@ -159,8 +188,8 @@ static int start_sensor(DlumaMusicSensorRuntime* runtime, DlumaMusicScrPreset* p
     if (!prepare_track(runtime->manager, &preset->phases[1])) {
         if (!runtime->attempts)
             dluma_log_pair("WARN", "music_sensor_missing_main", preset->name);
-        ++runtime->attempts;
-        runtime->retry_at = now + 500;
+        sensor_schedule_retry(runtime, now);
+        sensor_reason(runtime, "main cue unavailable; retry scheduled");
         return 0;
     }
     if (!prepare_track(runtime->manager, &preset->phases[0])) {
@@ -179,8 +208,19 @@ static int start_sensor(DlumaMusicSensorRuntime* runtime, DlumaMusicScrPreset* p
     runtime->sequence.inside = 0;
     runtime->preset = *preset;
     if (dluma_music_sequence_start(&runtime->sequence, &g_sensor_backend,
-            &tracks, DLUMA_MUSIC_INTRO, 1, now) != DLUMA_SEQUENCE_OK)
+            &tracks, runtime->retry_phase ? runtime->retry_phase : DLUMA_MUSIC_INTRO,
+            1, now) != DLUMA_SEQUENCE_OK) {
+        sensor_schedule_retry(runtime, now);
+        sensor_reason(runtime, "sequence start failed; retry scheduled");
         return 0;
+    }
+    if (runtime->retry_position && runtime->retry_phase &&
+        runtime->retry_position < preset->phases[runtime->retry_phase - 1].playback.duration_ms) {
+        runtime->sequence.current.position_ms = runtime->retry_position;
+        runtime->sequence.current.restore_position = 1;
+    }
+    runtime->retry_phase = DLUMA_MUSIC_IDLE;
+    runtime->retry_position = 0;
     runtime->sensor = sensor;
     runtime->stock_preset = stock;
     dluma_log_pair("INFO", "music_sensor_enter", preset->name);
@@ -217,24 +257,57 @@ static void sensor_tick_owned(uint64_t now, int exclusive, uint32_t generation)
     const char* selected;
     int occupied = 0;
     int allowed;
+    DlumaMusicStockStatus stock_status;
+    DlumaMusicSequenceResult tick_result;
+    DlumaMusicPhase previous_phase;
+    uint64_t previous_position;
     if (!runtime->sequence.lease && !dluma_music_scr_native_has_presets())
         return;
     if (dluma_player_media_adapter_music_sensor(&manager, &sensor, &stock,
             name, sizeof(name), &occupied) != DLUMA_MEDIA_RESULT_SUCCESS) {
-        (void)dluma_music_sequence_suspend(&runtime->sequence, &g_sensor_backend);
-        (void)dluma_music_scr_native_reserve_ambient(0, 0);
+        if (runtime->sequence.current.playback == DLUMA_MUSIC_RELEASING)
+            (void)dluma_music_sequence_tick(&runtime->sequence, &g_sensor_backend, now);
+        else
+            (void)dluma_music_sequence_suspend(&runtime->sequence, &g_sensor_backend);
+        (void)dluma_music_scr_native_reserve_ambient(0, 0, 0);
+        sensor_reason(runtime, "sensor unavailable");
         record_sample(runtime, generation, DLUMA_SENSOR_MANAGER_UNAVAILABLE, 0);
         return;
     }
     if (runtime->manager && manager != runtime->manager &&
         runtime->sequence.lease) {
-        (void)dluma_music_scr_native_reserve_ambient(0, 0);
+        (void)dluma_music_scr_native_reserve_ambient(0, 0, 0);
+        sensor_reason(runtime, "manager transition pending");
         record_sample(runtime, generation, DLUMA_SENSOR_TRANSITION_PENDING, 0);
         return; /* Transition teardown owns cleanup for the outgoing manager. */
     }
     runtime->manager = manager;
     selected = stock && sensor ? name : 0;
-    allowed = !exclusive && dluma_music_scr_native_allows_playback(manager);
+    allowed = !exclusive && dluma_music_scr_native_allows_playback(manager, stock);
+    dluma_music_scr_native_stock_status(manager, &stock_status);
+    if (!runtime->observed_stock_valid ||
+        memcmp(&runtime->observed_stock, &stock_status, sizeof(stock_status)) ||
+        runtime->observed_occupied != occupied || runtime->observed_allowed != allowed ||
+        runtime->observed_exclusive != exclusive) {
+        runtime->observed_stock = stock_status;
+        runtime->observed_stock_valid = 1;
+        runtime->observed_occupied = occupied;
+        runtime->observed_allowed = allowed;
+        runtime->observed_exclusive = exclusive;
+        dluma_log_u64("INFO", "music_sensor_occupied", occupied != 0);
+        dluma_log_u64("INFO", "music_sensor_allowed", allowed != 0);
+        dluma_log_u64("INFO", "music_sensor_exclusive", exclusive != 0);
+        dluma_log_u64("INFO", "music_sensor_stock_manager_matches", stock_status.manager_matches != 0);
+        dluma_log_u64("INFO", "music_sensor_stock_choice_known", stock_status.choice >= 0);
+        if (stock_status.choice >= 0)
+            dluma_log_u64("INFO", "music_sensor_stock_choice", (uint32_t)stock_status.choice);
+        dluma_log_u64("INFO", "music_sensor_stock_forced_active", stock_status.forced >= 0);
+        if (stock_status.forced >= 0)
+            dluma_log_u64("INFO", "music_sensor_stock_forced_type", (uint32_t)stock_status.forced);
+        dluma_log_u64("INFO", "music_sensor_ambient_requested", stock_status.ambient_requested != 0);
+        dluma_log_u64("INFO", "music_sensor_ambient_held", stock_status.ambient_held != 0);
+        dluma_log_u64("INFO", "music_sensor_combat_coexisting", stock_status.combat_coexisting != 0);
+    }
     if (sensor != runtime->observed_sensor || stock != runtime->observed_preset) {
         runtime->observed_sensor = sensor;
         runtime->observed_preset = stock;
@@ -246,6 +319,8 @@ static void sensor_tick_owned(uint64_t now, int exclusive, uint32_t generation)
         runtime->failed_preset = stock;
         runtime->attempts = 0;
         runtime->retry_at = 0;
+        runtime->retry_phase = DLUMA_MUSIC_IDLE;
+        runtime->retry_position = 0;
     }
     if (runtime->sensor && (sensor != runtime->sensor ||
             (stock && stock != runtime->stock_preset))) {
@@ -258,8 +333,11 @@ static void sensor_tick_owned(uint64_t now, int exclusive, uint32_t generation)
         dluma_log_pair("INFO", "music_sensor_leave", runtime->preset.name);
     }
     if (!allowed || (runtime->sensor && occupied && !stock)) {
-        (void)dluma_music_scr_native_reserve_ambient(manager, 0);
-        (void)dluma_music_sequence_suspend(&runtime->sequence, &g_sensor_backend);
+        (void)dluma_music_scr_native_reserve_ambient(manager, 0, 0);
+        if (runtime->sequence.current.playback != DLUMA_MUSIC_RELEASING)
+            (void)dluma_music_sequence_suspend(&runtime->sequence, &g_sensor_backend);
+        sensor_reason(runtime, exclusive ? "exclusive music active" :
+            !allowed ? "stock music blocks playback" : "selected preset pending");
         if (runtime->sequence.current.playback == DLUMA_MUSIC_RELEASING)
             (void)dluma_music_sequence_tick(&runtime->sequence, &g_sensor_backend, now);
         publish_playback(runtime, 1);
@@ -269,19 +347,53 @@ static void sensor_tick_owned(uint64_t now, int exclusive, uint32_t generation)
             DLUMA_SENSOR_STOCK_BLOCKED, selected);
         return;
     }
-    if (stock && sensor && !runtime->sensor && runtime->attempts < 3 &&
-        now >= runtime->retry_at &&
-        dluma_music_scr_native_lookup(manager, stock, name, &preset))
-        (void)start_sensor(runtime, &preset, sensor, stock, now);
-    if (runtime->sequence.lease &&
-        !dluma_music_scr_native_reserve_ambient(manager, 1)) {
+    if (runtime->retry_phase && runtime->sensor == sensor &&
+        runtime->stock_preset == stock &&
+        runtime->sequence.outcome == DLUMA_SEQUENCE_FAILED &&
+        !runtime->sequence.lease && !runtime->sequence.wave &&
+        !runtime->sequence.fading_wave) {
+        runtime->sensor = 0;
+        runtime->stock_preset = 0;
+        runtime->sequence.inside = 0;
+        sensor_schedule_retry(runtime, now);
+        sensor_reason(runtime, "playback failed; retry scheduled");
+    }
+    if (stock && sensor && !runtime->sensor && now >= runtime->retry_at) {
+        if (dluma_music_scr_native_lookup(manager, stock, name, &preset))
+            (void)start_sensor(runtime, &preset, sensor, stock, now);
+        else sensor_reason(runtime, "selected preset has no extended binding");
+    }
+    if (runtime->sequence.current.playback == DLUMA_MUSIC_RELEASING)
+        (void)dluma_music_scr_native_reserve_ambient(manager, 0, 0);
+    else if (runtime->sequence.lease &&
+        !dluma_music_scr_native_reserve_ambient(manager, stock, 1)) {
+        sensor_reason(runtime, "waiting for ambient reservation");
         publish_playback(runtime, 0);
         record_sample(runtime, generation, DLUMA_SENSOR_AMBIENT_PENDING, selected);
         return;
     }
-    (void)dluma_music_sequence_tick(&runtime->sequence, &g_sensor_backend, now);
+    previous_phase = runtime->sequence.current.phase;
+    previous_position = runtime->sequence.current.position_ms;
+    tick_result = dluma_music_sequence_tick(&runtime->sequence, &g_sensor_backend, now);
+    if (tick_result == DLUMA_SEQUENCE_FAILED && runtime->sensor &&
+        sensor == runtime->sensor && stock == runtime->stock_preset) {
+        if (!runtime->retry_phase && previous_phase >= DLUMA_MUSIC_INTRO &&
+            previous_phase <= DLUMA_MUSIC_MAIN) {
+            runtime->retry_phase = previous_phase;
+            runtime->retry_position = previous_position;
+        }
+        if (runtime->retry_phase && !runtime->sequence.lease &&
+            !runtime->sequence.wave && !runtime->sequence.fading_wave) {
+            runtime->sensor = 0;
+            runtime->stock_preset = 0;
+            runtime->sequence.inside = 0;
+            sensor_schedule_retry(runtime, now);
+            sensor_reason(runtime, "playback failed; retry scheduled");
+        } else sensor_reason(runtime, "playback failure awaiting retirement");
+    } else if (runtime->sequence.lease)
+        sensor_reason(runtime, "sequence active");
     if (!runtime->sequence.lease)
-        (void)dluma_music_scr_native_reserve_ambient(manager, 0);
+        (void)dluma_music_scr_native_reserve_ambient(manager, 0, 0);
     publish_playback(runtime, 0);
     record_sample(runtime, generation,
         runtime->sequence.outcome == DLUMA_SEQUENCE_FAILED ? DLUMA_SENSOR_SEQUENCE_FAILED :
@@ -374,7 +486,7 @@ int dluma_music_sensor_drain_for_close(void)
         !g_music_sensor.sequence.wave && !g_music_sensor.sequence.fading_wave &&
         !g_music_sensor.sequence.lease;
     if (stopped) {
-        (void)dluma_music_scr_native_reserve_ambient(g_music_sensor.manager, 0);
+        (void)dluma_music_scr_native_reserve_ambient(g_music_sensor.manager, 0, 0);
         if (dluma_atomic_exchange(&g_sensor_deferred_reset, 0))
             sensor_reset_owned();
         else
@@ -417,7 +529,7 @@ int dluma_music_sensor_command(unsigned int command, unsigned int phase,
         return -1;
     }
     if (!g_music_sensor.sequence.lease)
-        (void)dluma_music_scr_native_reserve_ambient(g_music_sensor.manager, 0);
+        (void)dluma_music_scr_native_reserve_ambient(g_music_sensor.manager, 0, 0);
     outcome = result == DLUMA_SEQUENCE_OK ? 1 : -1;
     sensor_publish_occupancy();
     sensor_leave();

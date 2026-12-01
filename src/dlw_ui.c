@@ -17843,18 +17843,30 @@ int dluma_ui_snapshot_selected_project_launch(DlumaSelectedProjectLaunch *out)
 }
 
 static void dluma_ui_record_selected_project_launch(
-    const DlumaProjectLaunchIdentity *identity, void *previous_level, ULONGLONG attempt, ULONGLONG attempt_ms)
+    const DlumaProjectLaunchIdentity *identity, void *previous_level,
+    ULONGLONG attempt, ULONGLONG attempt_ms, int direct_workshop_selection)
 {
-    if (!attempt || !identity || !identity->normalized_project_root[0] ||
-        !dluma_ui_project_launch_lock()) return;
-    if (dluma_launch_record_is_current(attempt,
-            (unsigned int)dluma_atomic_compare_exchange(&g_dluma_selected_project_attempt, 0, 0))) {
+    if (!attempt || !identity || !identity->normalized_project_root[0]) {
+        dluma_log_pair("INFO", "selected_project_launch_snapshot", "no_exact_selection");
+        return;
+    }
+    if (!dluma_ui_project_launch_lock()) {
+        dluma_log_pair("INFO", "selected_project_launch_snapshot", "busy");
+        return;
+    }
+    const int current = dluma_launch_record_is_current(attempt,
+        (unsigned int)dluma_atomic_compare_exchange(&g_dluma_selected_project_attempt, 0, 0));
+    if (current) {
         g_dluma_selected_project_launch.identity = *identity;
         g_dluma_selected_project_launch.previous_level = previous_level;
+        g_dluma_selected_project_launch.direct_workshop_selection = direct_workshop_selection;
         g_dluma_selected_project_launch.attempt_ms = attempt_ms;
         g_dluma_selected_project_launch.generation = attempt;
     }
     dluma_ui_project_launch_unlock();
+    dluma_log_u64("INFO", "selected_project_launch_snapshot_generation", attempt);
+    dluma_log_pair("INFO", "selected_project_launch_snapshot",
+        !current ? "superseded" : (previous_level ? "recorded" : "missing_outgoing_level"));
 }
 
 static DlumaProjectLaunchHookState *
@@ -19441,17 +19453,16 @@ static int dluma_ui_project_permissions_allow_launch(
     DWORD lua_missing = 0, native_missing = 0;
     DWORD policy_mask = dluma_lua_local_policy_mask();
     DWORD effective_policy = g_dluma.config.lua_local_permission_policy;
-    int lua_checked = 0, native_checked = 0;
+    int check_permissions = (policy_mask & ~effective_policy) != 0;
+    int lua_checked = !check_permissions, native_checked = 0;
     int response = 0;
     int allowed = 0;
     HWND window;
     WCHAR root[DLUMA_MAX_WPATH];
     WCHAR wide_body[1024];
-    char body[1024], question[160];
+    char body[1024], question[160], required_mods[512] = {0};
     DWORD missing;
 
-    if (!(policy_mask & ~effective_policy))
-        return 1;
     if (dluma_ui_project_launch_lock()) {
         if (owner == DLUMA_PROJECT_LAUNCH_OWNER_MENU_STEAM_WORKSHOP &&
             dluma_ui_workshop_bind_premount_request(&bound))
@@ -19470,23 +19481,49 @@ static int dluma_ui_project_permissions_allow_launch(
     if (identity.normalized_project_root[0] &&
         dluma_utf8_to_wide(identity.display_project_root[0] ? identity.display_project_root :
             identity.normalized_project_root, root, DLUMA_ARRAY_COUNT(root))) {
-        lua_checked = dluma_lua_project_permission_preflight(root, identity.map_name, &lua_missing);
-        native_checked = dluma_native_project_permission_preflight(root, identity.map_name, &native_missing);
+        if (check_permissions)
+            lua_checked = dluma_lua_project_permission_preflight(root, identity.map_name, &lua_missing);
+        native_checked = dluma_native_project_permission_preflight(root, identity.map_name,
+            &native_missing, required_mods, DLUMA_ARRAY_COUNT(required_mods));
+    } else if (owner == DLUMA_PROJECT_LAUNCH_OWNER_MENU_STEAM_WORKSHOP) {
+        char canonical_root[DLUMA_PROJECT_ROOT_CANONICAL_CAPACITY];
+        /* The stock chooser can supply the path before its metadata snapshot
+           is bound. Match only already discovered packages for that path. */
+        if (dluma_project_root_canonicalize(selected->custom_content_name, canonical_root,
+                DLUMA_ARRAY_COUNT(canonical_root)) &&
+            dluma_utf8_to_wide(canonical_root, root, DLUMA_ARRAY_COUNT(root)))
+            native_checked = dluma_native_project_permission_preflight(root, identity.map_name,
+                &native_missing, required_mods, DLUMA_ARRAY_COUNT(required_mods));
     }
     missing = (lua_missing | native_missing) & policy_mask & ~effective_policy;
-    if (!missing && lua_checked && native_checked) return 1;
+    if (!missing && !required_mods[0] && (!check_permissions || (lua_checked && native_checked)))
+        return 1;
     if (dluma_atomic_compare_exchange(&g_dluma_project_permission_prompt, 1, 0))
         return 0;
 
     body[0] = 0;
-    if (missing) {
+    if (required_mods[0]) {
+        dluma_ui_localize_text("DLUMA_ProjectPermissions_RequiredMods",
+            "Enable these mods in Mods and restart Player for this map to work correctly.",
+            body, DLUMA_ARRAY_COUNT(body));
+        dluma_str_append(body, DLUMA_ARRAY_COUNT(body), required_mods);
+        if (missing) {
+            char permissions[256];
+            dluma_ui_localize_text("DLUMA_ProjectPermissions_Disabled",
+                "This map may not work correctly because mods in this project require disabled permissions.",
+                permissions, DLUMA_ARRAY_COUNT(permissions));
+            dluma_str_append(body, DLUMA_ARRAY_COUNT(body), "\n\n");
+            dluma_str_append(body, DLUMA_ARRAY_COUNT(body), permissions);
+            dluma_ui_project_permission_names(missing, body, DLUMA_ARRAY_COUNT(body));
+        }
+    } else if (missing) {
         dluma_ui_localize_text("DLUMA_ProjectPermissions_Disabled",
             "This map may not work correctly because mods in this project require disabled permissions.",
             body, DLUMA_ARRAY_COUNT(body));
         dluma_ui_project_permission_names(missing, body, DLUMA_ARRAY_COUNT(body));
     } else {
         dluma_ui_localize_text("DLUMA_ProjectPermissions_CheckIncomplete",
-            "DLUMA could not check every required mod permission for this map. A disabled permission may prevent the map from working correctly.",
+            "DLUMA could not check every required mod or permission for this map. Some features may be unavailable.",
             body, DLUMA_ARRAY_COUNT(body));
     }
     dluma_ui_localize_text("DLUMA_ProjectPermissions_PlayAnyway", "Play the map anyway?",
@@ -19496,7 +19533,8 @@ static int dluma_ui_project_permissions_allow_launch(
     window = dluma_engine_get_window(&g_dluma.engine);
     prompt_started = GetTickCount64();
     if (window && dluma_utf8_to_wide(body, wide_body, DLUMA_ARRAY_COUNT(wide_body)))
-        response = MessageBoxW(window, wide_body, L"DLUMA - Mod permissions",
+        response = MessageBoxW(window, wide_body,
+                              required_mods[0] ? L"DLUMA - Required mods" : L"DLUMA - Mod permissions",
                               MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
     if (response == IDYES &&
         !g_dluma.stop_requested &&
@@ -19734,6 +19772,17 @@ static ULONG_PTR dluma_ui_project_premount_hook(
                 "custom_main_menu_project_denied");
         goto done;
     }
+    if (capture == DLUMA_UI_PREMOUNT_CAPTURE_CUSTOM && !isolation_enabled) {
+        /* The synchronous warning stops frontend frame samples. Measure
+         * freshness before asking, and keep the outgoing level for this
+         * selection. The worker still verifies the next level and map anchor. */
+        launch_previous_map[0] = 0;
+        (void)dluma_ui_read_level_snapshot(launch_previous_map,
+            DLUMA_ARRAY_COUNT(launch_previous_map), &launch_previous_level,
+            &launch_previous_sample);
+        if (!launch_previous_sample || launch_previous_sample > launch_attempt_ms ||
+            launch_attempt_ms - launch_previous_sample > 3000U) launch_previous_level = 0;
+    }
     if (capture == DLUMA_UI_PREMOUNT_CAPTURE_CUSTOM &&
         !dluma_ui_project_permissions_allow_launch(screen, argument, owner, &evidence)) {
         dluma_ui_loading_release_pending_presentation();
@@ -19767,18 +19816,15 @@ static ULONG_PTR dluma_ui_project_premount_hook(
         dluma_log_pair(
             "INFO", "custom_project_premount_admission_result",
             "isolation_disabled");
-        launch_previous_map[0] = 0;
-        (void)dluma_ui_read_level_snapshot(launch_previous_map,
-            DLUMA_ARRAY_COUNT(launch_previous_map), &launch_previous_level,
-            &launch_previous_sample);
-        if (!launch_previous_sample || launch_previous_sample > launch_attempt_ms ||
-            launch_attempt_ms - launch_previous_sample > 3000U) launch_previous_level = 0;
         return_value =
             hook_state->premount_original(screen, argument);
         if (capture == DLUMA_UI_PREMOUNT_CAPTURE_CUSTOM)
             dluma_ui_record_selected_project_launch(
                 evidence.identity.normalized_project_root[0] ? &evidence.identity :
-                (direct_identity_available ? &direct_identity : 0), launch_previous_level, launch_attempt, launch_attempt_ms);
+                (direct_identity_available ? &direct_identity : 0), launch_previous_level,
+                launch_attempt, launch_attempt_ms,
+                owner == DLUMA_PROJECT_LAUNCH_OWNER_MENU_STEAM_WORKSHOP &&
+                    direct_identity_available);
         goto done;
     }
     if (capture == DLUMA_UI_PREMOUNT_CAPTURE_STOCK) {
@@ -20013,7 +20059,8 @@ static ULONG_PTR dluma_ui_project_premount_hook(
         if (!loading_transition_cancelled)
             dluma_ui_record_selected_project_launch(
                 evidence.identity.normalized_project_root[0] ? &evidence.identity :
-                (direct_identity_available ? &direct_identity : 0), launch_previous_level, launch_attempt, launch_attempt_ms);
+                (direct_identity_available ? &direct_identity : 0), launch_previous_level,
+                launch_attempt, launch_attempt_ms, 0);
     }
     else
     {

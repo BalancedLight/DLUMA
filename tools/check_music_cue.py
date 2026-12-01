@@ -100,8 +100,11 @@ def _read_bank(path: Path) -> Bank:
             def identity(value: os.stat_result) -> tuple[int, int, int, int, int]:
                 return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
 
+            path_identity = identity(before)
             pinned = identity(os.fstat(stream.fileno()))
-            if pinned != identity(before):
+            # Windows path and handle stat calls can use different ctime clocks.
+            # Match file, size and mtime here and compare each ctime to its own sample.
+            if pinned[:-1] != path_identity[:-1]:
                 raise CueCheckError("bank file changed before reading")
             cues = _inventory(stream, before.st_size)
             stream.seek(0)
@@ -113,7 +116,7 @@ def _read_bank(path: Path) -> Bank:
                     raise CueCheckError("bank file changed while hashing")
                 digest.update(chunk)
                 remaining -= len(chunk)
-            if pinned != identity(os.fstat(stream.fileno())) or pinned != identity(path.stat()):
+            if pinned != identity(os.fstat(stream.fileno())) or path_identity != identity(path.stat()):
                 raise CueCheckError("bank file changed during the check")
         return Bank(path, digest.hexdigest(), before.st_size, cues)
     except (OSError, CueCheckError) as exc:

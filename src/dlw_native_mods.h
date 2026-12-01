@@ -199,10 +199,10 @@ void dluma_native_mods_activate_scope(
     const char* map_name,
     unsigned int map_generation);
 
-/* Reports disabled SDK permissions required by ready project/map owners. */
+/* Reports disabled permissions and required native mods unavailable for this launch. */
 int dluma_native_project_permission_preflight(
     const WCHAR* project_root, const char* map_name,
-    DWORD* disabled_policy_bits);
+    DWORD* disabled_policy_bits, char* unavailable_required, unsigned int required_capacity);
 int dluma_native_mods_enqueue_game_event(
     unsigned int kind,
     unsigned int map_generation,

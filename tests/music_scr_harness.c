@@ -120,6 +120,12 @@ int main(void)
     assert(dluma_music_scr_output_type(8, -1, 1) == -1);
     assert(dluma_music_scr_output_type(0, -1, 0) == 0);
     assert(dluma_music_scr_output_type(14, -1, 1) == 14);
+    assert(dluma_music_scr_combat_coexist(14, -1, 0, 0, 1));
+    assert(!dluma_music_scr_combat_coexist(14, 14, 0, 0, 1));
+    assert(!dluma_music_scr_combat_coexist(14, -1, 1, 0, 1));
+    assert(!dluma_music_scr_combat_coexist(14, -1, 0, 1, 1));
+    assert(!dluma_music_scr_combat_coexist(14, -1, 0, 0, 0));
+    assert(!dluma_music_scr_combat_coexist(15, -1, 0, 0, 1));
     assert(dluma_music_scr_output_type(0, 14, 1) == 0);
     assert(!dluma_music_scr_format_debug(&info, "Other page", debug, sizeof(debug)));
     assert(!dluma_music_scr_format_debug(&info, "MusicManager info:\n", debug, 8));

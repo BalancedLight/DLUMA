@@ -71,6 +71,7 @@ COMMON_KEYS = {
     "access",
     "hosts",
     "quest_phase_handlers",
+    "required",
     "configuration",
     "companion_content",
     "storage_migration",
@@ -310,6 +311,11 @@ def validate_manifest(mod_dir: Path) -> tuple[dict[str, Any], bytes]:
     handlers = manifest.get("quest_phase_handlers", [])
     if not isinstance(handlers, list) or len(handlers) > 32:
         raise PackageError("quest_phase_handlers must contain at most 32 entries")
+    required = manifest.get("required", False)
+    if not isinstance(required, bool):
+        raise PackageError("required must be boolean")
+    if required and (language != "native" or scope == "global" or "player" not in hosts):
+        raise PackageError("required is supported for project or map native Player mods")
     if handlers and "player" not in hosts:
         raise PackageError("quest_phase_handlers require the player host")
     if handlers and "quest.phase.handle" not in access:

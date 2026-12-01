@@ -12,6 +12,7 @@
 #include "dlw_native_gameplay.h"
 #include "dlw_native_mod_config.h"
 #include "dlw_path_security.h"
+#include "dlw_project_root_identity.h"
 #include "dlw_sha256_internal.h"
 
 #define DLUMA_NATIVE_MOD_MAX_EVENTS 256U
@@ -3925,14 +3926,25 @@ void dluma_native_mods_resume_frontend_after_exit(void)
     dluma_atomic_exchange(&g_dluma_native_map_exit_frozen,0);
 }
 
+static int dluma_native_project_root_matches(const WCHAR* selected, const WCHAR* discovered)
+{
+    char selected_utf8[DLUMA_PROJECT_ROOT_CANONICAL_CAPACITY];
+    char discovered_utf8[DLUMA_PROJECT_ROOT_CANONICAL_CAPACITY];
+    if (dluma_wstricmp(selected, discovered) == 0) return 1;
+    return dluma_wide_to_utf8(selected, selected_utf8, DLUMA_ARRAY_COUNT(selected_utf8)) &&
+        dluma_wide_to_utf8(discovered, discovered_utf8, DLUMA_ARRAY_COUNT(discovered_utf8)) &&
+        dluma_project_root_identity_equal(selected_utf8, discovered_utf8);
+}
+
 int dluma_native_project_permission_preflight(
     const WCHAR* project_root, const char* map_name,
-    DWORD* disabled_policy_bits)
+    DWORD* disabled_policy_bits, char* unavailable_required, unsigned int required_capacity)
 {
     unsigned int i, j;
     DWORD disabled = 0;
-    if (!disabled_policy_bits) return 0;
+    if (!disabled_policy_bits || !unavailable_required || !required_capacity) return 0;
     *disabled_policy_bits = 0;
+    unavailable_required[0] = 0;
     if (!project_root || !project_root[0])
         return 0;
     if (dluma_atomic_compare_exchange(&g_dluma_native_mods.lock, 1, 0))
@@ -3940,14 +3952,20 @@ int dluma_native_project_permission_preflight(
     for (i = 0; i < g_dluma_native_mods.count; ++i) {
         const DlumaNativeModEntry* entry = &g_dluma_native_mods.entries[i];
         const DlumaModManifest* manifest = &entry->package.manifest;
-        if (!entry->package.valid || !entry->snapshot.post_init_succeeded ||
-            entry->lifecycle_phase != DLUMA_NATIVE_PHASE_READY ||
-            dluma_wstricmp(entry->project_root, project_root) != 0 ||
+        const int ready = entry->snapshot.loaded &&
+            entry->snapshot.post_init_succeeded && entry->lifecycle_phase == DLUMA_NATIVE_PHASE_READY;
+        if (!entry->package.valid ||
+            !dluma_native_project_root_matches(project_root, entry->project_root) ||
             (manifest->scope != DLUMA_SCOPE_PROJECT &&
              manifest->scope != DLUMA_SCOPE_MAP) ||
             (manifest->scope == DLUMA_SCOPE_MAP && map_name && map_name[0] &&
              dluma_stricmp(manifest->map, map_name) != 0))
             continue;
+        if (manifest->required_for_map && !ready) {
+            dluma_str_append(unavailable_required, required_capacity, "\n");
+            dluma_str_append(unavailable_required, required_capacity, manifest->id);
+        }
+        if (!ready) continue;
         for (j = 0; j < manifest->access_count; ++j)
             disabled |= dluma_native_access_policy_bit(manifest->access_ids[j]) &
                 ~g_dluma.config.lua_local_permission_policy;
@@ -4029,9 +4047,9 @@ void dluma_native_mods_activate_scope(
                  .snapshot.post_init_succeeded ||
             g_dluma_native_mods.entries[index].lifecycle_phase !=
                 DLUMA_NATIVE_PHASE_READY ||
-            dluma_wstricmp(
-                g_dluma_native_mods.entries[index].project_root,
-                project_root) != 0) {
+            !dluma_native_project_root_matches(
+                project_root,
+                g_dluma_native_mods.entries[index].project_root)) {
             dluma_native_unlock();
             continue;
         }

@@ -648,6 +648,11 @@ static int dluma_manifest_validate(DlumaModManifest* output)
     if ((output->host_flags & DLUMA_MOD_HOST_EDITOR) &&
         output->language != DLUMA_MOD_LANGUAGE_NATIVE)
         return 0;
+    if (output->required_for_map &&
+        (output->language != DLUMA_MOD_LANGUAGE_NATIVE ||
+         output->scope == DLUMA_SCOPE_GLOBAL ||
+         !(output->host_flags & DLUMA_MOD_HOST_PLAYER)))
+        return 0;
     if (output->quest_phase_handler_count) {
         phase_handle_access =
             dluma_manifest_access_id("quest.phase.handle");
@@ -810,6 +815,12 @@ DlumaStatus dluma_mod_manifest_parse(
             if (!dluma_manifest_mark(&fields, 10U, &reader) ||
                 !dluma_json_i32(&reader, &output->load_priority))
                 goto invalid;
+        } else if (dluma_manifest_key_is(key, "required")) {
+            int required = 0;
+            if (!dluma_manifest_mark(&fields, 19U, &reader) ||
+                !dluma_json_boolean(&reader, &required))
+                goto invalid;
+            output->required_for_map = (unsigned int)required;
         } else if (dluma_manifest_key_is(key, "access")) {
             if (!dluma_manifest_mark(&fields, 11U, &reader) ||
                 !dluma_manifest_parse_access(&reader, output))

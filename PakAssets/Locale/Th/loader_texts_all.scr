@@ -483,3 +483,6 @@ String("DLUMA_Nightly_Ok", "ปิด")
 String("DLUMA_Nightly_UpdateBody", "ติดตั้งบิลด์รายคืนที่มีหลังจากปิดเกมหรือไม่? คอมมิต: ")
 String("DLUMA_Nightly_RestoreBody", "คืนค่าบิลด์ก่อนหน้าหลังจากปิดเกมหรือไม่?")
 String("DLUMA_Nightly_ErrorBody", "ไม่สามารถตรวจสอบหรือเริ่มอัปเดตได้ โปรดลองอีกครั้ง")
+
+String("DLUMA_Crash_Open_Log_Folder", "เปิดโฟลเดอร์บันทึก")
+String("DLUMA_Crash_Open_Dump_Folder", "เปิดโฟลเดอร์ดัมป์")

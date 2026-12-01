@@ -577,7 +577,14 @@ DWORD WINAPI dluma_worker_thread(LPVOID parameter)
     ULONGLONG last_project_probe_ms = 0;
     ULONGLONG query_failure_started_ms = 0;
     ULONGLONG consumed_launch_generation = 0;
+    ULONGLONG logged_launch_generation = 0;
     void* active_context_level = 0;
+    void* last_positive_level = 0;
+    void* outgoing_frontend = 0;
+    ULONGLONG last_positive_sample_ms = 0;
+    ULONGLONG outgoing_frontend_ms = 0;
+    ULONGLONG destination_first_ms = 0;
+    int last_positive_was_frontend = 0;
     char last_project_probe_map[DLUMA_MAX_MAP_NAME];
     int bind_warning_logged = 0;
     int query_failure_warning_logged = 0;
@@ -729,6 +736,14 @@ DWORD WINAPI dluma_worker_thread(LPVOID parameter)
          * discovery.  Failed samples never manufacture <none> transitions. */
         positive_level_changed =
             dluma_stricmp(g_dluma.last_observed_map, observed_map) != 0;
+        if (positive_level_changed || last_positive_level != observed_level) {
+            outgoing_frontend = last_positive_was_frontend ? last_positive_level : 0;
+            outgoing_frontend_ms = last_positive_was_frontend ? last_positive_sample_ms : 0;
+            destination_first_ms = level_sample_ms;
+        }
+        last_positive_level = observed_level;
+        last_positive_sample_ms = level_sample_ms;
+        last_positive_was_frontend = dluma_is_frontend_level(observed_map);
         if (positive_level_changed) {
             char transition[DLUMA_MAX_MAP_NAME * 2 + 64];
             transition[0] = 0;
@@ -779,15 +794,32 @@ DWORD WINAPI dluma_worker_thread(LPVOID parameter)
             memset(&project_proof, 0, sizeof(project_proof));
             memset(&launch, 0, sizeof(launch));
             if (dluma_ui_snapshot_selected_project_launch(&launch) &&
-                dluma_launch_matches_new_level(launch.generation,
-                    consumed_launch_generation, (uintptr_t)launch.previous_level,
-                    (uintptr_t)observed_level, !launch.identity.map_name[0] ||
+                launch.generation != consumed_launch_generation) {
+                uintptr_t previous_level = (uintptr_t)launch.previous_level;
+                if (!previous_level && launch.direct_workshop_selection)
+                    previous_level = dluma_launch_workshop_outgoing_level(
+                        (uintptr_t)outgoing_frontend, outgoing_frontend_ms,
+                        launch.attempt_ms, destination_first_ms);
+                const int new_level_matches = dluma_launch_matches_new_level(
+                    launch.generation, consumed_launch_generation,
+                    previous_level, (uintptr_t)observed_level,
+                    !launch.identity.map_name[0] ||
                     dluma_stricmp(launch.identity.map_name, observed_map) == 0,
-                    launch.attempt_ms, level_sample_ms) &&
-                dluma_utf8_to_wide(launch.identity.normalized_project_root,
-                    project, DLUMA_ARRAY_COUNT(project)) &&
-                dluma_workshop_validate_selected_project(project, observed_map))
-                selected_launch = 1;
+                    launch.attempt_ms, level_sample_ms);
+                selected_launch = new_level_matches &&
+                    dluma_utf8_to_wide(launch.identity.normalized_project_root,
+                        project, DLUMA_ARRAY_COUNT(project)) &&
+                    dluma_workshop_validate_selected_project(project, observed_map);
+                if (launch.generation != logged_launch_generation) {
+                    logged_launch_generation = launch.generation;
+                    dluma_log_u64("INFO", "selected_project_launch_owner_generation",
+                        launch.generation);
+                    dluma_log_pair("INFO", "selected_project_launch_owner_result",
+                        selected_launch ? (launch.previous_level ? "matched" :
+                            "matched_lifecycle_frontend") :
+                        (new_level_matches ? "root_or_anchor_no_match" : "level_transition_no_match"));
+                }
+            }
             if (selected_launch && same_active_map &&
                 !dluma_project_roots_same_identity(g_dluma.active_project_root, project)) {
                 same_active_map = 0;

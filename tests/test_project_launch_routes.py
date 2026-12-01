@@ -265,15 +265,23 @@ def test_mod_permission_confirmation_gates_both_project_mount_paths() -> None:
     hook = ui.split("static ULONG_PTR dluma_ui_project_premount_hook(", 1)[1]
     hook = hook.split("static ULONG_PTR __fastcall dluma_ui_custom_game_premount_hook(", 1)[0]
     check = hook.index("!dluma_ui_project_permissions_allow_launch(")
-    assert check < hook.index("if (!isolation_enabled)")
+    direct_mount = hook.index("if (!isolation_enabled)")
+    assert check < direct_mount
+    outgoing = hook.index("dluma_ui_read_level_snapshot(")
+    assert outgoing < check
+    assert "launch_attempt_ms - launch_previous_sample > 3000U" in hook[outgoing:check]
+    direct = hook[direct_mount:hook.index("evidence.route =", direct_mount)]
+    assert "dluma_ui_read_level_snapshot(" not in direct
+    assert "dluma_ui_record_selected_project_launch(" in direct
     assert check < hook.index("dluma_project_launch_admission_begin_premount(")
     assert "dluma_ui_loading_release_pending_presentation();\n        goto done;" in hook[check:]
     confirmation = ui.split("static int dluma_ui_project_permissions_allow_launch(", 1)[1]
     confirmation = confirmation.split("static void dluma_ui_log_project_premount_hit(", 1)[0]
-    assert confirmation.index("if (!(policy_mask & ~effective_policy))") < confirmation.index(
-        "dluma_lua_project_permission_preflight("
-    )
+    assert "if (check_permissions)\n            lua_checked" in confirmation
     assert "dluma_native_project_permission_preflight(" in confirmation
+    assert "!required_mods[0]" in confirmation
+    assert "DLUMA_ProjectPermissions_RequiredMods" in confirmation
+    assert "dluma_project_root_canonicalize(selected->custom_content_name" in confirmation
     assert "MB_DEFBUTTON2" in confirmation
     assert "if (response == IDYES &&" in confirmation
     assert "dluma_ui_capture_project_premount(" in confirmation

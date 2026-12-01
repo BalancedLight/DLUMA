@@ -96,7 +96,6 @@ int dluma_chapter_parse_stages(const char *text,unsigned size,DlumaChapterStages
     if (size>=3U && (unsigned char)p[0]==0xefU && (unsigned char)p[1]==0xbbU && (unsigned char)p[2]==0xbfU) p+=3;
     while (p<end) {
         const char *line_end=p;
-        char discard[DLUMA_CHAPTER_NAME_CAPACITY];
         unsigned i;
         while (line_end<end && *line_end!='\n') ++line_end;
         space(&p,line_end);
@@ -119,7 +118,7 @@ int dluma_chapter_parse_stages(const char *text,unsigned size,DlumaChapterStages
         space(&p,line_end);
         if (p==line_end || *p++!=',') return 0;
         space(&p,line_end);
-        if (!quoted(&p,line_end,discard,sizeof(discard))) return 0;
+        if (!quoted(&p,line_end,result.items[result.count].phase,sizeof(result.items[0].phase))) return 0;
         space(&p,line_end);
         if (p==line_end || *p++!=')') return 0;
         space(&p,line_end);
