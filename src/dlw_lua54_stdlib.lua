@@ -2010,5 +2010,58 @@ do
     end
     return session
   end
+  -- Encode one mod-owned checkpoint payload, never a native save format.
+  local function bad_save()
+    return invalid('invalid_skill_save','expected consistent custom tree XP, points and skill ranks')
+  end
+  local function checked_save(tree,costs,progress,skills)
+    if not shape(skills,{tree_id=true,points=true,ranks=true}) then return bad_save() end
+    local progression=std.new_skill_progression(tree,costs,progress)
+    if not progression or progress==nil then return bad_save() end
+    local xp=progression.snapshot()
+    if skills.tree_id~=xp.tree_id then return bad_save() end
+    local session=std.new_skill_session(tree,skills.ranks,skills.points)
+    if not session then return bad_save() end
+    return {progression=xp,skills=session.snapshot()}
+  end
+  function std.encode_skill_save(tree,costs,progress,skills)
+    local checked,issue=checked_save(tree,costs,progress,skills)
+    if not checked then return nil,issue end
+    local xp,rank_state=checked.progression,checked.skills
+    local keys={}
+    for key in next,rank_state.ranks do keys[#keys+1]=key end
+    table.sort(keys)
+    local chunks={string.format('DLS1\n%s\n%d:%d:%d:%d\n',xp.tree_id,xp.level,xp.xp,rank_state.points,#keys)}
+    for _,key in ipairs(keys) do
+      chunks[#chunks+1]=string.format('%s=%d\n',key,rank_state.ranks[key])
+    end
+    local result=table.concat(chunks)
+    if #result>1024 then
+      return invalid('skill_save_too_large','combined custom skill record exceeds one 1024-byte progress payload',xp.tree_id)
+    end
+    return result
+  end
+  function std.decode_skill_save(tree,costs,data)
+    if type(data)~='string' or #data>1024 then return bad_save() end
+    local version=data:match('^DLS([0-9]+)\n')
+    if version and version~='1' then
+      return invalid('unsupported_skill_save_version','this custom skill record uses another format')
+    end
+    local first,last,tree_id,level,xp,points,count=data:find('^DLS1\n([^\n]+)\n(%d+):(%d+):(%d+):(%d+)\n')
+    if not first or not id(tree_id,true) or #level>3 or #xp>10 or #points>10 or #count>3 then
+      return bad_save()
+    end
+    local ranks,pos={},last+1
+    for i=1,tonumber(count) do
+      local start,stop,key,rank=data:find('^([A-Za-z0-9_.%-]+)=(%d+)\n',pos)
+      if not start or not id(key) or ranks[key] or #rank>3 or tonumber(rank)==0 then
+        return bad_save()
+      end
+      ranks[key],pos=tonumber(rank),stop+1
+    end
+    if pos~=#data+1 then return bad_save() end
+    return checked_save(tree,costs,{tree_id=tree_id,level=tonumber(level),xp=tonumber(xp)},
+      {tree_id=tree_id,points=tonumber(points),ranks=ranks})
+  end
 end
 return { std=std, cond=cond, flow=flow, xui=xui, install_mod=install_mod }

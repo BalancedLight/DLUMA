@@ -246,6 +246,22 @@ persist the result. Save the progression and skill-session snapshots
 together with your own map save when you use them as one progression
 system. If they can reach the spendable point limit, handle a rejected
 point award explicitly; it does not undo the earlier XP grant.
+### Save one custom tree and its purchased ranks together
+
+`dluma.std.encode_skill_save(tree, costs, progression.snapshot(), session.snapshot())`
+creates a versioned payload for one tree. Put it in the `data` field of a
+map or project `progress_save` record. Check the return before writing:
+the helper rejects a different tree, invalid ranks or prerequisites, and
+a payload larger than the 1,024-byte record limit.
+
+After a successful `progress_load`, use
+`dluma.std.decode_skill_save(tree, costs, record.data)`. Decode validates
+both parts before returning `{progression, skills}`; it never changes a
+live session or storage. Restore the progression from the returned
+`progression` and the session from `skills.ranks` and `skills.points`.
+Rebind handlers after restoration. Temporary enable switches, callbacks
+and stock skills are not saved. Keep the authored tree IDs and cost
+curve stable or migrate explicitly when you update your record schema.
 ### Using a custom skill in gameplay
 
 `session.set_use_handler(skill_id, callback)` attaches or replaces a gameplay

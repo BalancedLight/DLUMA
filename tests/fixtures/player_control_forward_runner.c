@@ -124,13 +124,17 @@ int main(int argc, char** argv)
     };
     DlumaLua54Api api={0};
     FILE* fixture;
-    char src[16384];
+    char src[32768];
     size_t length,i;
     if (argc!=2 || !DLUMA_Lua54_GetApi(DLUMA_LUA54_ABI_VERSION,&api,sizeof(api))) return 2;
     fixture=fopen(argv[1],"rb");
     if (!fixture) return 2;
     length=fread(src,1,sizeof(src),fixture);
-    if (length==sizeof(src) || !feof(fixture) || ferror(fixture)) { fclose(fixture); return 2; }
+    if (length==sizeof(src) || !feof(fixture) || ferror(fixture)) {
+        fprintf(stderr,"Could not read the complete Lua fixture (limit %zu bytes)\n",sizeof(src)-1);
+        fclose(fixture);
+        return 2;
+    }
     fclose(fixture);
     for (i=0;i<sizeof(modes)/sizeof(*modes);++i)
         if (!run(&api,src,length,modes[i],0)) return 1;

@@ -100,6 +100,39 @@ assert(earned.snapshot().points == 1 and earned.snapshot().ranks.step == 1)
 assert(earned.close())
 local closed_points, points_closed = earned.grant_points(1)
 assert(not closed_points and points_closed.code == "skill_session_closed")
+-- One save payload holds both tree XP and acquired skill state.
+assert(type(dluma.std.encode_skill_save) == "function", "combined custom skill save missing")
+local save_curve = {100,150}
+local saved_xp = {tree_id=override_tree.id,level=2,xp=25}
+local saved_skills = {tree_id=override_tree.id,points=3,ranks={step=2,sibling=1}}
+local blob = assert(dluma.std.encode_skill_save(override_tree,save_curve,saved_xp,saved_skills))
+assert(#blob <= 1024 and blob == dluma.std.encode_skill_save(override_tree,save_curve,
+  saved_xp,{tree_id=override_tree.id,points=3,ranks={sibling=1,step=2}}))
+local decoded = assert(dluma.std.decode_skill_save(override_tree,save_curve,blob))
+assert(decoded.progression.xp == 25 and decoded.progression.level == 2)
+assert(decoded.skills.points == 3 and decoded.skills.ranks.step == 2 and decoded.skills.ranks.sibling == 1)
+assert(dluma.std.new_skill_session(override_tree,decoded.skills.ranks,decoded.skills.points).list_skills(true)[1].active)
+local invalid_save, invalid_save_issue = dluma.std.decode_skill_save(override_tree,save_curve,blob.."step=2\n")
+assert(not invalid_save and invalid_save_issue.code == "invalid_skill_save")
+local truncated_save, truncated_issue = dluma.std.decode_skill_save(override_tree,save_curve,blob:sub(1,-2))
+assert(not truncated_save and truncated_issue.code == "invalid_skill_save")
+local wrong_save, wrong_issue = dluma.std.decode_skill_save(skill_fixture,save_curve,blob)
+assert(not wrong_save and wrong_issue.code == "invalid_skill_save")
+local invalid_state, state_issue = dluma.std.encode_skill_save(override_tree,save_curve,
+  saved_xp,{tree_id=override_tree.id,points=3,ranks={step=99}})
+assert(not invalid_state and state_issue.code == "invalid_skill_save")
+local oldver, version_issue = dluma.std.decode_skill_save(override_tree,save_curve,blob:gsub("^DLS1","DLS9"))
+assert(not oldver and version_issue.code == "unsupported_skill_save_version")
+local big_tree = {id="test:big",label="Big",skills={}}
+local big_ranks = {}
+for i=1,12 do
+  local key=("skill%02d"):format(i)..string.rep("x",80)
+  big_tree.skills[i]={id=key,label="Big Skill"}
+  big_ranks[key]=1
+end
+local large, large_issue = dluma.std.encode_skill_save(big_tree,{100},
+  {tree_id=big_tree.id,level=1,xp=0},{tree_id=big_tree.id,points=0,ranks=big_ranks})
+assert(not large and large_issue.code == "skill_save_too_large")
 -- The rank watcher observes values supplied by the caller; it does not buy or grant skills.
 local events = {}
 local watch = assert(dluma.std.new_skill_rank_watcher("step", 3, function(event)
