@@ -1273,7 +1273,7 @@ function std.watch_marker_range(options)
 end
 -- Sample a moving, authored AI without claiming to drive its navigation.
 local ai_range_fields={entity=true,interval=true,reach_radius=true,release_radius=true,
-  vertical_tolerance=true,on_approach=true,on_reach=true,on_error=true}
+  vertical_tolerance=true,reach_samples=true,on_approach=true,on_reach=true,on_exit=true,on_error=true}
 function std.watch_ai_player_range(options)
   local function invalid()
     return error_of('invalid_ai_player_range','expected an AI handle, nested radii and a reach callback','world.position','world.query')
@@ -1284,11 +1284,15 @@ function std.watch_ai_player_range(options)
   local reach,release,y=options.reach_radius,options.release_radius,options.vertical_tolerance
   local interval=options.interval
   if interval==nil then interval=0.2 end
-  local approach,reached,on_error=options.on_approach,options.on_reach,options.on_error
+  local approach,reached,exited,on_error=options.on_approach,options.on_reach,options.on_exit,options.on_error
+  local reach_samples=options.reach_samples
+  if reach_samples==nil then reach_samples=1 end
   if (type(entity)~='table' and type(entity)~='userdata')
      or not finite(interval) or interval<0.1 or interval>5
      or not marker_extent(reach) or not marker_extent(release) or release<reach
-     or not marker_extent(y) or type(reached)~='function'
+     or not marker_extent(y)
+     or not finite(reach_samples) or reach_samples%1~=0 or reach_samples<1 or reach_samples>64
+     or (exited~=nil and type(exited)~='function') or type(reached)~='function'
      or (approach~=nil and type(approach)~='function')
      or (on_error~=nil and type(on_error)~='function') then return invalid() end
   local scope=dluma.script_scope()
@@ -1304,7 +1308,7 @@ function std.watch_ai_player_range(options)
   local stamp,err=map_api.current()
   if not stamp then return nil,err end
   local generation=stamp.map_generation
-  local token,inside=nil,false
+  local token,inside,consecutive=nil,false,0
   local function cancel()
     if not token then return false end
     local old=token
@@ -1326,51 +1330,66 @@ function std.watch_ai_player_range(options)
     if on_error and pcall(on_error,ctx,problem) then return end
     dluma.log('warn','watch_ai_player_range: '..problem.code:sub(1,80):gsub('%c',' '))
   end
+  local function sample_failed(ctx,problem,code)
+    if not inside then consecutive=0 end
+    failed(ctx,problem,code)
+  end
   token,err=timer.every_game(interval,function(ctx)
     if not current() then return end
     local identity,problem=ai.inspect(entity)
     if not current() then return end
-    if not identity then failed(ctx,problem,'ai_range_inspection_failed'); return end
+    if not identity then sample_failed(ctx,problem,'ai_range_inspection_failed'); return end
     if identity.map_generation~=generation then cancel(); return end
     local p
     p,problem=player_api.position()
     if not current() then return end
-    if not p then failed(ctx,problem,'ai_range_player_position_failed'); return end
+    if not p then sample_failed(ctx,problem,'ai_range_player_position_failed'); return end
     if p.map_generation~=generation then cancel(); return end
     local a
     a,problem=entity:position()
     if not current() then return end
-    if not a then failed(ctx,problem,'ai_range_actor_position_failed'); return end
+    if not a then sample_failed(ctx,problem,'ai_range_actor_position_failed'); return end
     if not nearest_marker_point(a) or not nearest_marker_point(p) then
-      failed(ctx,nil,'ai_range_invalid_position'); return
+      sample_failed(ctx,nil,'ai_range_invalid_position'); return
     end
     local dx,dy,dz=p.x+0.0-a.x,p.y+0.0-a.y,p.z+0.0-a.z
     local distance=math.sqrt(dx*dx+dz*dz)
     if not finite(distance) or not finite(dy) then
-      failed(ctx,nil,'ai_range_invalid_position'); return
+      sample_failed(ctx,nil,'ai_range_invalid_position'); return
     end
-    local callback,is_reach
+    local function invoke(callback)
+      -- Each callback gets its own copies even on a release/approach tick.
+      local ok,result,detail=pcall(callback,ctx,{
+        entity=entity,map_generation=generation,
+        actor={x=a.x,y=a.y,z=a.z},player={x=p.x,y=p.y,z=p.z},
+        horizontal_distance=distance,vertical_offset=dy,
+      })
+      if not current() then return false end
+      if not ok or ((result==nil or result==false) and detail~=nil) then
+        failed(ctx,ok and detail or nil,'ai_range_callback_failed')
+        return false
+      end
+      return true
+    end
+    local same_floor=math.abs(dy)<=y
     if inside then
-      if distance<=release and math.abs(dy)<=y then return end
+      if distance<=release and same_floor then return end
       inside=false
-      callback=approach
-    elseif distance<=reach and math.abs(dy)<=y then
-      callback,is_reach=reached,true
+      consecutive=0
+      if exited then
+        invoke(exited)
+        if not current() then return end
+      end
+    elseif distance<=reach and same_floor then
+      consecutive=math.min(reach_samples,consecutive+1)
+      if consecutive>=reach_samples then
+        if invoke(reached) then inside=true end
+        return
+      end
     else
-      callback=approach
+      consecutive=0
     end
-    if not callback then return end
-    local ok,result,detail=pcall(callback,ctx,{
-      entity=entity,map_generation=generation,
-      actor={x=a.x,y=a.y,z=a.z},player={x=p.x,y=p.y,z=p.z},
-      horizontal_distance=distance,vertical_offset=dy,
-    })
-    if not current() then return end
-    if not ok or ((result==nil or result==false) and detail~=nil) then
-      failed(ctx,ok and detail or nil,'ai_range_callback_failed')
-    elseif is_reach then
-      inside=true
-    end
+    if approach then invoke(approach) end
   end)
   if not token then return nil,err end
   return {cancel=cancel}
@@ -1515,5 +1534,134 @@ function std.await_marker_arrival(options)
   poll,problem=timers.every_game(game_delay_at_least(interval),function(ctx) sample(ctx,false) end)
   if not poll then cancel(); return nil,problem end
   return {cancel=cancel}
+end
+
+-- Pure authored skill data. This never mutates the stock skill manager.
+do
+  local tree_keys={id=true,label=true,skills=true}
+  local node_keys={id=true,label=true,description=true,icon=true,cost=true,max_rank=true,requires=true,action=true}
+  local function invalid(code,message,name)
+    return error_of(code,message,'std.skill_tree',nil,name)
+  end
+  local function shape(v,keys)
+    if type(v)~='table' or getmetatable(v)~=nil then return false end
+    for k in next,v do if not keys[k] then return false end end
+    return true
+  end
+  local function list_size(v,limit)
+    if type(v)~='table' or getmetatable(v)~=nil then return nil end
+    local n,m=0,0
+    for k in next,v do
+      if type(k)~='number' or k<1 or k>limit or k%1~=0 then return nil end
+      n=n+1
+      if k>m then m=k end
+    end
+    if n~=m then return nil end
+    return n
+  end
+  local function id(v,qualified)
+    if type(v)~='string' or #v>96 then return false end
+    if qualified then return v:match('^[a-zA-Z0-9_][a-zA-Z0-9_.%-]*:[a-zA-Z0-9_][a-zA-Z0-9_.%-]*$')~=nil end
+    return v:match('^[a-zA-Z0-9_][a-zA-Z0-9_.%-]*$')~=nil
+  end
+  local function text(v,limit)
+    return type(v)=='string' and #v>0 and #v<=limit and not v:find('%c')
+  end
+  local function bounded_integer(n,lo,hi)
+    return finite(n) and n>=lo and n<=hi and n%1==0
+  end
+  local function compile(tree)
+    if not shape(tree,tree_keys) or not id(tree.id,true) or not text(tree.label,128) then
+      return invalid('invalid_skill_tree','expected a namespaced tree ID, label and a dense skill list')
+    end
+    local n=list_size(tree.skills,128)
+    if not n or n==0 then return invalid('invalid_skill_tree','expected 1-128 skills',tree.id) end
+    local out={id=tree.id,label=tree.label,skills={}}
+    local by={}
+    for i=1,n do
+      local v=tree.skills[i]
+      if not shape(v,node_keys) or not id(v.id) or not text(v.label,128)
+        or (v.description~=nil and not text(v.description,1024))
+        or (v.icon~=nil and not text(v.icon,192))
+        or (v.action~=nil and not id(v.action,true))
+        or (v.cost~=nil and not bounded_integer(v.cost,0,10000))
+        or (v.max_rank~=nil and not bounded_integer(v.max_rank,1,100)) then
+        return invalid('invalid_skill','expected a valid skill definition',tree.id)
+      end
+      if by[v.id] then return invalid('duplicate_skill','skill ID is already used in this tree',v.id) end
+      local requires={}
+      if v.requires~=nil then
+        local count=list_size(v.requires,32)
+        if not count then return invalid('invalid_skill_requirement','expected at most 32 prerequisite IDs',v.id) end
+        local seen={}
+        for j=1,count do
+          local need=v.requires[j]
+          if not id(need) or seen[need] then
+            return invalid('invalid_skill_requirement','invalid or duplicate prerequisite',v.id)
+          end
+          requires[j],seen[need]=need,true
+        end
+      end
+      local node={id=v.id,label=v.label,description=v.description,icon=v.icon,
+        cost=v.cost or 1,max_rank=v.max_rank or 1,requires=requires,action=v.action}
+      by[v.id],out.skills[i]=node,node
+    end
+    local visiting,done={},{}
+    local function visit(node)
+      if done[node.id] then return true end
+      if visiting[node.id] then return invalid('skill_dependency_cycle','prerequisites cannot form a cycle',node.id) end
+      visiting[node.id]=true
+      for _,key in ipairs(node.requires) do
+        if not by[key] then return invalid('unknown_skill_requirement','prerequisite does not exist in this tree',node.id) end
+        local ok,problem=visit(by[key])
+        if not ok then return nil,problem end
+      end
+      visiting[node.id],done[node.id]=nil,true
+      return true
+    end
+    for _,node in ipairs(out.skills) do
+      local ok,problem=visit(node)
+      if not ok then return nil,problem end
+    end
+    return out,by
+  end
+  function std.compile_skill_tree(tree)
+    local out,problem=compile(tree)
+    if not out then return nil,problem end
+    return out
+  end
+  -- Return a proposed next state, not an unlock or a native action invocation.
+  function std.plan_skill_unlock(tree,ranks,points,skill)
+    local compiled,by=compile(tree)
+    if not compiled then return nil,by end
+    if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
+    if not bounded_integer(points,0,1000000000) or type(ranks)~='table' or getmetatable(ranks)~=nil then
+      return invalid('invalid_skill_state','expected a plain rank map and nonnegative points',compiled.id)
+    end
+    local next_ranks={}
+    for key,value in next,ranks do
+      if not by[key] or not bounded_integer(value,0,by[key].max_rank) then
+        return invalid('invalid_skill_state','rank does not match a skill in this tree',compiled.id)
+      end
+      if value>0 then next_ranks[key]=value end
+    end
+    for key in next,next_ranks do
+      for _,need in ipairs(by[key].requires) do
+        if not next_ranks[need] then
+          return invalid('invalid_skill_state','existing rank is missing a prerequisite',key)
+        end
+      end
+    end
+    local node=by[skill]
+    local old_rank=next_ranks[skill] or 0
+    if old_rank>=node.max_rank then return invalid('skill_max_rank','skill is already at maximum rank',skill) end
+    for _,need in ipairs(node.requires) do
+      if not next_ranks[need] then return invalid('skill_prerequisite_missing','unlock the prerequisite first: '..need,skill) end
+    end
+    if points<node.cost then return invalid('skill_points_insufficient','not enough points',skill) end
+    next_ranks[skill]=old_rank+1
+    return {tree_id=compiled.id,skill_id=skill,rank=old_rank+1,cost=node.cost,
+      points=points-node.cost,ranks=next_ranks,action=node.action}
+  end
 end
 return { std=std, cond=cond, flow=flow, xui=xui, install_mod=install_mod }

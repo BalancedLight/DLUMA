@@ -61,6 +61,8 @@ handle without a position query, see [AI identity inspection](AI_INSPECT.md).
 For Lua callbacks as a moving actor approaches and reaches the player, see
 [AI/player range](AI_PLAYER_RANGE.md).
 
+[Validate custom skill trees and plan rank purchases](CUSTOM_SKILL_TREES.md).
+
 ### Player-variable overrides
 
 Player-variable overrides support global, project and map mods with `world.write`

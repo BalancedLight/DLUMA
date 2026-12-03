@@ -21,6 +21,18 @@ the editor. Later, a movement command can use the sampled destination in
   `on_approach(ctx, sample)` runs on each valid sample while not in
   reach or after leaving the release bounds. It is a place for script
   logic, not an engine movement order.
+- Optional `reach_samples` (integer 1-64, default 1) makes `on_reach`
+  wait for consecutive valid in-range samples. At the default interval,
+  three samples require two more running timer checks after the first
+  contact. Separate floors, leaving the inner radius, or an unreadable
+  sample before reach reset the count. Time spent paused adds no samples.
+  `on_approach` can still run while contact is being confirmed.
+- Optional `on_exit(ctx, sample)` delivers one notification after a
+  successful reach when the actor leaves the release bounds. This is
+  useful for clearing a chase or wind-up effect. It runs before
+  `on_approach` on that sample and is not fired by missing data, stale map
+  handles, or cancellation. A retryable callback error does not replay
+  this edge. Other callback errors retire only that watcher.
 - Samples contain the original `entity`, fresh copied `actor` and
   `player` XYZ tables, `horizontal_distance`, `vertical_offset`
   (player Y minus actor Y), and `map_generation`.
@@ -52,6 +64,7 @@ local function start_arena_chaser()
         reach_radius = 1.5,
         release_radius = 2.5,
         vertical_tolerance = 1.0,
+        reach_samples = 3, -- optional wind-up; defaults to immediate reach
         on_reach = function(ctx, sample)
             dluma.log("info", ("Arena chaser reached the player (%.1f units)")
                 :format(sample.horizontal_distance))

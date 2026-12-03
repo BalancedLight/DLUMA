@@ -124,3 +124,70 @@ events,h=setup()
 fault='stale'; tick()
 assert(#events==0 and not h:cancel() and warnings==0)
 print('PASS AI/player range: moving samples, floor/hysteresis, unready data, stale map and actor, callback retries/faults, cancellation and validation')
+
+
+-- Optional wind-up counts consecutive valid running samples. An unreadable
+-- sample before reach resets the count; it never fabricates an exit.
+reset(); local observed={}
+events,h=setup(function(o)
+    o.reach_samples=3
+    o.on_reach=function(_,s) observed[#observed+1]='reach'; assert(s.horizontal_distance==1) end
+    o.on_exit=function(_,s) observed[#observed+1]='exit'; assert(s.horizontal_distance>3 or math.abs(s.vertical_offset)>1) end
+end)
+assert(h)
+player={1,0,0}; tick(); tick()
+assert(#observed==0)
+fault='player'; tick(); fault=nil
+tick(); tick(); assert(#observed==0)
+tick(); assert(table.concat(observed,',')=='reach')
+fault='actor'; tick(); fault=nil
+player={2.5,0,0}; tick(); assert(#observed==1)
+player={1,2,0}; tick(); tick(); assert(table.concat(observed,',')=='reach,exit')
+player={1,0,0}; tick(); tick(); tick(); assert(table.concat(observed,',')=='reach,exit,reach')
+player={4,0,0}; tick(); assert(table.concat(observed,',')=='reach,exit,reach,exit')
+assert(h:cancel())
+
+-- Leaving the inner range before reach resets the wind-up; an exit callback
+-- is not triggered if the player never completed reach.
+reset(); local fires,exits=0,0
+events,h=setup(function(o)
+    o.reach_samples=2
+    o.on_reach=function() fires=fires+1 end
+    o.on_exit=function() exits=exits+1 end
+end)
+player={1,0,0}; tick()
+player={2.5,0,0}; tick()
+player={1,0,0}; tick(); assert(fires==0 and exits==0)
+tick(); assert(fires==1 and exits==0)
+fault='changed'; tick(); assert(exits==0 and not h:cancel())
+
+-- The exit callback can cancel its own watcher without a subsequent approach.
+reset(); local calls=0
+events,h=setup(function(o)
+    o.on_exit=function() calls=calls+1; assert(h:cancel()) end
+end)
+player={1,0,0}; tick()
+player={4,0,0}; tick(); tick()
+assert(calls==1 and table.concat(events)=='R')
+
+-- Retryable exit failures do not repeat edge notifications or stop other work.
+reset(); calls=0
+events,h=setup(function(o)
+    o.on_exit=function()
+        calls=calls+1
+        return nil,{code='not_ready',retryable=true}
+    end
+end)
+player={1,0,0}; tick(); player={4,0,0}; tick(); tick()
+assert(calls==1 and table.concat(events)=='RAA' and warnings==0)
+assert(h:cancel())
+
+-- Bad options don't register a timer.
+reset()
+for _,bad in ipairs({0,1.5,65,math.huge,'3'}) do
+    local _,result,problem=setup(function(o) o.reach_samples=bad end)
+    assert(not result and problem.code=='invalid_ai_player_range' and seq==0)
+end
+local _,result,problem=setup(function(o) o.on_exit=true end)
+assert(not result and problem.code=='invalid_ai_player_range' and seq==0)
+print('PASS AI/player wind-up samples and exit callbacks')
