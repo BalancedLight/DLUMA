@@ -560,4 +560,33 @@ mod:on_key("114", function(_, pressed)
         if not ok then emit("FAIL","custom-skill-preview",tostring(err)) end
     end
 end)
+-- F2 samples the same authored spawn marker from two control orientations.
+local function marker_facing_probe()
+    local at = run
+    if not at or not active(at) or at.marker_facing_done then return end
+    local api = std.player_facing_marker
+    if type(api) ~= "function" then emit("BLOCKED","marker-facing","helper_missing"); return end
+    local sample, why = api("MapStart", 0, "SpawnPoint")
+    if not sample then emit("BLOCKED","marker-facing",issue(why)); return end
+    local previous = at.marker_facing_first
+    local info = ("dot=%.3f distance=%.2f generation=%d"):format(
+        sample.dot,sample.horizontal_distance,sample.map_generation)
+    if not previous then
+        at.marker_facing_first = sample
+        emit("START","marker-facing",info.."; turn around and press F2")
+    elseif sample.map_generation == previous.map_generation
+        and math.abs(sample.horizontal_distance-previous.horizontal_distance) < 0.4
+        and math.abs(sample.dot-previous.dot) >= 1 and sample.facing ~= previous.facing then
+        at.marker_facing_done = true
+        emit("PASS","marker-facing",info.."; changed sides of marker")
+    else
+        emit("INCONCLUSIVE","marker-facing",info)
+    end
+end
+mod:on_key("113", function(_, pressed)
+    if pressed then
+        local ok, err = pcall(marker_facing_probe)
+        if not ok then emit("FAIL","marker-facing",tostring(err)) end
+    end
+end)
 return mod

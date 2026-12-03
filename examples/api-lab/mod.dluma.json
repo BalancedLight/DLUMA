@@ -16,7 +16,8 @@
     "game.read",
     "player.read",
     "storage.mod",
-    "ui.overlay"
+    "ui.overlay",
+    "world.query"
   ],
   "load_priority": 0
 }
