@@ -7,6 +7,28 @@ local skill_session = assert(dluma.std.new_skill_session(skill_fixture,{},1))
 local skill_calls = 0
 assert(skill_session.bind_action("test:step",function() skill_calls=skill_calls+1 end))
 assert(skill_session.unlock("step").points == 0 and skill_calls == 1)
+assert(type(skill_session.list_skills) == "function", "custom skill state query missing")
+local owned = assert(skill_session.list_skills(true))
+assert(#owned == 1 and owned[1].id == "step" and owned[1].rank == 1)
+assert(owned[1].enabled and owned[1].active and owned[1].max_rank == 1)
+owned[1].rank = 99
+assert(skill_session.set_enabled("step", false))
+local disabled_skill = assert(skill_session.list_skills(true))[1]
+assert(disabled_skill.rank == 1 and not disabled_skill.enabled and not disabled_skill.active)
+assert(skill_session.snapshot().ranks.step == 1 and skill_session.snapshot().points == 0)
+assert(skill_session.set_enabled("step", true) and skill_session.list_skills(true)[1].active)
+local fresh = assert(dluma.std.new_skill_session(skill_fixture,{},1))
+assert(#fresh.list_skills(true) == 0 and not fresh.list_skills()[1].active)
+assert(fresh.set_enabled("step", false))
+local ignored, unavailable_skill = fresh.unlock("step")
+assert(not ignored and unavailable_skill.code == "skill_disabled" and fresh.snapshot().points == 1)
+local changed, bad_toggle = fresh.set_enabled("step", "false")
+assert(not changed and bad_toggle.code == "invalid_skill_enabled_state")
+local unknown, unknown_toggle = fresh.set_enabled("missing", true)
+assert(not unknown and unknown_toggle.code == "unknown_skill")
+assert(fresh.close())
+local unavailable_list, closed_list = fresh.list_skills()
+assert(not unavailable_list and closed_list.code == "skill_session_closed")
 -- The rank watcher observes values supplied by the caller; it does not buy or grant skills.
 local events = {}
 local watch = assert(dluma.std.new_skill_rank_watcher("step", 3, function(event)

@@ -1860,7 +1860,7 @@ do
     if not compiled then return nil,by end
     local owned,problem=copy_skill_ranks(compiled,by,ranks,points)
     if not owned then return nil,problem end
-    local handlers,actions={},{}
+    local handlers,actions,disabled={},{},{}
     local closed,busy=false,false
     for _,node in ipairs(compiled.skills) do
       if node.action then actions[node.action]=true end
@@ -1877,6 +1877,34 @@ do
       return {tree_id=compiled.id,points=points,ranks=copy}
     end
     session.snapshot=snapshot
+    -- Session switches are transient and never change purchased rank or points.
+    function session.list_skills(owned_only)
+      local ok,issue=available()
+      if not ok then return nil,issue end
+      if owned_only~=nil and type(owned_only)~='boolean' then
+        return invalid('invalid_skill_list_filter','expected an optional boolean owned-only filter',compiled.id)
+      end
+      local result={}
+      for _,node in ipairs(compiled.skills) do
+        local rank=owned[node.id] or 0
+        if not owned_only or rank>0 then
+          local enabled=not disabled[node.id]
+          result[#result+1]={id=node.id,label=node.label,rank=rank,max_rank=node.max_rank,
+            enabled=enabled,active=enabled and rank>0}
+        end
+      end
+      return result
+    end
+    function session.set_enabled(skill,enabled)
+      local ok,issue=available()
+      if not ok then return nil,issue end
+      if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
+      if type(enabled)~='boolean' then
+        return invalid('invalid_skill_enabled_state','expected true or false',skill)
+      end
+      disabled[skill]=not enabled or nil
+      return true
+    end
     function session.bind_action(action,handler)
       local ok,issue=available()
       if not ok then return nil,issue end
@@ -1899,6 +1927,9 @@ do
     function session.unlock(skill)
       local ok,issue=available()
       if not ok then return nil,issue end
+      if id(skill) and disabled[skill] then
+        return invalid('skill_disabled','this custom skill is disabled for this session',skill)
+      end
       local plan,failure=plan_unlock(compiled,by,owned,points,skill)
       if not plan then return nil,failure end
       if plan.action then

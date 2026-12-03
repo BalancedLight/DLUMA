@@ -185,3 +185,16 @@ to list the stock definitions from that copy of the game. The report
 includes each authored ID, category and source, plus tier, maximum level
 and point cost where declared. This is not a list of the player's owned
 skills and does not provide live ranks or change any save.
+
+### Inspect and toggle your custom skills
+
+`session.list_skills()` returns the tree's custom skills and their current
+rank, maximum rank, enabled state and active state. Pass `true` for owned
+skills only. An entry is active when it is both learned and enabled.
+
+`session.set_enabled("fireball", false)` disables a custom skill for this
+Lua session; pass `true` to re-enable it. A disabled node cannot be unlocked,
+but toggling it does not spend points, erase the learned rank, change a
+prerequisite, or alter the saved snapshot. Check `active` in the map's ability
+handler; this does not undo an effect already applied. These calls do not
+list or change stock skills.
