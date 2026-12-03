@@ -206,3 +206,16 @@ The override does not change requirements or acquired ranks. If the
 callback returns false or raises, the unlock leaves ranks and points
 unchanged and does not call the original callback as a fallback. This is
 an unlock hook, not a stock ability override or a gameplay input binding.
+
+
+### Using a custom skill in gameplay
+
+`session.set_use_handler(skill_id, callback)` attaches or replaces a gameplay
+callback for a custom skill. Pass `nil` to remove it. From your mod's input or
+gameplay event, call `session.use_skill(skill_id)`. It invokes the handler
+only while the skill is unlocked and enabled, and passes `tree_id`,
+`skill_id`, and the current `rank`. Use never spends points or changes rank.
+Returning `false` rejects the use; an exception reports failure without taking
+down other skills. A mod can award tree XP inside an accepted use handler and
+refresh its authored XP bar using the existing progression helpers. These
+calls do not hook stock input, grant native skills, or register a skill tab.

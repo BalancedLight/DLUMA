@@ -1860,7 +1860,7 @@ do
     if not compiled then return nil,by end
     local owned,problem=copy_skill_ranks(compiled,by,ranks,points)
     if not owned then return nil,problem end
-    local handlers,actions,disabled,overrides={},{},{},{}
+    local handlers,actions,disabled,overrides,use_handlers={},{},{},{},{}
     local closed,busy=false,false
     for _,node in ipairs(compiled.skills) do
       if node.action then actions[node.action]=true end
@@ -1935,6 +1935,33 @@ do
       overrides[skill]=handler
       return true
     end
+    -- A use handler runs only for a learned, enabled custom skill and does not purchase it.
+    function session.set_use_handler(skill,handler)
+      local ok,issue=available()
+      if not ok then return nil,issue end
+      if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
+      if handler~=nil and type(handler)~='function' then
+        return invalid('invalid_skill_use_handler','expected a Lua function or nil',skill)
+      end
+      use_handlers[skill]=handler
+      return true
+    end
+    function session.use_skill(skill)
+      local ok,issue=available()
+      if not ok then return nil,issue end
+      if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
+      if disabled[skill] then return invalid('skill_disabled','this custom skill is disabled for this session',skill) end
+      local rank=owned[skill]
+      if not rank then return invalid('skill_not_owned','unlock this custom skill before using it',skill) end
+      local handler=use_handlers[skill]
+      if not handler then return invalid('skill_use_missing','bind a use handler for this custom skill',skill) end
+      busy=true
+      local ran,outcome=pcall(handler,{tree_id=compiled.id,skill_id=skill,rank=rank})
+      busy=false
+      if not ran then return invalid('skill_use_failed','the custom skill use handler raised an error',skill) end
+      if outcome==false then return invalid('skill_use_rejected','the custom skill use handler declined this use',skill) end
+      return {tree_id=compiled.id,skill_id=skill,rank=rank}
+    end
     function session.unlock(skill)
       local ok,issue=available()
       if not ok then return nil,issue end
@@ -1964,7 +1991,7 @@ do
       if closed then return true end
       local ok,issue=available()
       if not ok then return nil,issue end
-      closed,handlers,overrides=true,{},{}
+      closed,handlers,overrides,use_handlers=true,{},{},{}
       return true
     end
     return session
