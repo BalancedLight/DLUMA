@@ -160,7 +160,10 @@ local controls = {}
 for index = 1, 8 do
     controls[index] = ("MagicXP/Fill%02d"):format(index)
 end
-local meter = assert(progression.bind_xp_bar(controls, dluma.hud.set_opacity))
+local meter = assert(progression.bind_xp_bar(controls, function(path, fill)
+    if fill >= 0.5 then return dluma.hud.show(path) end
+    return dluma.hud.hide(path)
+end))
 
 -- Call from your authored XP award, removal, or level-up handler.
 local writes, problem = meter.refresh()
@@ -174,9 +177,23 @@ The binding remembers successful writes and skips unchanged segments. A
 failed write does not roll back XP; a later refresh retries the unapplied
 segments. Create a new binding when opening a different screen, or call
 `invalidate()` then `refresh()` when the same screen is recreated. Avoid
-sharing the same controls with another writer. The last partially filled
-segment is translucent. This uses existing HUD opacity permissions; it
-does not add XUI elements or resize a native progress bar.
+sharing the same controls with another writer. This example rounds to the
+nearest segment and uses the HUD show/hide route verified in Player.
+Opacity is capability-gated. The binding does not add XUI elements or
+resize a native progress bar.
+
+For an existing design, name the bar group and each direct fill element in
+Dying Light XUI Editor and save your project copy as .xui. Use **Save As**
+when starting from a read-only stock document. Run this before packing:
+
+```powershell
+python tools/inspect_xp_bar_xui.py "<project HUD.xui>" --group MagicXP --fill Fill01 Fill02 Fill03 Fill04 Fill05 Fill06 Fill07 Fill08
+```
+
+Use a scene-relative path such as `CustomHud/MagicXP` for a nested group.
+List the fills in the order they should appear. The tool prints a Lua
+`controls` table and rejects missing or ambiguous IDs. It does not edit the
+XUI, package the HUD, or test that Player loaded your project copy.
 
 ### Inspect stock skill IDs (offline)
 
