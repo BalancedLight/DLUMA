@@ -81,6 +81,25 @@ assert(not unlearned_use and unlearned_issue.code == "skill_not_owned" and uses 
 assert(unlearned.close())
 local closed_use, closed_issue = unlearned.use_skill("step")
 assert(not closed_use and closed_issue.code == "skill_session_closed")
+-- Gameplay XP can fund an unlock without replacing the active skill session.
+local earned = assert(dluma.std.new_skill_session(override_tree,{},0))
+assert(type(earned.grant_points) == "function", "custom skill point award missing")
+local funded_calls = 0
+assert(earned.bind_action("test:step",function() funded_calls=funded_calls+1 end))
+local unfunded, short = earned.unlock("step")
+assert(not unfunded and short.code == "skill_points_insufficient")
+local bank = assert(earned.grant_points(2))
+assert(bank.points == 2 and not bank.ranks.step and funded_calls == 0)
+bank.points = 99
+assert(earned.unlock("step").points == 1 and funded_calls == 1)
+local rejected_points, bad_points = earned.grant_points(-1)
+assert(not rejected_points and bad_points.code == "invalid_skill_points_amount")
+local rejected_overflow, bad_overflow = earned.grant_points(1000000000)
+assert(not rejected_overflow and bad_overflow.code == "skill_points_overflow")
+assert(earned.snapshot().points == 1 and earned.snapshot().ranks.step == 1)
+assert(earned.close())
+local closed_points, points_closed = earned.grant_points(1)
+assert(not closed_points and points_closed.code == "skill_session_closed")
 -- The rank watcher observes values supplied by the caller; it does not buy or grant skills.
 local events = {}
 local watch = assert(dluma.std.new_skill_rank_watcher("step", 3, function(event)

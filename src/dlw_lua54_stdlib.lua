@@ -1877,6 +1877,20 @@ do
       return {tree_id=compiled.id,points=points,ranks=copy}
     end
     session.snapshot=snapshot
+    -- A mod can award spendable custom points without rebuilding the session.
+    function session.grant_points(amount)
+      local ok,issue=available()
+      if not ok then return nil,issue end
+      local limit=1000000000
+      if not bounded_integer(amount,0,limit) then
+        return invalid('invalid_skill_points_amount','expected bounded nonnegative skill points',compiled.id)
+      end
+      if amount>limit-points then
+        return invalid('skill_points_overflow','grant would exceed the custom skill point limit',compiled.id)
+      end
+      points=points+amount
+      return snapshot()
+    end
     -- Session switches are transient and never change purchased rank or points.
     function session.list_skills(owned_only)
       local ok,issue=available()

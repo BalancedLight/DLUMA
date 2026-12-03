@@ -225,6 +225,27 @@ unchanged and does not call the original callback as a fallback. This is
 an unlock hook, not a stock ability override or a gameplay input binding.
 
 
+### Award spendable points when a tree levels up
+
+Custom XP and spendable skill points are independent. Keep the same skill
+session when a player earns points, so their ranks, enable switches and
+registered callbacks stay intact. For example, award one point for every
+level an accepted XP grant crosses:
+
+```lua
+local before = progression.snapshot().level
+local after = assert(progression.grant_xp(earned_xp, true))
+if after.level > before then
+    assert(session.grant_points(after.level - before))
+end
+```
+
+`session.grant_points(amount)` returns a copied skill-session snapshot.
+It does not unlock a node, invoke a callback, grant stock points or
+persist the result. Save the progression and skill-session snapshots
+together with your own map save when you use them as one progression
+system. If they can reach the spendable point limit, handle a rejected
+point award explicitly; it does not undo the earlier XP grant.
 ### Using a custom skill in gameplay
 
 `session.set_use_handler(skill_id, callback)` attaches or replaces a gameplay
