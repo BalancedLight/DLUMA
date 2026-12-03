@@ -1630,11 +1630,7 @@ do
     if not out then return nil,problem end
     return out
   end
-  -- Return a proposed next state, not an unlock or a native action invocation.
-  function std.plan_skill_unlock(tree,ranks,points,skill)
-    local compiled,by=compile(tree)
-    if not compiled then return nil,by end
-    if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
+  local function copy_skill_ranks(compiled,by,ranks,points)
     if not bounded_integer(points,0,1000000000) or type(ranks)~='table' or getmetatable(ranks)~=nil then
       return invalid('invalid_skill_state','expected a plain rank map and nonnegative points',compiled.id)
     end
@@ -1652,6 +1648,12 @@ do
         end
       end
     end
+    return next_ranks
+  end
+  local function plan_unlock(compiled,by,ranks,points,skill)
+    if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
+    local next_ranks,issue=copy_skill_ranks(compiled,by,ranks,points)
+    if not next_ranks then return nil,issue end
     local node=by[skill]
     local old_rank=next_ranks[skill] or 0
     if old_rank>=node.max_rank then return invalid('skill_max_rank','skill is already at maximum rank',skill) end
@@ -1662,6 +1664,83 @@ do
     next_ranks[skill]=old_rank+1
     return {tree_id=compiled.id,skill_id=skill,rank=old_rank+1,cost=node.cost,
       points=points-node.cost,ranks=next_ranks,action=node.action}
+  end
+  -- Return a proposed next state, not an unlock or a native action invocation.
+  function std.plan_skill_unlock(tree,ranks,points,skill)
+    local compiled,by=compile(tree)
+    if not compiled then return nil,by end
+    return plan_unlock(compiled,by,ranks,points,skill)
+  end
+  -- A session belongs to the Lua mod that creates and holds it. Only a
+  -- registered function can be dispatched; IDs are never evaluated as code.
+  function std.new_skill_session(tree,ranks,points)
+    local compiled,by=compile(tree)
+    if not compiled then return nil,by end
+    local owned,problem=copy_skill_ranks(compiled,by,ranks,points)
+    if not owned then return nil,problem end
+    local handlers,actions={},{}
+    local closed,busy=false,false
+    for _,node in ipairs(compiled.skills) do
+      if node.action then actions[node.action]=true end
+    end
+    local function available()
+      if closed then return invalid('skill_session_closed','this skill session is closed',compiled.id) end
+      if busy then return invalid('skill_session_busy','a skill action is already running',compiled.id) end
+      return true
+    end
+    local session={}
+    local function snapshot()
+      local copy={}
+      for key,rank in next,owned do copy[key]=rank end
+      return {tree_id=compiled.id,points=points,ranks=copy}
+    end
+    session.snapshot=snapshot
+    function session.bind_action(action,handler)
+      local ok,issue=available()
+      if not ok then return nil,issue end
+      if not id(action,true) or not actions[action] or type(handler)~='function' then
+        return invalid('invalid_skill_action','expected an action declared by this tree and a Lua function',compiled.id)
+      end
+      if handlers[action] then return invalid('duplicate_skill_action','action is already bound',action) end
+      handlers[action]=handler
+      return true
+    end
+    function session.unbind_action(action)
+      local ok,issue=available()
+      if not ok then return nil,issue end
+      if not id(action,true) or not actions[action] then
+        return invalid('invalid_skill_action','expected an action declared by this tree',compiled.id)
+      end
+      handlers[action]=nil
+      return true
+    end
+    function session.unlock(skill)
+      local ok,issue=available()
+      if not ok then return nil,issue end
+      local plan,failure=plan_unlock(compiled,by,owned,points,skill)
+      if not plan then return nil,failure end
+      if plan.action then
+        local handler=handlers[plan.action]
+        if not handler then return invalid('skill_action_missing','bind this skill action before unlocking it',plan.action) end
+        busy=true
+        local ran,outcome=pcall(handler,{tree_id=plan.tree_id,skill_id=plan.skill_id,
+          previous_rank=plan.rank-1,rank=plan.rank,cost=plan.cost,action=plan.action})
+        busy=false
+        if not ran then return invalid('skill_action_failed','the skill action raised an error',plan.action) end
+        if outcome==false then return invalid('skill_action_rejected','the skill action declined this unlock',plan.action) end
+      end
+      owned,points=plan.ranks,plan.points
+      plan.ranks=snapshot().ranks
+      return plan
+    end
+    function session.close()
+      if closed then return true end
+      local ok,issue=available()
+      if not ok then return nil,issue end
+      closed,handlers=true,{}
+      return true
+    end
+    return session
   end
 end
 return { std=std, cond=cond, flow=flow, xui=xui, install_mod=install_mod }

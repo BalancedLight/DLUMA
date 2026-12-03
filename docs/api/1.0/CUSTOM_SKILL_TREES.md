@@ -31,6 +31,34 @@ sparse lists, missing prerequisites, cycles, and invalid saved ranks return
 `nil, error`. The helper preserves the authored order, and both results
 are plain copies rather than live menu or player objects.
 
+## Bind and invoke a Lua skill action
+
+Create a session from a tree, a saved rank map (or `{}`), and the available custom
+points. Each session keeps its own state and handler bindings.
+
+```lua
+local session = assert(dluma.std.new_skill_session(tree, { brace = 1 }, 3))
+assert(session.bind_action("arena:on_guard", function(event)
+    -- Mod code receives the skill ID and the previous and proposed ranks.
+    arena_guard_rank = event.rank
+end))
+local unlock, err = session.unlock("guard")
+if unlock then
+    local save = session.snapshot() -- { tree_id, points, ranks }; save it yourself
+end
+```
+
+Bind a function with `session.bind_action(action_id, fn)` for an action named by
+the tree. Duplicate bindings are rejected; use `session.unbind_action(action_id)`
+before rebinding. The callback runs once per successful rank purchase and should
+finish synchronously. Its event is a separate table with `tree_id`, `skill_id`,
+`previous_rank`, `rank`, `cost`, and `action`. An unbound action, thrown error,
+or explicit `false` leaves rank and points unchanged. Callback side effects
+outside the session are the mod's responsibility and cannot be rolled back.
+One session rejecting an unlock does not stop other sessions. Call `session.close()`
+to discard its bindings; snapshots remain readable. A Lua session isn't a
+native registry, doesn't modify stock skills, and won't add anything to XUI yet.
+
 ## Stock Skills screen integration (not implemented)
 
 Local `DW/Data0.pak` has `data/menu/scr/menuskills.xui` using the native
