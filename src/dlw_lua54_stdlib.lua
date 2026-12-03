@@ -1976,7 +1976,7 @@ do
       if outcome==false then return invalid('skill_use_rejected','the custom skill use handler declined this use',skill) end
       return {tree_id=compiled.id,skill_id=skill,rank=rank}
     end
-    function session.unlock(skill)
+    local function propose(skill)
       local ok,issue=available()
       if not ok then return nil,issue end
       if id(skill) and disabled[skill] then
@@ -1988,6 +1988,16 @@ do
       if plan.action and not handler then
         return invalid('skill_action_missing','bind this skill action before unlocking it',plan.action)
       end
+      return plan,handler
+    end
+    function session.preview_unlock(skill)
+      local plan,issue=propose(skill)
+      if not plan then return nil,issue end
+      return plan
+    end
+    function session.unlock(skill)
+      local plan,handler=propose(skill)
+      if not plan then return nil,handler end
       if handler then
         local target=plan.action or skill
         busy=true

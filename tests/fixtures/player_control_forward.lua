@@ -35,6 +35,13 @@ local override_tree = {id="test:override",label="Override",skills={
 }}
 local custom = assert(dluma.std.new_skill_session(override_tree,{},3))
 assert(type(custom.set_unlock_handler) == "function", "custom unlock override missing")
+assert(type(custom.preview_unlock) == "function", "custom skill unlock preview missing")
+local no_handler, missing_handler = custom.preview_unlock("step")
+assert(not no_handler and missing_handler.code == "skill_action_missing")
+assert(custom.set_enabled("step", false))
+local no_preview, disabled_preview = custom.preview_unlock("step")
+assert(not no_preview and disabled_preview.code == "skill_disabled")
+assert(custom.set_enabled("step", true))
 local shared_calls, override_calls = 0, 0
 assert(custom.bind_action("test:step", function() shared_calls=shared_calls+1 end))
 assert(custom.set_unlock_handler("step", function(event)
@@ -42,6 +49,11 @@ assert(custom.set_unlock_handler("step", function(event)
   override_calls = override_calls + 1
   return false
 end))
+local preview = assert(custom.preview_unlock("step"))
+assert(preview.rank == 1 and preview.cost == 1 and preview.points == 2 and preview.ranks.step == 1)
+preview.ranks.step = 100
+assert(override_calls == 0 and shared_calls == 0 and custom.snapshot().points == 3
+  and not custom.snapshot().ranks.step)
 local veto, veto_issue = custom.unlock("step")
 assert(not veto and veto_issue.code == "skill_action_rejected")
 assert(custom.snapshot().points == 3 and not custom.snapshot().ranks.step and shared_calls == 0)

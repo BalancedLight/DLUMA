@@ -31,6 +31,19 @@ sparse lists, missing prerequisites, cycles, and invalid saved ranks return
 `nil, error`. The helper preserves the authored order, and both results
 are plain copies rather than live menu or player objects.
 
+## Preview a custom skill purchase for XUI
+
+`session.preview_unlock(skill_id)` runs the same static checks as
+`session.unlock`: enabled state, rank cap, prerequisites, point balance, and
+whether the configured action has a handler. Use the proposed rank and cost
+to draw a row or show the returned error code as its disabled reason. The plan
+is a copy. Nothing is spent or learned, and no handler is called.
+
+When the player confirms, call `session.unlock(skill_id)` rather than applying
+the preview yourself. The live state may have changed and the handler can
+still decline the purchase. This is for a mod's custom skills, not the game's
+stock Skills tab.
+
 ## Bind and invoke a Lua skill action
 
 Create a session from a tree, a saved rank map (or `{}`), and the available custom
