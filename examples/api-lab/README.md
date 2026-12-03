@@ -21,6 +21,7 @@ Player APIs, not campaign progress or a replacement Skills screen.
 | Lua skill action | First spawn runs it on an empty lab slot; F9 can repeat it. | A declined callback does not spend points; a successful purchase invokes its callback once; a second purchase at max rank does not invoke it. |
 | Storage | After a successful skill probe, exit and reopen **the same lab** without pressing F9 again. | Startup reads rank 1 and one point from the test mod's own slot. This is a storage round trip, not restoration of a campaign skill. |
 | Custom-tree XP | First boot seeds the dedicated lab XP slot; restart Player on the same map and profile. | `PASS custom-tree-xp` records level 2 and 15 carried XP after earning/removal and keeps a second tree untouched. A distinct Player process must report `PASS custom-tree-xp-reload` with 135 XP remaining. |
+| Custom skill toggles | Start the lab with the current Lua helper. | A disabled custom node blocks unlock, enabling lets it unlock once, and disable/re-enable preserves its acquired rank. |
 | Native Skills menu purchase | Not connected. | Never count F9 or the custom-tree XP probe as a native purchase. |
 
 An approved older DLUMA build can run the existing read/timer checks, but it

@@ -171,6 +171,26 @@ local function progression_probe()
     emit("PASS", "custom-tree-xp", "level=2 xp=15; second tree unchanged; snapshot written")
 end
 
+-- Live host check for this mod's own skills; never writes a stock skill or save.
+local function skill_toggle_probe()
+    local session = assert(std.new_skill_session(tree, {}, 1))
+    if not session.list_skills then emit("BLOCKED", "custom-skill-toggle", "helper unavailable"); return end
+    local calls = 0
+    assert(session.bind_action("lab:observe", function() calls = calls + 1 end))
+    assert(#session.list_skills(true) == 0)
+    assert(session.set_enabled("single", false))
+    local denied, problem = session.unlock("single")
+    assert(not denied and issue(problem) == "skill_disabled" and calls == 0 and session.snapshot().points == 1)
+    assert(session.set_enabled("single", true) and session.unlock("single").rank == 1 and calls == 1)
+    assert(session.list_skills(true)[1].active)
+    assert(session.set_enabled("single", false))
+    local hidden = session.list_skills(true)[1]
+    assert(hidden.rank == 1 and not hidden.enabled and not hidden.active and session.snapshot().points == 0)
+    assert(session.set_enabled("single", true) and session.list_skills(true)[1].active and calls == 1)
+    assert(session.close())
+    emit("PASS", "custom-skill-toggle", "owned rank=1 survived disable and re-enable; one unlock")
+end
+
 mod:on_map_load(function()
     local map, err = dluma.map.current()
     if not map then emit("BLOCKED", "map-context", issue(err)); return end
@@ -180,6 +200,8 @@ mod:on_map_load(function()
     emit(dluma.map.is_current(map) and "PASS" or "FAIL", "map-context",
         ("map=%s project=%s generation=%s"):format(map.map, tostring(map.project), tostring(map.map_generation)))
     probe_player(run)
+    local toggle_ok, toggle_err = pcall(skill_toggle_probe)
+    if not toggle_ok then emit("FAIL", "custom-skill-toggle", tostring(toggle_err)) end
     local xp_ok, xp_err = pcall(progression_probe)
     if not xp_ok then emit("FAIL", "custom-tree-xp", tostring(xp_err)) end
     if readback() then
