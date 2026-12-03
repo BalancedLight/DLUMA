@@ -105,6 +105,18 @@ directional links. It starts hidden and disabled, so visibility and focus
 must be verified rather than assumed. Driver `G_10` explicitly opts out of
 focus. All ten Legend buttons are claimed.
 
+### Reproduce the disposable native purchase baseline
+
+Run `tools/stage_stock_skills_lab.py <Data0.pak> <new-staging-dir>
+--lab-player-setup <DLUMAApiLab/default_player_setup.scr>` as one command.
+This writes a separate `lab-purchase-player-setup.scr` and records both
+setup hashes. It does not alter the source setup. The disposable Player
+trial showed Agility level 2 and one point; purchasing **Lab: Second Wind**
+through the built-in menu spent that point, and the buy prompt disappeared.
+That proves native purchase of the authored node, not stock ownership
+access, Lua dispatch, or saved rank. Use only the isolated API Lab and restore
+its original setup after a trial.
+
 ### Observe a skill rank without buying it
 
 ```lua

@@ -25,6 +25,26 @@ COMMON_XML = b'<skill id="Lookback" cat="runner" tier="8"/>\n'
 
 
 class StockSkillLabTests(unittest.TestCase):
+    def test_prepares_one_native_point_without_changing_other_setup_bytes(self):
+        import stage_stock_skills_lab as lab
+        stock = (b'// Example: Level(1, "Runner");\r\n'
+                 b'    Level(1, "Fighter");\r\n'
+                 b'\tLevel(1, "Runner");\r\n'
+                 b'    Level(1, "Status");\r\n')
+        expected = stock.replace(b'\tLevel(1,', b'\tLevel(2,')
+        stage = getattr(lab, "prepare_purchase_setup", None)
+        self.assertIsNotNone(stage, "Missing offline purchase setup generator")
+        self.assertEqual(stage(stock), expected)
+
+    def test_refuses_absent_already_raised_or_ambiguous_runner_level(self):
+        import stage_stock_skills_lab as lab
+        stage = getattr(lab, "prepare_purchase_setup", None)
+        self.assertIsNotNone(stage, "Missing offline purchase setup generator")
+        for stock in (b'', b'Level(2, "Runner");\n',
+                      b'Level(1, "Runner");\nLevel(3, "Runner");\n'):
+            with self.assertRaisesRegex(ValueError, "Runner"):
+                stage(stock)
+
     def test_only_runner_slot_and_previously_missing_edge_change(self):
         result = build_overlay(PAUSE, MENU, {"common_skills.xml": COMMON_XML})
         patched = result[SKILLS]

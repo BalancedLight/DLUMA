@@ -4,6 +4,7 @@ import codecs
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -18,6 +19,20 @@ TIER = 7
 ORIGINAL_POSITION = "713.999939,461.999969,0.000000"
 GRID_POSITION = "480.000000,273.000000,0.000000"
 LAB_CATALOG = "data/locale/En/loader_texts_all.scr"
+
+
+def prepare_purchase_setup(data):
+    """Stage the authored level that grants one point in the isolated lab."""
+    if b"/*" in data or b"\0" in data:
+        raise ValueError("Cannot identify an unambiguous Runner level in this setup")
+    matches = list(re.finditer(
+        rb'^[ \t]*Level[ \t]*\([ \t]*([0-9]+)[ \t]*,[ \t]*"Runner"[ \t]*\)[ \t]*;[ \t]*\r?$',
+        data, re.MULTILINE,
+    ))
+    if len(matches) != 1 or matches[0][1] != b"1":
+        raise ValueError("Expected exactly one authored level-1 Runner statement")
+    start, end = matches[0].span(1)
+    return data[:start] + b"2" + data[end:]
 
 
 def properties_offsets(data):
@@ -172,6 +187,8 @@ def main():
     parser.add_argument("input", type=Path, help="Local stock Data0.pak")
     parser.add_argument("output", type=Path, help="New staging directory, not a live game directory")
     parser.add_argument("--base-pack", type=Path, help="Stock DLUMA pack for a lab-only startup pack")
+    parser.add_argument("--lab-player-setup", type=Path,
+                        help="Read the disposable Lab setup and stage a separate one-point fixture")
     args = parser.parse_args()
     try:
         with zipfile.ZipFile(args.input) as package:
@@ -179,7 +196,11 @@ def main():
             definitions = {name: read_asset(package, f"data/skills/{name}") for name in listed}
             original = read_asset(package, SKILLS)
             output = build_overlay(read_asset(package, PAUSE), original, definitions)
+        setup = args.lab_player_setup.read_bytes() if args.lab_player_setup else None
+        trial = prepare_purchase_setup(setup) if setup is not None else None
         args.output.mkdir()
+        if trial is not None:
+            (args.output / "lab-purchase-player-setup.scr").write_bytes(trial)
         for path, data in output.items():
             target = args.output / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +214,11 @@ def main():
             "skill": SKILL_ID,
             "tier": TIER,
             "live_verified": False,
+            "purchase_setup": None if trial is None else {
+                "input_sha256": hashlib.sha256(setup).hexdigest(),
+                "staged_sha256": hashlib.sha256(trial).hexdigest(),
+                "expected_native_agility_points": 1,
+            },
             "inputs": {SKILLS: hashlib.sha256(original).hexdigest(),
                        COMMON: hashlib.sha256(definitions["common_skills.xml"]).hexdigest()},
             "outputs": {path: hashlib.sha256(data).hexdigest() for path, data in output.items()},
