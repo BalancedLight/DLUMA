@@ -228,5 +228,35 @@ function run_nearest_marker_regression(exports)
     assert(not hit and err.code=="stale_map_generation" and #reads==0)
     dluma.player.position=read_player
     within_marker_regressions(exports.std)
+    clear()
+    local face=exports.std.player_facing_marker
+    assert(type(face)=="function","missing player_facing_marker helper")
+    local reads_forward=0
+    dluma.player.control_forward=function()
+        reads_forward=reads_forward+1
+        return point(0,0.6,0.8,7)
+    end
+    positions.Front=point(1,42,8,7)
+    positions.Back=point(1,2,0,7)
+    positions.Flank=point(6,2,3,7)
+    positions.Above=point(1,11,3,7)
+    local facing=assert(face("Front",1,"ModelObject"))
+    assert(facing.facing and facing.dot==1 and facing.horizontal_distance==5 and facing.map_generation==7)
+    assert(reads[#reads][2]=="ModelObject")
+    assert(not assert(face("Back",0)).facing and assert(face("Flank",0)).dot==0)
+    local no_dir,issue=face("Above",0.5)
+    assert(not no_dir and issue.code=="horizontal_direction_unavailable" and issue.retryable)
+    local bad,bad_input=face("Front",1.01)
+    assert(not bad and bad_input.code=="invalid_argument")
+    local absent,missing=face("Missing",0.5)
+    assert(not absent and missing.code=="marker_not_found" and reads_forward==3)
+    local denied_issue={code="permission_denied",permission="player.read"}
+    dluma.player.control_forward=function() return nil,denied_issue end
+    local none,denied=face("Front",0.5)
+    assert(not none and denied==denied_issue)
+    dluma.player.control_forward=function() generation=8; return point(0,0,1,7) end
+    local stale,changed=face("Front",0.5)
+    assert(not stale and changed.code=="stale_map_generation" and changed.retryable)
+    print("PASS facing-marker semantics")
     return true
 end

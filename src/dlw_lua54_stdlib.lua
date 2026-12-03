@@ -1127,6 +1127,50 @@ function std.nearest_named_marker(names, expected_class)
   return {name=best_name,marker_position=best_pos,player_position={x=x,y=y,z=z},
     distance=math.sqrt(best_squared),map_generation=generation}
 end
+-- Compare horizontal control direction against an exact authored marker.
+function std.player_facing_marker(name, min_dot, expected_class)
+  if not nearest_marker_name(name) or not finite(min_dot) or min_dot < -1 or min_dot > 1
+      or (expected_class~=nil and not nearest_marker_name(expected_class)) then
+    return error_of('invalid_argument','expected an exact marker and a dot threshold from -1 to 1','world.position','world.query')
+  end
+  local scope=dluma.script_scope()
+  if scope~='map' and scope~='project' then
+    return error_of('scope_denied','marker facing requires project or map Lua','world.position','world.query',name)
+  end
+  local player_api=dluma.player
+  if not player_api or type(player_api.control_forward)~='function' then
+    return error_of('unsupported_capability','marker facing needs a control-object direction read','player.control_forward','player.read',name)
+  end
+  local sample,problem=std.nearest_named_marker({name},expected_class)
+  if not sample then
+    if problem then return nil,problem end
+    return error_of('marker_not_found','authored marker is not available in the active map','world.position','world.query',name,true)
+  end
+  local generation=sample.map_generation
+  local origin,marker=sample.player_position,sample.marker_position
+  local dx,dz=marker.x-origin.x,marker.z-origin.z
+  local distance=math.sqrt(dx*dx+dz*dz)
+  local function no_direction()
+    return error_of('horizontal_direction_unavailable','player or marker has no usable horizontal direction','world.position','world.query',name,true)
+  end
+  if distance<1e-6 then return no_direction() end
+  local direction,why=player_api.control_forward()
+  if dluma.map.is_current(generation)~=true or (type(direction)=='table' and direction.map_generation~=generation) then
+    return nearest_marker_stale(name)
+  end
+  if not direction then
+    if type(why)=='table' then return nil,why end
+    return error_of('player_control_forward_unavailable','could not read current control direction','player.control_forward','player.read',name,true)
+  end
+  if not nearest_marker_point(direction) then
+    return error_of('invalid_position','invalid copied control direction','player.control_forward','player.read',name)
+  end
+  local dx_f,dz_f=direction.x,direction.z
+  local horizontal=math.sqrt(dx_f*dx_f+dz_f*dz_f)
+  if horizontal<1e-6 then return no_direction() end
+  local dot=math.max(-1,math.min(1,(dx*dx_f+dz*dz_f)/(distance*horizontal)))
+  return {name=name,facing=dot>=min_dot,dot=dot,horizontal_distance=distance,map_generation=generation}
+end
 local function marker_extent(value) return finite(value) and value>=0 and value<=1000000 end
 local function marker_read_apis()
   local map_api,player_api,world_api=dluma.map,dluma.player,dluma.world

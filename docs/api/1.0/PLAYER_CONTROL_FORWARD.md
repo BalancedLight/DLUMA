@@ -25,6 +25,16 @@ local along_reference = forward.x * reference.x
 return along_reference >= 0.7
 ```
 
+For directional map hints, `dluma.std.player_facing_marker("Portal", 0.7)`
+returns `{name, facing, dot, horizontal_distance, map_generation}`.
+It compares the horizontal control direction with the direction to an exact
+named marker. A dot of 1 is straight ahead, 0 is to either side, and -1 is
+straight behind. It ignores vertical separation. Combine it with
+`player_within_marker` when floors or range matter. It uses sequential
+read-only samples from one map generation, not a camera or an atomic
+engine query. No usable horizontal direction returns a retryable error,
+not a false match. The mod needs `player.read` and `world.query`.
+
 `not_ready` (no active map), `player_control_forward_unavailable` (no
 qualified actor/frame at the instant of the call), and
 `stale_map_generation` (map owner changed) are retryable. Retry on a
