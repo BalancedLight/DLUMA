@@ -312,4 +312,58 @@ mod:on_key("118", function(_, pressed)
         if not ok then emit("FAIL", "custom-xp-hud", tostring(err)) end
     end
 end)
+-- F6 uses a learned custom ability and displays the XP it earns.
+local function skill_use_bar_probe()
+    local at = run
+    if not at or not active(at) or at.use_bar_done then return end
+    if not at.use_bar then
+        local xp = assert(std.new_skill_progression(tree, {100}))
+        local session = assert(std.new_skill_session(tree, {single=1}, 0))
+        local paths = {}
+        for i = 1, 8 do paths[i] = ("ApiLabXP/Fill%02d"):format(i) end
+        local meter = {step=1,xp=xp,session=session,calls=0}
+        meter.bar = assert(xp.bind_xp_bar(paths, function(path, alpha)
+            if alpha >= 0.5 then return dluma.hud.show(path) end
+            return dluma.hud.hide(path)
+        end))
+        assert(session.set_use_handler("single", function(event)
+            assert(event.rank == 1 and event.skill_id == "single")
+            assert(xp.grant_xp(25))
+            meter.calls = meter.calls + 1
+        end))
+        at.use_bar = meter
+    end
+    local meter = at.use_bar
+    local step = meter.step
+    if not meter.pending then
+        if step == 2 then assert(meter.session.set_enabled("single", false)) end
+        if step == 3 then assert(meter.session.set_enabled("single", true)) end
+        local result, why = meter.session.use_skill("single")
+        if step == 2 then assert(not result and issue(why) == "skill_disabled")
+        else assert(result and result.rank == 1, issue(why)) end
+        assert(meter.session.snapshot().points == 0 and meter.session.snapshot().ranks.single == 1)
+        meter.pending = true
+    end
+    local expected = step == 3 and 50 or 25
+    assert(meter.xp.snapshot().xp == expected and meter.calls == expected / 25)
+    local writes, why = meter.bar.refresh()
+    if not writes then emit("BLOCKED","custom-skill-use-xp",issue(why)); return end
+    if not meter.visible then
+        local shown, problem = dluma.hud.show("ApiLabXP")
+        if not shown then emit("BLOCKED","custom-skill-use-xp",issue(problem)); return end
+        meter.visible = true
+    end
+    if step == 2 then assert(writes == 0) end
+    emit(step == 3 and "PASS" or "DRAW", "custom-skill-use-xp",
+        ("step=%d xp=%d calls=%d writes=%d"):format(step,expected,meter.calls,writes))
+    meter.pending = false
+    meter.step = step + 1
+    if step == 3 then at.use_bar_done = true; assert(meter.session.close()) end
+end
+mod:on_key("117", function(_, pressed)
+    if pressed then
+        local ok, err = pcall(skill_use_bar_probe)
+        if not ok then emit("FAIL", "custom-skill-use-xp", tostring(err)) end
+    end
+end)
 return mod
