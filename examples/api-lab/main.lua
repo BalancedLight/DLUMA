@@ -191,6 +191,34 @@ local function skill_toggle_probe()
     emit("PASS", "custom-skill-toggle", "owned rank=1 survived disable and re-enable; one unlock")
 end
 
+-- Override one mod-owned node and leave its sibling's shared callback alone.
+local function skill_override_probe()
+    local custom = {id = "lab:override", label = "Override", skills = {
+        {id = "one", label = "First", action = "lab:shared", max_rank = 2},
+        {id = "two", label = "Second", action = "lab:shared"}
+    }}
+    local session = assert(std.new_skill_session(custom, {}, 3))
+    if not session.set_unlock_handler then emit("BLOCKED", "custom-skill-override", "helper unavailable"); return end
+    local default_calls, overrides = 0, 0
+    assert(session.bind_action("lab:shared", function() default_calls = default_calls + 1 end))
+    assert(session.set_unlock_handler("one", function(event)
+        assert(event.skill_id == "one" and event.rank == 1)
+        overrides = overrides + 1
+        return false
+    end))
+    local rejected, why = session.unlock("one")
+    assert(not rejected and issue(why) == "skill_action_rejected")
+    assert(session.snapshot().points == 3 and not session.snapshot().ranks.one
+        and overrides == 1 and default_calls == 0)
+    assert(session.set_unlock_handler("one", function() overrides = overrides + 1 end))
+    assert(session.unlock("one").rank == 1 and default_calls == 0)
+    assert(session.unlock("two").rank == 1 and default_calls == 1)
+    assert(session.set_unlock_handler("one", nil))
+    assert(session.unlock("one").rank == 2 and default_calls == 2 and overrides == 2)
+    assert(session.close())
+    emit("PASS", "custom-skill-override", "veto spent zero; sibling unchanged; default restored")
+end
+
 mod:on_map_load(function()
     local map, err = dluma.map.current()
     if not map then emit("BLOCKED", "map-context", issue(err)); return end
@@ -200,6 +228,8 @@ mod:on_map_load(function()
     emit(dluma.map.is_current(map) and "PASS" or "FAIL", "map-context",
         ("map=%s project=%s generation=%s"):format(map.map, tostring(map.project), tostring(map.map_generation)))
     probe_player(run)
+    local override_ok, override_err = pcall(skill_override_probe)
+    if not override_ok then emit("FAIL", "custom-skill-override", tostring(override_err)) end
     local toggle_ok, toggle_err = pcall(skill_toggle_probe)
     if not toggle_ok then emit("FAIL", "custom-skill-toggle", tostring(toggle_err)) end
     local xp_ok, xp_err = pcall(progression_probe)
