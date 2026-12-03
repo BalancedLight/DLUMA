@@ -1,5 +1,7 @@
 """Build a private API Lab overlay for one pre-existing Runner menu button."""
 import argparse
+import codecs
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -146,13 +148,14 @@ def build_startup_pack(base, destination, overlay):
     if len(set(names)) != len(names) or set(overlay).intersection(names):
         raise ValueError("Ambiguous or occupied lab pack entry")
     catalog = read_asset(base, LAB_CATALOG)
-    if SKILL_ID.encode("ascii").lower() in catalog.lower():
+    encoding = ("utf-16-le" if catalog.startswith(codecs.BOM_UTF16_LE) else
+                "utf-16-be" if catalog.startswith(codecs.BOM_UTF16_BE) else "utf-8")
+    if SKILL_ID.casefold() in catalog.decode(encoding).casefold():
         raise ValueError("The test skill is already localized")
     strings = (
-        f'\nString("Skill_{SKILL_ID}", "Lab: Second Wind")\n'
-        f'String("SkillDesc_{SKILL_ID}", "API Lab test skill. No gameplay effect.")\n'
-    ).encode("ascii")
-    import copy
+        f'\r\nString("Skill_{SKILL_ID}", "Lab: Second Wind")\r\n'
+        f'String("SkillDesc_{SKILL_ID}", "API Lab test skill. No gameplay effect.")\r\n'
+    ).encode(encoding)
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as rebuilt:
         rebuilt.comment = base.comment
         for member in members:

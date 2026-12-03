@@ -52,7 +52,7 @@ class StockSkillLabTests(unittest.TestCase):
         with zipfile.ZipFile(base, "w") as archive:
             archive.writestr("data/unrelated.scr", b"unchanged")
             archive.writestr("data/locale/En/loader_texts_all.scr",
-                             b'!String(s, s)\nString("KeepMe", "Same")\n')
+                             '!String(s, s)\r\nString("KeepMe", "Same")\r\n'.encode("utf-16"))
         dst = io.BytesIO()
         with zipfile.ZipFile(base) as original:
             lab.build_startup_pack(original, dst, {SKILLS: b"xui", COMMON: b"skills"})
@@ -61,10 +61,10 @@ class StockSkillLabTests(unittest.TestCase):
             self.assertEqual(generated.read("data/unrelated.scr"), b"unchanged")
             self.assertEqual(generated.read(SKILLS), b"xui")
             self.assertEqual(generated.read(COMMON), b"skills")
-            catalog = generated.read("data/locale/En/loader_texts_all.scr")
-            self.assertIn(b'String("KeepMe", "Same")', catalog)
-            self.assertIn(b'String("Skill_DLUMAApiLabRunnerSlot7", "Lab: Second Wind")', catalog)
-            self.assertIn(b'String("SkillDesc_DLUMAApiLabRunnerSlot7",', catalog)
+            catalog = generated.read("data/locale/En/loader_texts_all.scr").decode("utf-16")
+            self.assertIn('String("KeepMe", "Same")', catalog)
+            self.assertIn('String("Skill_DLUMAApiLabRunnerSlot7", "Lab: Second Wind")', catalog)
+            self.assertIn('String("SkillDesc_DLUMAApiLabRunnerSlot7",', catalog)
 
     def test_never_takes_an_occupied_slot(self):
         with self.assertRaisesRegex(ValueError, "does not match"):
