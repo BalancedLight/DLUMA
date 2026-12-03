@@ -124,3 +124,24 @@ increase, even if it raises an error. This helper does not read the game by itse
 verify that an increase was a purchase, spend points, or register a native skill.
 `generation` must be monotonic within a watcher; recreate the watcher across
 a process restart.
+
+### Earn XP for a custom tree
+
+```lua
+local progression = assert(dluma.std.new_skill_progression(tree, {100, 150, 250}))
+assert(progression.grant_xp(80))       -- bank XP; leave the level unchanged
+assert(progression.remove_xp(20))      -- remove banked XP without losing levels
+local next = progression.next_level() -- 100 required, 40 still needed
+assert(progression.grant_xp(40))
+assert(progression.level_up())         -- consumes 100 XP, leaving level 2
+assert(progression.grant_xp(180, true))-- opt into auto-level and carry the surplus
+local save = progression.snapshot()   -- {tree_id, level, xp}
+```
+
+The list contains XP costs for successive levels, beginning at level 1. A tree
+can have up to 100 levels. XP is banked and carried forward on level-up; removals
+stop at zero. The grant and remove amounts are nonnegative whole numbers.
+The optional third constructor argument restores a snapshot from the same tree;
+use your map's save storage to persist it. This does not alter stock XP, spend
+native skill points, add UI, or choose when gameplay should award XP. A map script
+can grant XP when its quest, training encounter, or other authored event succeeds.

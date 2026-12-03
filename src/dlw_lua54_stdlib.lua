@@ -1680,6 +1680,75 @@ do
     if not compiled then return nil,by end
     return plan_unlock(compiled,by,ranks,points,skill)
   end
+  -- Banked XP is independent for each custom tree. No calls alter stock
+  -- progression or invent a native acquisition event.
+  function std.new_skill_progression(tree,costs,saved)
+    local compiled,issue=compile(tree)
+    if not compiled then return nil,issue end
+    local count=list_size(costs,99)
+    if not count or count==0 then
+      return invalid('invalid_skill_xp_curve','expected 1-99 next-level XP costs',compiled.id)
+    end
+    local curve={}
+    local limit=1000000000
+    for i=1,count do
+      if not bounded_integer(costs[i],1,limit) then
+        return invalid('invalid_skill_xp_curve','every level cost must be a positive bounded integer',compiled.id)
+      end
+      curve[i]=costs[i]
+    end
+    local level,xp=1,0
+    if saved~=nil then
+      if not shape(saved,{tree_id=true,level=true,xp=true}) or saved.tree_id~=compiled.id
+        or not bounded_integer(saved.level,1,count+1) or not bounded_integer(saved.xp,0,limit) then
+        return invalid('invalid_skill_progression_state','expected a snapshot for this tree and level range',compiled.id)
+      end
+      level,xp=saved.level,saved.xp
+    end
+    local progression={}
+    local function snapshot()
+      return {tree_id=compiled.id,level=level,xp=xp}
+    end
+    progression.snapshot=snapshot
+    function progression.next_level()
+      local required=curve[level]
+      return {level=level,max_level=count+1,at_max=required==nil,
+        next_level=required and level+1 or nil,required_xp=required or 0,
+        remaining_xp=required and math.max(required-xp,0) or 0}
+    end
+    function progression.grant_xp(amount,auto_level)
+      if not bounded_integer(amount,0,limit) or (auto_level~=nil and type(auto_level)~='boolean') then
+        return invalid('invalid_skill_xp_amount','expected bounded nonnegative XP and optional boolean auto-level',compiled.id)
+      end
+      if amount>limit-xp then
+        return invalid('skill_xp_overflow','grant would exceed the XP bank limit',compiled.id)
+      end
+      xp=xp+amount
+      if auto_level then
+        while curve[level] and xp>=curve[level] do
+          xp=xp-curve[level]
+          level=level+1
+        end
+      end
+      return snapshot()
+    end
+    function progression.remove_xp(amount)
+      if not bounded_integer(amount,0,limit) then
+        return invalid('invalid_skill_xp_amount','expected bounded nonnegative XP',compiled.id)
+      end
+      xp=math.max(xp-amount,0)
+      return snapshot()
+    end
+    function progression.level_up()
+      local required=curve[level]
+      if not required then return invalid('skill_level_capped','this tree is at its level cap',compiled.id) end
+      if xp<required then return invalid('skill_xp_insufficient','not enough XP for the next level',compiled.id) end
+      xp=xp-required
+      level=level+1
+      return snapshot()
+    end
+    return progression
+  end
   -- A caller-fed observer for one skill. Observations do not mutate native
   -- state, charge points, or prove a purchase. A gap or reload is a baseline,
   -- never a reason to synthesize events for ranks we did not observe.
