@@ -130,7 +130,8 @@ local function readback()
         local valid = value.version == 1 and value.checkpoint == "ranked" and value.data == "rank=1;points=1"
         emit(valid and "PASS" or "FAIL", "skill-storage-reload", valid and "rank=1 points=1" or "unexpected saved value")
     else
-        emit("READY", "skill-storage-reload", "no lab record yet; F9 writes it")
+        emit("READY", "skill-storage-reload", "no lab record yet; first spawn runs the skill probe")
+        return true
     end
 end
 
@@ -143,7 +144,13 @@ mod:on_map_load(function()
     emit(dluma.map.is_current(map) and "PASS" or "FAIL", "map-context",
         ("map=%s project=%s generation=%s"):format(map.map, tostring(map.project), tostring(map.map_generation)))
     probe_player(run)
-    readback()
+    if readback() then
+        local at = run
+        local token, err = timer.after_game(1, function()
+            if active(at) then skill_probe() end
+        end)
+        if not token then emit('BLOCKED', 'skill-lua-dispatch', issue(err)) end
+    end
     emit("PENDING", "stock-skills-menu", "no native purchase route in this build")
 end)
 

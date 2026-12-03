@@ -18,8 +18,8 @@ Player APIs, not campaign progress or a replacement Skills screen.
 | --- | --- | --- |
 | Map and spawn | Start the lab and wait for the player to spawn. | Exact map name and live generation, finite player coordinates, and a valid living health sample. Walk and re-enter if comparing spawn positions. |
 | Pause-aware timer | Press F8, pause with Escape promptly, wait at least 10 seconds, then resume. | No timer completion during the pause; the probe sees both edges and completes after resume. A short or absent pause is inconclusive. |
-| Lua skill action | Press F9 once. | A declined callback does not spend points; a successful purchase invokes its callback once; a second purchase at max rank does not invoke it. |
-| Storage | After a successful F9, exit and reopen **the same lab** without pressing F9 again. | Startup reads rank 1 and one point from the test mod's own slot. This is a storage round trip, not restoration of a campaign skill. |
+| Lua skill action | First spawn runs it on an empty lab slot; F9 can repeat it. | A declined callback does not spend points; a successful purchase invokes its callback once; a second purchase at max rank does not invoke it. |
+| Storage | After a successful skill probe, exit and reopen **the same lab** without pressing F9 again. | Startup reads rank 1 and one point from the test mod's own slot. This is a storage round trip, not restoration of a campaign skill. |
 | Native Skills menu | Not connected. | Never count F9 as a native purchase or a stock menu pass. |
 
 An approved older DLUMA build can run the existing read/timer checks, but it
