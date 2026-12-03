@@ -1,3 +1,15 @@
+-- Exercise the embedded skill API inside the production helper's sandbox.
+assert(getmetatable == nil and setmetatable == nil and rawget == nil)
+local skill_fixture = {id="test:tree",label="Tree",skills={
+  {id="step",label="Step",action="test:step"}
+}}
+local skill_session = assert(dluma.std.new_skill_session(skill_fixture,{},1))
+local skill_calls = 0
+assert(skill_session.bind_action("test:step",function() skill_calls=skill_calls+1 end))
+assert(skill_session.unlock("step").points == 0 and skill_calls == 1)
+-- A public read-only proxy has a protected metatable and is not schema data.
+local bad_tree, skill_problem = dluma.std.compile_skill_tree(dluma)
+assert(not bad_tree and skill_problem.code == "invalid_skill_tree")
 local project = dluma.current_project()
 local position = project:sub(1, 10) == "position__"
 local mode = position and project:sub(11) or project

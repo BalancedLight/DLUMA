@@ -6824,6 +6824,19 @@ static void dluma_helper_set_namespace(lua_State* state, int root_index, const c
     lua_setfield(state, root_index, name);
 }
 
+/* Private to the embedded chunk: test table shape without exposing any
+ * metatable, raw accessor, or sandbox global to authored scripts. */
+static int dluma_helper_stdlib_plain_table(lua_State* state)
+{
+    int plain = lua_type(state, 1) == LUA_TTABLE;
+    if (plain && lua_getmetatable(state, 1)) {
+        plain = 0;
+        lua_pop(state, 1);
+    }
+    lua_pushboolean(state, plain);
+    return 1;
+}
+
 static int dluma_helper_build_api(DlumaHelperScript* script)
 {
     lua_State* state = script->state;
@@ -7134,8 +7147,9 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
                               g_dluma_lua54_stdlib_source_size,
                               "=dluma.stdlib", "t");
     if (result == LUA_OK) {
+        lua_pushcfunction(state, dluma_helper_stdlib_plain_table);
         dluma_helper_begin_budget(script);
-        result = dluma_helper_pcall(state, 0, 1);
+        result = dluma_helper_pcall(state, 1, 1);
         if (!dluma_helper_finish_protected(script, result, "dluma.stdlib")) return 0;
         if (!lua_istable(state, -1)) {
             dluma_helper_record_error(script, "dluma.stdlib",

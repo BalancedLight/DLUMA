@@ -1537,6 +1537,15 @@ function std.await_marker_arrival(options)
 end
 
 -- Pure authored skill data. This never mutates the stock skill manager.
+-- The host passes a private plain-table predicate; plain Lua fixtures instead
+-- run the source with normal base functions before embedding it.
+local skill_plain_table = ...
+if not skill_plain_table then
+  local base_getmetatable = getmetatable
+  skill_plain_table = function(value)
+    return type(value)=='table' and base_getmetatable~=nil and base_getmetatable(value)==nil
+  end
+end
 do
   local tree_keys={id=true,label=true,skills=true}
   local node_keys={id=true,label=true,description=true,icon=true,cost=true,max_rank=true,requires=true,action=true}
@@ -1544,12 +1553,12 @@ do
     return error_of(code,message,'std.skill_tree',nil,name)
   end
   local function shape(v,keys)
-    if type(v)~='table' or getmetatable(v)~=nil then return false end
+    if not skill_plain_table(v) then return false end
     for k in next,v do if not keys[k] then return false end end
     return true
   end
   local function list_size(v,limit)
-    if type(v)~='table' or getmetatable(v)~=nil then return nil end
+    if not skill_plain_table(v) then return nil end
     local n,m=0,0
     for k in next,v do
       if type(k)~='number' or k<1 or k>limit or k%1~=0 then return nil end
@@ -1631,7 +1640,7 @@ do
     return out
   end
   local function copy_skill_ranks(compiled,by,ranks,points)
-    if not bounded_integer(points,0,1000000000) or type(ranks)~='table' or getmetatable(ranks)~=nil then
+    if not bounded_integer(points,0,1000000000) or not skill_plain_table(ranks) then
       return invalid('invalid_skill_state','expected a plain rank map and nonnegative points',compiled.id)
     end
     local next_ranks={}
