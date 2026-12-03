@@ -20,7 +20,8 @@ Player APIs, not campaign progress or a replacement Skills screen.
 | Pause-aware timer | Press F8, pause with Escape promptly, wait at least 10 seconds, then resume. | No timer completion during the pause; the probe sees both edges and completes after resume. A short or absent pause is inconclusive. |
 | Lua skill action | First spawn runs it on an empty lab slot; F9 can repeat it. | A declined callback does not spend points; a successful purchase invokes its callback once; a second purchase at max rank does not invoke it. |
 | Storage | After a successful skill probe, exit and reopen **the same lab** without pressing F9 again. | Startup reads rank 1 and one point from the test mod's own slot. This is a storage round trip, not restoration of a campaign skill. |
-| Native Skills menu | Not connected. | Never count F9 as a native purchase or a stock menu pass. |
+| Custom-tree XP | First boot seeds the dedicated lab XP slot; restart Player on the same map and profile. | `PASS custom-tree-xp` records level 2 and 15 carried XP after earning/removal and keeps a second tree untouched. A distinct Player process must report `PASS custom-tree-xp-reload` with 135 XP remaining. |
+| Native Skills menu purchase | Not connected. | Never count F9 or the custom-tree XP probe as a native purchase. |
 
 An approved older DLUMA build can run the existing read/timer checks, but it
 will report the skill session as blocked if it lacks the new helper.
@@ -35,14 +36,16 @@ the dormant G_7 button, fills the unused right-navigation edge on Look Back,
 and leaves the rest of the XUI structurally identical. It only appends the
 new definition after the original skill catalog bytes.
 
-    python tools/stage_stock_skills_lab.py "<local Data0.pak>" "<new staging folder>"
+    python tools/stage_stock_skills_lab.py "<local Data0.pak>" "<new staging folder>" --base-pack "<private base dluma.pak>"
 
 The source inputs are your own installed stock assets. The output contains
 game-derived content and is for private lab use only. Do not commit the
-generated assets, install them into the game data directory, or copy them to
-a campaign save. For the API Lab only, stage the two generated data files in
-the matching project paths and keep the generated receipt to identify and
-remove those exact overrides afterward.
+generated files, put them in the game data directory, or use them with a
+campaign save. Use the generated startup pack with a separate lab loader
+directory and the disposable lab map. Do not leave loose copies of the two
+generated assets in the Workshop project: those can shadow the pack.
+After editing the Lua probe regenerate and validate its mod package lock
+before launch, as described above.
 
 Acceptance: enter the API Lab in the same Development Player build, open
 Skills then Agility, and confirm the existing Runner screen loads and the

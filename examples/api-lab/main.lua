@@ -135,6 +135,42 @@ local function readback()
     end
 end
 
+-- The XP test is deliberately separate from the native Agility slot.
+local xp_slot, xp_checkpoint = "lab-custom-xp", "xp-levelled"
+local function progression_probe()
+    if not std or not std.new_skill_progression or not std.progress_load or not std.progress_save then
+        emit("BLOCKED", "custom-tree-xp", "custom progression helper or storage unavailable"); return
+    end
+    local stored, read_error = std.progress_load(xp_slot)
+    if read_error then emit("FAIL", "custom-tree-xp-reload", issue(read_error)); return end
+    local curve = {100, 150}
+    if stored then
+        local level, xp = stored.data:match("^level=(%d+);xp=(%d+)$")
+        assert(stored.version == 1 and stored.checkpoint == xp_checkpoint and level and xp,
+            "invalid lab XP record")
+        local restored = assert(std.new_skill_progression(tree, curve,
+            {tree_id = tree.id, level = tonumber(level), xp = tonumber(xp)}))
+        assert(restored.snapshot().level == 2 and restored.snapshot().xp == 15
+            and restored.next_level().remaining_xp == 135, "restored progression mismatch")
+        emit("PASS", "custom-tree-xp-reload", "level=2 xp=15 remaining=135")
+        return
+    end
+    local xp = assert(std.new_skill_progression(tree, curve))
+    local other = assert(std.new_skill_progression(
+        {id = "lab:other", label = "Other", skills = tree.skills}, {100}))
+    assert(xp.grant_xp(80).xp == 80 and xp.next_level().remaining_xp == 20)
+    assert(xp.remove_xp(20).xp == 60)
+    local unavailable, why = xp.level_up()
+    assert(not unavailable and issue(why) == "skill_xp_insufficient" and xp.snapshot().xp == 60)
+    assert(xp.grant_xp(55).level == 1)
+    local state = assert(xp.level_up())
+    assert(state.level == 2 and state.xp == 15 and xp.next_level().remaining_xp == 135)
+    assert(other.snapshot().level == 1 and other.snapshot().xp == 0)
+    assert(std.progress_save(xp_slot, {version = 1, checkpoint = xp_checkpoint,
+        data = ("level=%d;xp=%d"):format(state.level, state.xp)}))
+    emit("PASS", "custom-tree-xp", "level=2 xp=15; second tree unchanged; snapshot written")
+end
+
 mod:on_map_load(function()
     local map, err = dluma.map.current()
     if not map then emit("BLOCKED", "map-context", issue(err)); return end
@@ -144,6 +180,8 @@ mod:on_map_load(function()
     emit(dluma.map.is_current(map) and "PASS" or "FAIL", "map-context",
         ("map=%s project=%s generation=%s"):format(map.map, tostring(map.project), tostring(map.map_generation)))
     probe_player(run)
+    local xp_ok, xp_err = pcall(progression_probe)
+    if not xp_ok then emit("FAIL", "custom-tree-xp", tostring(xp_err)) end
     if readback() then
         local at = run
         local token, err = timer.after_game(1, function()
