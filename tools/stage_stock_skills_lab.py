@@ -13,6 +13,9 @@ from inspect_stock_skills import CATALOG, PAUSE, SKILLS, inspect, named_descenda
 COMMON = "data/skills/common_skills.xml"
 SKILL_ID = "DLUMAApiLabRunnerSlot7"
 TIER = 7
+ORIGINAL_POSITION = "713.999939,461.999969,0.000000"
+GRID_POSITION = "480.000000,273.000000,0.000000"
+LAB_CATALOG = "data/locale/En/loader_texts_all.scr"
 
 
 def properties_offsets(data):
@@ -52,10 +55,24 @@ def build_overlay(pause, original, definitions):
     neighbor = named_descendant(panel, "G_8").find("Properties")
     if target.findtext("NavLeft") != "G_10" or neighbor.find("NavRight") is not None:
         raise ValueError("The navigation edge is no longer available")
+    if target.findtext("Position") != ORIGINAL_POSITION:
+        raise ValueError("Unexpected lab slot anchor")
+    # Place the button one column to the right of Look Back, within Adept.
+    x, y, _ = map(float, GRID_POSITION.split(","))
+    for sibling in panel.findall("./*/Properties"):
+        sibling_id = sibling.findtext("Id", "")
+        position = sibling.findtext("Position")
+        if sibling is target or not sibling_id.startswith("G_") or not position:
+            continue
+        px, py, _ = map(float, position.split(","))
+        if abs(px - x) < 52 and abs(py - y) < 52:
+            raise ValueError("The lab grid position is occupied")
     fields = {
         target: ((b"<Show>false</Show>", b"<Show>true</Show>"),
                  (b"<Enabled>false</Enabled>", b"<Enabled>true</Enabled>"),
-                 (b"<NavLeft>G_10</NavLeft>", b"<NavLeft>G_8</NavLeft>")),
+                 (b"<NavLeft>G_10</NavLeft>", b"<NavLeft>G_8</NavLeft>"),
+                 (f"<Position>{ORIGINAL_POSITION}</Position>".encode("ascii"),
+                  f"<Position>{GRID_POSITION}</Position>".encode("ascii"))),
         neighbor: (),
     }
     root = xml(original)
@@ -86,13 +103,14 @@ def build_overlay(pause, original, definitions):
         patched = patched[:start] + block + patched[end:]
 
     # Verify the full parsed tree becomes equivalent when just
-    # the four allowed field changes are reversed in the modified document.
+    # the five allowed field changes are reversed in the modified document.
     checked = xml(patched)
     new_panel = named_descendant(named_descendant(checked, "G_Runner"), "G_RunnerSkills")
     new_target = named_descendant(new_panel, "G_7").find("Properties")
     new_neighbor = named_descendant(new_panel, "G_8").find("Properties")
     for name, old, new in (("Show", "false", "true"), ("Enabled", "false", "true"),
-                           ("NavLeft", "G_10", "G_8")):
+                           ("NavLeft", "G_10", "G_8"),
+                           ("Position", ORIGINAL_POSITION, GRID_POSITION)):
         field = new_target.find(name)
         if field is None or field.text != new:
             raise ValueError(f"Generated field {name} did not round trip")
@@ -119,10 +137,38 @@ def build_overlay(pause, original, definitions):
     return {SKILLS: patched, COMMON: patched_common}
 
 
+def build_startup_pack(base, destination, overlay):
+    """Build the private startup test pack without modifying the input pack."""
+    if set(overlay) != {SKILLS, COMMON}:
+        raise ValueError("Unexpected lab pack overlay")
+    members = base.infolist()
+    names = [member.filename.casefold() for member in members]
+    if len(set(names)) != len(names) or set(overlay).intersection(names):
+        raise ValueError("Ambiguous or occupied lab pack entry")
+    catalog = read_asset(base, LAB_CATALOG)
+    if SKILL_ID.encode("ascii").lower() in catalog.lower():
+        raise ValueError("The test skill is already localized")
+    strings = (
+        f'\nString("Skill_{SKILL_ID}", "Lab: Second Wind")\n'
+        f'String("SkillDesc_{SKILL_ID}", "API Lab test skill. No gameplay effect.")\n'
+    ).encode("ascii")
+    import copy
+    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as rebuilt:
+        rebuilt.comment = base.comment
+        for member in members:
+            contents = base.read(member)
+            if member.filename.casefold() == LAB_CATALOG.casefold():
+                contents += strings
+            rebuilt.writestr(copy.copy(member), contents)
+        for name, contents in overlay.items():
+            rebuilt.writestr(name, contents)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="Local stock Data0.pak")
     parser.add_argument("output", type=Path, help="New staging directory, not a live game directory")
+    parser.add_argument("--base-pack", type=Path, help="Stock DLUMA pack for a lab-only startup pack")
     args = parser.parse_args()
     try:
         with zipfile.ZipFile(args.input) as package:
@@ -136,6 +182,9 @@ def main():
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as stream:
                 stream.write(data)
+        if args.base_pack:
+            with zipfile.ZipFile(args.base_pack) as base, (args.output / "dluma.pak").open("xb") as dest:
+                build_startup_pack(base, dest, output)
         (args.output / "stock-skills-lab.json").write_text(json.dumps({
             "map": "dluma_api_lab",
             "skill": SKILL_ID,
