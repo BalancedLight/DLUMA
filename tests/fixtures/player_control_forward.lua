@@ -203,6 +203,21 @@ assert(meter_calls[6][2] == 1 and math.abs(meter_calls[7][2] - 0.4) < 1e-9)
 assert(progression.remove_xp(10).xp == 25 and bar.refresh() == 1 and meter_calls[8][2] == 0)
 assert(bar.invalidate() and bar.refresh() == 4)
 assert(progression.remove_xp(25).xp == 0)
+local visibility = {}
+assert(type(progression.bind_xp_visibility) == "function", "XP visibility binding missing")
+local visible = assert(progression.bind_xp_visibility({"A","B","C","D"}, function(path, value)
+  assert(type(value) == "boolean")
+  visibility[#visibility+1] = {path,value}
+  return true
+end))
+assert(visible.refresh() == 4 and visibility[4][2] == false)
+assert(progression.grant_xp(10).xp == 10 and visible.refresh() == 0)
+assert(progression.grant_xp(3).xp == 13 and visible.refresh() == 1)
+assert(visibility[5][1] == "A" and visibility[5][2] == true)
+assert(progression.grant_xp(10).xp == 23 and visible.refresh() == 0)
+assert(progression.remove_xp(13).xp == 10 and visible.refresh() == 1 and not visibility[6][2])
+assert(visible.invalidate() and visible.refresh() == 4)
+assert(progression.remove_xp(10).xp == 0)
 local other_tree = {id="test:other",label="Other",skills=skill_fixture.skills}
 local other_xp = assert(dluma.std.new_skill_progression(other_tree,{40}))
 assert(progression.next_level().required_xp == 100)

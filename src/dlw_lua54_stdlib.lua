@@ -1794,10 +1794,10 @@ do
     end
     -- Bind authored controls, not their native instances. The owner refreshes
     -- after awarding XP and invalidates if the HUD rebuilds its controls.
-    function progression.bind_xp_bar(paths,set_opacity)
+    local function bind_xp_bar(paths,set_fill,visibility)
       local size=list_size(paths,128)
-      if not size or size==0 or type(set_opacity)~='function' then
-        return invalid('invalid_skill_xp_bar','expected 1-128 authored control paths and an opacity setter',compiled.id)
+      if not size or size==0 or type(set_fill)~='function' then
+        return invalid('invalid_skill_xp_bar','expected 1-128 authored control paths and a fill setter',compiled.id)
       end
       local controls,seen={},{}
       for i=1,size do
@@ -1818,23 +1818,33 @@ do
         local fill=fraction()*size
         local updates=0
         for i=1,size do
-          local opacity=math.max(0,math.min(1,fill-i+1))
-          if applied[i]~=opacity then
+          local value=math.max(0,math.min(1,fill-i+1))
+          if visibility then value=value>=0.5 end
+          if applied[i]~=value then
             busy=true
-            local called,ok,issue=pcall(set_opacity,controls[i],opacity)
+            local called,ok,issue=pcall(set_fill,controls[i],value)
             busy=false
             if not called or not ok then
               applied[i]=nil
               if called and issue then return nil,issue end
-              return invalid('skill_xp_bar_update_failed','opacity setter failed for '..controls[i],compiled.id)
+              return invalid('skill_xp_bar_update_failed','fill setter failed for '..controls[i],compiled.id)
             end
-            applied[i]=opacity
+            applied[i]=value
             updates=updates+1
           end
         end
         return updates
       end
       return bar
+    end
+    function progression.bind_xp_bar(paths,set_opacity)
+      return bind_xp_bar(paths,set_opacity,false)
+    end
+    function progression.bind_xp_visibility(paths,set_visible)
+      if set_visible==nil then
+        set_visible=function(path,visible) return (visible and hud.show or hud.hide)(path) end
+      end
+      return bind_xp_bar(paths,set_visible,true)
     end
     function progression.next_level()
       local required=curve[level]

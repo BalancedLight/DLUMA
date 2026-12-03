@@ -380,10 +380,7 @@ local function skill_use_bar_probe()
         local paths = {}
         for i = 1, 8 do paths[i] = ("ApiLabXP/Fill%02d"):format(i) end
         local meter = {step=1,xp=xp,session=session,calls=0}
-        meter.bar = assert(xp.bind_xp_bar(paths, function(path, alpha)
-            if alpha >= 0.5 then return dluma.hud.show(path) end
-            return dluma.hud.hide(path)
-        end))
+        meter.bar = assert(xp.bind_xp_visibility(paths))
         assert(session.set_use_handler("single", function(event)
             assert(event.rank == 1 and event.skill_id == "single")
             assert(xp.grant_xp(25))

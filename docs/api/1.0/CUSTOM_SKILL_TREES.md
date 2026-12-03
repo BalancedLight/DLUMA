@@ -185,10 +185,7 @@ local controls = {}
 for index = 1, 8 do
     controls[index] = ("MagicXP/Fill%02d"):format(index)
 end
-local meter = assert(progression.bind_xp_bar(controls, function(path, fill)
-    if fill >= 0.5 then return dluma.hud.show(path) end
-    return dluma.hud.hide(path)
-end))
+local meter = assert(progression.bind_xp_visibility(controls))
 
 -- Call from your authored XP award, removal, or level-up handler.
 local writes, problem = meter.refresh()
@@ -198,7 +195,12 @@ local writes, problem = meter.refresh()
 meter.invalidate()
 ```
 
-The binding remembers successful writes and skips unchanged segments. A
+The visibility binding rounds to the nearest segment and uses HUD show/hide
+by default. It only writes when a segment crosses its visibility threshold.
+For another surface, pass a setter as the second argument; it receives
+(path, visible) and must return success or nil and an error. Use
+bind_xp_bar with a fractional fill setter for surfaces that support it.
+Both bindings remember successful writes and skip unchanged segments. A
 failed write does not roll back XP; a later refresh retries the unapplied
 segments. Create a new binding when opening a different screen, or call
 `invalidate()` then `refresh()` when the same screen is recreated. Avoid
