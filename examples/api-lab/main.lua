@@ -227,12 +227,13 @@ local function xp_bar_probe()
     local at = run
     if not at or not active(at) then return end
     if not at.xp_bar then
-        local shown, why = dluma.hud.show("ApiLabXP")
-        if not shown then emit("BLOCKED", "custom-xp-hud", issue(why)); return end
         local xp = assert(std.new_skill_progression(tree, {100}))
         local paths = {}
         for i = 1, 8 do paths[i] = ("ApiLabXP/Fill%02d"):format(i) end
-        at.xp_bar = {xp = xp, bar = assert(xp.bind_xp_bar(paths, dluma.hud.set_opacity)), step = 1}
+        at.xp_bar = {xp = xp, bar = assert(xp.bind_xp_bar(paths, function(path, level)
+            if level >= 0.5 then return dluma.hud.show(path) end
+            return dluma.hud.hide(path)
+        end)), step = 1}
     end
     local meter = at.xp_bar
     -- If the UI is temporarily unavailable, retry the same award, not a new one.
@@ -244,6 +245,11 @@ local function xp_bar_probe()
     end
     local writes, why = meter.bar.refresh()
     if not writes then emit("BLOCKED", "custom-xp-hud", issue(why)); return end
+    if not meter.visible then
+        local shown, why_show = dluma.hud.show("ApiLabXP")
+        if not shown then emit("BLOCKED", "custom-xp-hud", issue(why_show)); return end
+        meter.visible = true
+    end
     emit("DRAW", "custom-xp-hud", ("percent=%d writes=%d; check the visible bar"):format(meter.xp.snapshot().xp, writes))
     meter.step = meter.step % #bar_steps + 1
     meter.pending = false

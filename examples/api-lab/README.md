@@ -68,8 +68,9 @@ only at `data/menu/hud/hud.xui` in the disposable API Lab. Re-lock the
 updated Lua/manifest and use a build with `bind_xp_bar`.
 
 Press F7 on the lab map to cycle through **25%, 70%, 30%, and 0%**. Look
-for the purple segments above the bottom center of the viewport. The
-`DRAW custom-xp-hud` log confirms the API accepted the write, not that
+for 2, 6, 2, and 0 purple segments above the bottom center. The
+lab rounds to whole segments so it works without opacity writes. The
+`DRAW custom-xp-hud` log confirms the API accepted the visibility writes, not that
 the UI rendered it. Reopen the map to check that it starts hidden and
 the same sequence can repeat. This is a gameplay HUD test, not an
 insertion into the native Skills menu or a stock skill override.
