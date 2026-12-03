@@ -85,3 +85,20 @@ XUI document changes apply through a supported document swap and restore transac
 ## Migrate an older mod
 
 Use [the migration guide](api/1.0/BREAKING_CHANGES.md) to replace the old DLW SDK and package names. Preserve your stable mod ID, rebuild against the DLUMA SDK, regenerate the package lock, and check the mod in Player before releasing an update.
+
+## Custom main-menu ticker
+
+Add an optional `news` block to your `custommenu.json` to queue messages in the existing news ticker on that custom menu.
+
+```json
+"news": {
+  "entries": [
+    { "text": "Welcome to %COLOR(f28c18)my custom menu%COLOR(RESET)!" },
+    { "string": "example_menu_news_event", "text": "The weekend event is live." }
+  ]
+}
+```
+
+List up to 32 entries in display order. Literal `text` must be a single nonblank line of at most 512 UTF-8 bytes. `string` names a key already loaded into the game’s localization catalog. Use `text` as a fallback if the key is unavailable. Entries with neither a resolved key nor fallback text are skipped. The `news` block itself does not load localization files.
+
+By default, custom entries follow the regular DLUMA and Techland messages. Set `"overrideBaseMessages": true` inside `news` to replace those regular messages while keeping seasonal, new-mod, and developer-mode notices. An empty list or a list with no usable messages keeps the defaults. The custom-menu XUI must retain the stock `G_NewsFeed` and `T_Message` controls.

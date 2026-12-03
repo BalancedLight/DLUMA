@@ -58,7 +58,67 @@ static int parse_manifest(const char *json,
         DLUMA_CUSTOM_MENU_DIAGNOSTIC_CAPACITY);
 }
 
-static int test_manifest_file(const char *path)
+static int test_manifest_news(void)
+{
+    char json[18000];
+    char diagnostic[DLUMA_CUSTOM_MENU_DIAGNOSTIC_CAPACITY];
+    DlumaCustomMainMenuManifest manifest;
+    const int prefix = (int)strlen(g_valid_manifest) - 1;
+    const char *const invalid[] = {
+        "{}", "{\"entries\":[{}]}", "{\"entries\":[{\"text\":\" \"}]}",
+        "{\"entries\":[{\"text\":\"\\n\"}]}",
+        "{\"entries\":[{\"string\":\"&BadKey&\"}]}",
+        "{\"overrideBaseMessages\":1,\"entries\":[]}",
+        "{\"entries\":[{\"text\":\"A\",\"text\":\"B\"}]}"
+    };
+    CHECK(parse_manifest(g_valid_manifest, &manifest, diagnostic));
+    CHECK(!manifest.news_count && !manifest.override_base_news);
+    snprintf(json, sizeof(json), "%.*s,\"news\":{\"overrideBaseMessages\":true,"
+             "\"entries\":[{\"text\":\"Caf\\u00e9\"},"
+             "{\"string\":\"example_event\",\"text\":\"Fallback\"}]}}", prefix, g_valid_manifest);
+    CHECK(parse_manifest(json, &manifest, diagnostic));
+    CHECK(manifest.override_base_news && manifest.news_count == 2);
+    CHECK(strcmp(manifest.news[0].text, "Caf\xc3\xa9") == 0);
+    CHECK(strcmp(manifest.news[1].key, "example_event") == 0);
+    CHECK(strcmp(manifest.news[1].text, "Fallback") == 0);
+    snprintf(json, sizeof(json), "%.*s,\"news\":{\"entries\":[]}}", prefix, g_valid_manifest);
+    CHECK(parse_manifest(json, &manifest, diagnostic));
+    CHECK(!manifest.news_count && !manifest.override_base_news);
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+    {
+        snprintf(json, sizeof(json), "%.*s,\"news\":%s}", prefix, g_valid_manifest, invalid[i]);
+        CHECK(!parse_manifest(json, &manifest, diagnostic));
+        CHECK(strcmp(diagnostic, "custom_menu_news_invalid") == 0);
+    }
+    {
+        char literal[DLUMA_CUSTOM_MENU_NEWS_TEXT_CAPACITY + 1U];
+        memset(literal, 'a', sizeof(literal) - 1U);
+        literal[sizeof(literal) - 1U] = 0;
+        snprintf(json, sizeof(json), "%.*s,\"news\":{\"entries\":[{\"text\":\"%s\"}]}}",
+                 prefix, g_valid_manifest, literal);
+        CHECK(!parse_manifest(json, &manifest, diagnostic));
+        literal[sizeof(literal) - 2U] = 0;
+        snprintf(json, sizeof(json), "%.*s,\"news\":{\"entries\":[{\"text\":\"%s\"}]}}",
+                 prefix, g_valid_manifest, literal);
+        CHECK(parse_manifest(json, &manifest, diagnostic));
+    }
+    snprintf(json, sizeof(json), "%.*s,\"news\":{\"entries\":[{\"text\":\"First\"}",
+             prefix, g_valid_manifest);
+    for (unsigned int i = 1; i < DLUMA_CUSTOM_MENU_MAX_NEWS_ENTRIES; ++i)
+        dluma_str_append(json, sizeof(json), ",{\"text\":\"Next\"}");
+    {
+        const size_t end = strlen(json);
+        dluma_str_append(json, sizeof(json), "]}}");
+        CHECK(parse_manifest(json, &manifest, diagnostic));
+        CHECK(manifest.news_count == DLUMA_CUSTOM_MENU_MAX_NEWS_ENTRIES);
+        json[end] = 0;
+        dluma_str_append(json, sizeof(json), ",{\"text\":\"One too many\"}]}}");
+        CHECK(!parse_manifest(json, &manifest, diagnostic));
+    }
+    return 1;
+}
+
+static int test_manifest_file(const char *path, int check_texture_fixture)
 {
     FILE *input;
     long size;
@@ -85,13 +145,13 @@ static int test_manifest_file(const char *path)
         success = dluma_custom_main_menu_manifest_parse(
             json, (unsigned int)size, &manifest, diagnostic,
             DLUMA_CUSTOM_MENU_DIAGNOSTIC_CAPACITY) &&
-            manifest.does_use_3d_camera_movement == 0U &&
+            (!check_texture_fixture || (manifest.does_use_3d_camera_movement == 0U &&
             manifest.use_custom_textures == 1U &&
             manifest.texture_def_count == 1U &&
             strcmp(manifest.texture_defs[0].name,
                    "ui_theme.def") == 0 &&
             strcmp(manifest.texture_defs[0].source_path,
-                   "data/menu/texturedefs/ui_theme.def") == 0;
+                   "data/menu/texturedefs/ui_theme.def") == 0));
         if (!success)
             fprintf(stderr, "manifest file rejected: %s\n", diagnostic);
     }
@@ -1168,14 +1228,15 @@ static int test_receipt_and_runtime_contracts(void)
 
 int main(int argc, char **argv)
 {
-    if (argc == 2)
+    if (argc == 2 || (argc == 3 && strcmp(argv[1], "--validate-manifest") == 0))
     {
-        if (!test_manifest_file(argv[1]))
+        if (!test_manifest_file(argv[argc - 1], argc == 2))
             return 1;
         puts("custom main menu manifest file: PASS");
         return 0;
     }
     if (!test_manifest_acceptance() ||
+        !test_manifest_news() ||
         !test_manifest_rejections() ||
         !test_public_token_and_path_contract() ||
         !test_override_count_boundary() ||

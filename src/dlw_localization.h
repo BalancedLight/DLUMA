@@ -27,5 +27,6 @@ typedef char DlumaLocalizationTtlWideStringSizeMustBe16[
  * loader's localization subsystem has initialized (Player playtests skip it).
  * The caller must already own the validated game-thread interface. */
 int dluma_localization_capture_native_locale(char out[8]);
+int dluma_localization_menu_news_lookup(const char *key, char *out, unsigned int capacity);
 
 #endif

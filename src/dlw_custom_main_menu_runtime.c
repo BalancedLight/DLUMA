@@ -1894,6 +1894,65 @@ static int dluma_cmm_screen_snapshot(
     return 1;
 }
 
+static const DlumaCustomMainMenuManifest *dluma_cmm_news_manifest(void *screen, int *pending)
+{
+    char script[DLUMA_CUSTOM_MENU_PATH_CAPACITY];
+    char alias[DLUMA_CUSTOM_MENU_XUI_NAME_CAPACITY];
+    const char *leaf = script;
+    const char *cursor;
+    int screen_id;
+    const LONG state = dluma_atomic_compare_exchange(
+        &g_dluma_cmm_runtime.publication_state, 0, 0);
+    if (!g_dluma_cmm_runtime.started ||
+        g_dluma_cmm_runtime.custom_presentation_disabled ||
+        dluma_atomic_compare_exchange(&g_dluma_cmm_runtime.stopping, 0, 0) ||
+        dluma_atomic_compare_exchange(&g_dluma_cmm_runtime.source_retirement_pending, 0, 0) ||
+        state < DLUMA_CMM_PUBLICATION_READY_BEFORE_UI ||
+        state >= DLUMA_CMM_PUBLICATION_STOCK_FALLBACK ||
+        !dluma_custom_main_menu_selected_main_xui_alias(alias, sizeof(alias)))
+        return 0;
+    if (!dluma_cmm_screen_snapshot(screen, &screen_id, script, sizeof(script)))
+    {
+        *pending = 1;
+        return 0;
+    }
+    for (cursor = script; *cursor; ++cursor)
+        if (*cursor == '/' || *cursor == '\\') leaf = cursor + 1;
+    if (dluma_stricmp(leaf, alias) == 0)
+        return dluma_custom_main_menu_selected_manifest();
+    alias[strlen(alias) - (sizeof(".xui") - 1U)] = 0;
+    if (dluma_stricmp(leaf, alias) == 0)
+        return dluma_custom_main_menu_selected_manifest();
+    dluma_log_pair("INFO", "custom_main_menu_news_screen_alias_unmatched", leaf);
+    return 0;
+}
+
+int dluma_custom_main_menu_runtime_news(void *screen, DlumaCustomMainMenuNews *out)
+{
+    int copied = 0;
+    int pending = 0;
+    if (!out || g_dluma.stop_requested || !g_dluma_cmm_runtime.started) return 0;
+    dluma_atomic_increment(&g_dluma_cmm_runtime.active_calls);
+    __try
+    {
+        const DlumaCustomMainMenuManifest *manifest = g_dluma.stop_requested
+            ? 0 : dluma_cmm_news_manifest(screen, &pending);
+        if (manifest && manifest->news_count &&
+            manifest->news_count <= DLUMA_CUSTOM_MENU_MAX_NEWS_ENTRIES)
+        {
+            out->count = manifest->news_count;
+            out->override_base = manifest->override_base_news;
+            memcpy(out->entries, manifest->news, out->count * sizeof(out->entries[0]));
+            copied = 1;
+        }
+    }
+    __finally
+    {
+        dluma_atomic_decrement(&g_dluma_cmm_runtime.active_calls);
+    }
+    return pending ? -1 : copied;
+}
+
 static void dluma_cmm_visible_screen_shown(
     void *screen, int screen_id, const char *script)
 {

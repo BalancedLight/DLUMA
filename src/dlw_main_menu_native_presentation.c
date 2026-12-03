@@ -5,6 +5,8 @@
 #include "dlw_main_menu_presentation_core.h"
 #include "dlw_new_mod_ticker.h"
 #include "dlw_seasonal_date.h"
+#include "dlw_custom_main_menu_runtime.h"
+#include "dlw_localization.h"
 
 /*
  * This is intentionally a narrow Player-only adapter.  The named macOS
@@ -106,6 +108,8 @@ typedef struct DlumaMainMenuNativeState
     unsigned char messages_enqueued_logged;
     unsigned char native_update_logged;
     unsigned char identity_pending;
+    unsigned char news_pending;
+    ULONGLONG news_deadline;
     unsigned char identity_deferred_logged;
 } DlumaMainMenuNativeState;
 
@@ -368,28 +372,20 @@ static int dluma_main_menu_native_publish_identity(void *menu_main)
     return version_published && commit_published;
 }
 
-static int dluma_main_menu_native_enqueue_message(
-    DlumaMainMenuNativeState *state,
-    void *menu_main,
-    const DlumaMainMenuTickerMessage *message,
-    const DlumaMainMenuPresentationPlaceholder *placeholders)
+static int dluma_main_menu_native_enqueue_text(
+    DlumaMainMenuNativeState *state, void *menu_main, const char *text)
 {
     DlumaNativeNewsGroupView before;
     DlumaNativeNewsGroupView after;
-    char text[DLUMA_MAIN_MENU_NATIVE_TEXT_CAPACITY];
     WCHAR wide[DLUMA_MAIN_MENU_NATIVE_TEXT_CAPACITY];
     DlumaTtlWideString value;
     void *news_group;
-    if (!state || !menu_main || !message || !message->key ||
-        !message->fallback || !state->add_message)
+    if (!state || !menu_main || !text || !state->add_message)
         return 0;
     news_group =
         (BYTE *)menu_main + DLUMA_MAIN_MENU_NATIVE_NEWS_GROUP_OFFSET;
     if (!dluma_main_menu_native_validate_group(state, news_group, &before) ||
-        !dluma_main_menu_native_localized_utf8(
-            message->key, message->fallback,
-            message->placeholder_count ? placeholders : 0,
-            message->placeholder_count, text) ||
+        before.count >= (int)DLUMA_MAIN_MENU_NATIVE_QUEUE_CAPACITY_MAX ||
         !dluma_main_menu_native_ttl_wide_from_utf8(text, wide, &value))
         return 0;
     /* Exact Player ABI: (group, ttl::wstring const *, message_type).
@@ -400,6 +396,40 @@ static int dluma_main_menu_native_enqueue_message(
     return dluma_main_menu_native_validate_group(
                state, news_group, &after) &&
            after.count == before.count + 1;
+}
+
+static int dluma_main_menu_native_enqueue_message(
+    DlumaMainMenuNativeState *state, void *menu_main,
+    const DlumaMainMenuTickerMessage *message,
+    const DlumaMainMenuPresentationPlaceholder *placeholders)
+{
+    char text[DLUMA_MAIN_MENU_NATIVE_TEXT_CAPACITY];
+    return dluma_main_menu_native_localized_utf8(
+               message->key, message->fallback,
+               message->placeholder_count ? placeholders : 0,
+               message->placeholder_count, text) &&
+           dluma_main_menu_native_enqueue_text(state, menu_main, text);
+}
+
+static unsigned int dluma_main_menu_native_enqueue_custom_news(
+    DlumaMainMenuNativeState *state, void *menu_main,
+    const DlumaCustomMainMenuNews *news)
+{
+    unsigned int count = 0;
+    for (unsigned int i = 0; i < news->count; ++i)
+    {
+        const DlumaCustomMainMenuNewsEntry *entry = &news->entries[i];
+        char localized[DLUMA_MAIN_MENU_NATIVE_TEXT_CAPACITY];
+        const char *text = entry->text;
+        if (entry->key[0] && dluma_localization_menu_news_lookup(
+                entry->key, localized, sizeof(localized)))
+            text = localized;
+        if (text[0] && dluma_main_menu_native_enqueue_text(state, menu_main, text))
+            ++count;
+    }
+    dluma_log_u64("INFO", "custom_main_menu_news_enqueued", count);
+    dluma_log_u64("INFO", "custom_main_menu_news_skipped", news->count - count);
+    return count;
 }
 
 static int dluma_main_menu_native_holiday_message(
@@ -483,7 +513,7 @@ static int dluma_main_menu_native_holiday_message(
     }
 }
 
-static void dluma_main_menu_native_enqueue_messages(void *menu_main)
+static int dluma_main_menu_native_enqueue_messages(void *menu_main)
 {
     static const DlumaMainMenuTickerMessage messages[] = {
         {"DLUMA_Ticker_Welcome",
@@ -516,6 +546,11 @@ static void dluma_main_menu_native_enqueue_messages(void *menu_main)
     unsigned int first_loader_index;
     unsigned int enqueued = 0;
     unsigned int expected = DLUMA_ARRAY_COUNT(messages);
+    DlumaCustomMainMenuNews custom;
+    unsigned int custom_enqueued = 0;
+    int replace_base = 0;
+    int custom_override_requested;
+    int has_custom;
     int new_mod_pending;
     int holiday_pending;
     int developer_mode_pending;
@@ -524,7 +559,11 @@ static void dluma_main_menu_native_enqueue_messages(void *menu_main)
         !dluma_main_menu_native_validate_group(
             state, (BYTE *)menu_main + DLUMA_MAIN_MENU_NATIVE_NEWS_GROUP_OFFSET,
             &group))
-        return;
+        return 0;
+    has_custom = dluma_custom_main_menu_runtime_news(menu_main, &custom);
+    if (has_custom < 0 && GetTickCount64() < state->news_deadline)
+        return 0;
+    has_custom = has_custom > 0;
     if (!state->group_validated_logged)
     {
         state->group_validated_logged = 1;
@@ -539,7 +578,7 @@ static void dluma_main_menu_native_enqueue_messages(void *menu_main)
     if (!dluma_main_menu_native_validate_group(
             state, (BYTE *)menu_main + DLUMA_MAIN_MENU_NATIVE_NEWS_GROUP_OFFSET,
             &group))
-        return;
+        return 0;
     first_loader_index = (unsigned int)group.count;
     dluma_ui_get_main_menu_mod_counts(&active, &installed, &errors);
     dluma_main_menu_native_u32_to_text(active, active_text);
@@ -575,16 +614,32 @@ static void dluma_main_menu_native_enqueue_messages(void *menu_main)
     developer_mode_pending = g_dluma.config.developer_mode != 0;
     if (developer_mode_pending)
         ++expected;
-    for (index = 0; index < DLUMA_ARRAY_COUNT(messages); ++index)
+    custom_override_requested = has_custom && custom.override_base;
+    if (custom_override_requested)
     {
-        if (index == 2U && developer_mode_pending &&
-            dluma_main_menu_native_enqueue_message(
+        if (developer_mode_pending && dluma_main_menu_native_enqueue_message(
                 state, menu_main, &developer_mode_message, 0))
             ++enqueued;
-        if (dluma_main_menu_native_enqueue_message(
-                state, menu_main, &messages[index], placeholders))
-            ++enqueued;
+        custom_enqueued = dluma_main_menu_native_enqueue_custom_news(state, menu_main, &custom);
+        replace_base = custom_enqueued != 0;
     }
+    if (replace_base)
+        expected -= DLUMA_ARRAY_COUNT(messages);
+    else
+        for (index = 0; index < DLUMA_ARRAY_COUNT(messages); ++index)
+        {
+            if (index == 2U && developer_mode_pending && !custom_override_requested &&
+                dluma_main_menu_native_enqueue_message(
+                    state, menu_main, &developer_mode_message, 0))
+                ++enqueued;
+            if (dluma_main_menu_native_enqueue_message(
+                    state, menu_main, &messages[index], placeholders))
+                ++enqueued;
+        }
+    if (has_custom && !custom_override_requested)
+        custom_enqueued = dluma_main_menu_native_enqueue_custom_news(state, menu_main, &custom);
+    enqueued += custom_enqueued;
+    expected += custom_enqueued;
     /* Stock NAT/online notices can already occupy index zero when OnInit
      * returns.  Use the exact CNewsFeedGroup ShowMessage routine to begin at
      * the first loader entry rather than waiting for an unrelated notice to
@@ -601,6 +656,7 @@ static void dluma_main_menu_native_enqueue_messages(void *menu_main)
             enqueued == expected ? "INFO" : "WARN",
             "main_menu_news_messages_enqueued", (ULONGLONG)enqueued);
     }
+    return 1;
 }
 
 static void __fastcall dluma_main_menu_native_on_init_hook(void *menu_main)
@@ -615,7 +671,8 @@ static void __fastcall dluma_main_menu_native_on_init_hook(void *menu_main)
     {
         dluma_ui_note_live_frontend_screen(menu_main);
         state->identity_pending = 1;
-        dluma_main_menu_native_enqueue_messages(menu_main);
+        state->news_pending = 1;
+        state->news_deadline = GetTickCount64() + 2000ULL;
     }
     dluma_atomic_decrement(&state->active_calls);
 }
@@ -645,6 +702,8 @@ static __int64 __fastcall dluma_main_menu_native_on_post_update_hook(
     }
     if (dluma_main_menu_native_validate_menu(state, menu_main))
     {
+        if (state->news_pending && dluma_main_menu_native_enqueue_messages(menu_main))
+            state->news_pending = 0;
         dluma_ui_note_live_frontend_screen(menu_main);
         dluma_ui_first_launch_main_menu_post(menu_main);
     }

@@ -163,6 +163,36 @@ def test_main_menu_ticker_uses_the_stock_news_group_lifecycle():
     assert "index == 2U && developer_mode_pending" in native
 
 
+def test_custom_menu_ticker_uses_the_published_screen_and_preserves_default_fallback():
+    native = (ROOT / "src" / "dlw_main_menu_native_presentation.c").read_text()
+    runtime = (ROOT / "src" / "dlw_custom_main_menu_runtime.c").read_text()
+    ownership = runtime.split("dluma_cmm_news_manifest(void *screen, int *pending)", 1)[1].split(
+        "static void dluma_cmm_visible_screen_shown", 1
+    )[0]
+    assert "DLUMA_CMM_PUBLICATION_READY_BEFORE_UI" in ownership
+    assert "DLUMA_CMM_PUBLICATION_STOCK_FALLBACK" in ownership
+    assert "source_retirement_pending" in ownership
+    assert "dluma_cmm_screen_snapshot(screen" in ownership
+    assert "dluma_stricmp(leaf, alias) == 0" in ownership
+    assert ownership.index("dluma_atomic_increment(&g_dluma_cmm_runtime.active_calls)") < ownership.index("memcpy(out->entries")
+    custom = native.split("static unsigned int dluma_main_menu_native_enqueue_custom_news", 1)[1].split(
+        "static int dluma_main_menu_native_holiday_message", 1
+    )[0]
+    assert "const char *text = entry->text;" in custom
+    assert custom.index("dluma_localization_menu_news_lookup") < custom.index("text = localized;")
+    assert "if (text[0] && dluma_main_menu_native_enqueue_text" in custom
+    queue = native.split("static int dluma_main_menu_native_enqueue_messages", 1)[1].split(
+        "static void __fastcall dluma_main_menu_native_on_init_hook", 1
+    )[0]
+    assert "replace_base = custom_enqueued != 0;" in queue
+    assert queue.index("has_custom < 0") < queue.index("state->clear_type(")
+    assert "state->news_pending && dluma_main_menu_native_enqueue_messages(menu_main)" in native
+    assert queue.index("has_custom && custom.override_base;") < queue.index("if (replace_base)")
+    override = queue.split("if (custom_override_requested)", 1)[1].split("if (replace_base)", 1)[0]
+    assert override.index("&developer_mode_message") < override.index("enqueue_custom_news")
+    assert queue.index("&messages[index]") < queue.index("if (has_custom && !custom_override_requested)")
+
+
 def test_main_menu_strings_are_translated_in_every_catalog():
     required = (
         "DLUMA_Settings_loader_developer_mode_Label",
