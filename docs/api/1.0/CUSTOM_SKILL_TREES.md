@@ -104,3 +104,23 @@ by this base catalog and already uses the normal skill-button visual and
 directional links. It starts hidden and disabled, so visibility and focus
 must be verified rather than assumed. Driver `G_10` explicitly opts out of
 focus. All ten Legend buttons are claimed.
+
+### Observe a skill rank without buying it
+
+```lua
+local watch = assert(dluma.std.new_skill_rank_watcher("brace", 3, function(event)
+    dluma.log("info", ("Observed %s go from rank %d to %d")
+        :format(event.skill_id, event.previous_rank, event.rank))
+end))
+-- Feed an independently verified rank reading and its map generation.
+local observation, problem = watch.sample(map_generation, observed_rank)
+-- Call watch.close() on teardown.
+```
+
+The first sample in each map generation establishes a baseline. Identical ranks,
+decreases, and jumps of more than one rank do not invoke the callback. Older
+generations are rejected. A callback runs only once for each observed single-rank
+increase, even if it raises an error. This helper does not read the game by itself,
+verify that an increase was a purchase, spend points, or register a native skill.
+`generation` must be monotonic within a watcher; recreate the watcher across
+a process restart.

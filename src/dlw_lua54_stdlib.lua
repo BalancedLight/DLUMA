@@ -1680,6 +1680,53 @@ do
     if not compiled then return nil,by end
     return plan_unlock(compiled,by,ranks,points,skill)
   end
+  -- A caller-fed observer for one skill. Observations do not mutate native
+  -- state, charge points, or prove a purchase. A gap or reload is a baseline,
+  -- never a reason to synthesize events for ranks we did not observe.
+  function std.new_skill_rank_watcher(skill,max_rank,callback)
+    if not id(skill) or not bounded_integer(max_rank,1,100) or type(callback)~='function' then
+      return invalid('invalid_skill_observer','expected a skill ID, maximum rank and Lua callback')
+    end
+    local generation,rank=nil,nil
+    local busy,closed=false,false
+    local watch={}
+    function watch.sample(next_generation,next_rank)
+      if closed then return invalid('skill_observer_closed','this skill observer is closed',skill) end
+      if busy then return invalid('skill_observer_busy','a skill observer callback is already running',skill) end
+      if not bounded_integer(next_generation,1,9007199254740991)
+        or not bounded_integer(next_rank,0,max_rank) then
+        return invalid('invalid_skill_observation','expected a map generation and in-range rank',skill)
+      end
+      if generation and next_generation<generation then
+        return invalid('stale_skill_observation','sample belongs to an older map generation',skill)
+      end
+      local previous=rank
+      local same_generation=generation==next_generation
+      generation,rank=next_generation,next_rank
+      local kind=not same_generation and 'baseline'
+        or rank==previous and 'unchanged'
+        or rank<previous and 'reset'
+        or rank>previous+1 and 'resync'
+        or 'advanced'
+      if kind=='advanced' then
+        -- Consume before dispatch: a handler may already have performed an
+        -- effect before raising, so an identical sample must never retry it.
+        busy=true
+        local ok=pcall(callback,{kind=kind,skill_id=skill,generation=generation,
+          previous_rank=previous,rank=rank})
+        busy=false
+        if not ok then return invalid('skill_observer_failed','skill observer callback raised an error',skill) end
+      end
+      return {kind=kind,skill_id=skill,generation=generation,rank=rank,
+        previous_rank=same_generation and previous or nil}
+    end
+    function watch.close()
+      if busy then return invalid('skill_observer_busy','a skill observer callback is already running',skill) end
+      closed,callback=true,nil
+      return true
+    end
+    return watch
+  end
   -- A session belongs to the Lua mod that creates and holds it. Only a
   -- registered function can be dispatched; IDs are never evaluated as code.
   function std.new_skill_session(tree,ranks,points)

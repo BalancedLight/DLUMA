@@ -7,6 +7,37 @@ local skill_session = assert(dluma.std.new_skill_session(skill_fixture,{},1))
 local skill_calls = 0
 assert(skill_session.bind_action("test:step",function() skill_calls=skill_calls+1 end))
 assert(skill_session.unlock("step").points == 0 and skill_calls == 1)
+-- The rank watcher observes values supplied by the caller; it does not buy or grant skills.
+local events = {}
+local watch = assert(dluma.std.new_skill_rank_watcher("step", 3, function(event)
+  events[#events+1] = event
+end))
+assert(watch.sample(11, 1).kind == "baseline" and #events == 0)
+assert(watch.sample(11, 1).kind == "unchanged" and #events == 0)
+assert(watch.sample(11, 2).kind == "advanced" and #events == 1)
+assert(events[1].previous_rank == 1 and events[1].rank == 2 and events[1].generation == 11)
+assert(watch.sample(11, 2).kind == "unchanged" and #events == 1)
+local stale, stale_err = watch.sample(10, 3)
+assert(stale == nil and stale_err.code == "stale_skill_observation" and #events == 1)
+assert(watch.sample(12, 3).kind == "baseline" and #events == 1)
+assert(watch.sample(12, 1).kind == "reset" and #events == 1)
+assert(watch.sample(12, 3).kind == "resync" and #events == 1)
+local bad_sample, sample_err = watch.sample(12, 4)
+assert(bad_sample == nil and sample_err.code == "invalid_skill_observation")
+local attempts, failing = 0, nil
+failing = assert(dluma.std.new_skill_rank_watcher("step", 2, function()
+  attempts = attempts + 1
+  local nested, issue = failing.sample(2, 2)
+  assert(not nested and issue.code == "skill_observer_busy")
+  error("test observer failure")
+end))
+assert(failing.sample(2, 0))
+local failed, failure = failing.sample(2, 1)
+assert(not failed and failure.code == "skill_observer_failed" and attempts == 1)
+assert(failing.sample(2, 1).kind == "unchanged" and attempts == 1)
+assert(failing.close())
+local closed, closed_issue = failing.sample(2, 2)
+assert(not closed and closed_issue.code == "skill_observer_closed")
 -- A public read-only proxy has a protected metatable and is not schema data.
 local bad_tree, skill_problem = dluma.std.compile_skill_tree(dluma)
 assert(not bad_tree and skill_problem.code == "invalid_skill_tree")
