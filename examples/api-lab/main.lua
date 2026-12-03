@@ -219,6 +219,62 @@ local function skill_override_probe()
     emit("PASS", "custom-skill-override", "veto spent zero; sibling unchanged; default restored")
 end
 
+-- Both halves of this tree live in one lab-only progress record.
+local function combined_skill_save_probe(at)
+    local custom={id="lab:save",label="Save Test",skills={
+        {id="practice",label="Practice",max_rank=2}
+    }}
+    local curve,slot_name,checkpoint={80,100},"lab-skill-combined","training"
+    local record,read_issue=std.progress_load(slot_name)
+    assert(not read_issue,issue(read_issue))
+    if not record then
+        local xp=assert(std.new_skill_progression(custom,curve))
+        assert(xp.grant_xp(125,true).xp==45)
+        local session=assert(std.new_skill_session(custom,{practice=1},3))
+        assert(session.unlock("practice").rank==2)
+        local encoded,encode_issue=std.encode_skill_save(custom,curve,xp.snapshot(),session.snapshot())
+        assert(encoded,issue(encode_issue))
+        local ok,write_issue=std.progress_save(slot_name,{version=1,checkpoint=checkpoint,data=encoded})
+        assert(ok,issue(write_issue))
+        assert(session.close())
+        emit("PASS","custom-skill-save","one slot: level=2 xp=45 points=2 practice rank=2")
+        return
+    end
+    assert(record.version==1 and record.checkpoint==checkpoint,"unexpected lab slot schema")
+    local decoded,decode_issue=std.decode_skill_save(custom,curve,record.data)
+    assert(decoded,issue(decode_issue))
+    local xp=assert(std.new_skill_progression(custom,curve,decoded.progression))
+    local session=assert(std.new_skill_session(custom,decoded.skills.ranks,decoded.skills.points))
+    assert(xp.snapshot().level==2 and xp.snapshot().xp==45 and xp.next_level().remaining_xp==55)
+    assert(session.snapshot().points==2 and session.list_skills(true)[1].rank==2)
+    assert(session.close())
+    emit("PASS","custom-skill-save-reload","level=2 xp=45 remaining=55 points=2 practice rank=2")
+    local paths={}
+    for i=1,8 do paths[i]=("ApiLabXP/Fill%02d"):format(i) end
+    local bar=assert(xp.bind_xp_bar(paths,function(path,alpha)
+        if alpha>=0.5 then return dluma.hud.show(path) end
+        return dluma.hud.hide(path)
+    end))
+    local attempts,token=0,nil
+    token=assert(timer.every_game(0.25,function()
+        if not active(at) then timer.cancel(token); return end
+        attempts=attempts+1
+        local writes,err=bar.refresh()
+        if writes then
+            local shown,show_issue=dluma.hud.show("ApiLabXP")
+            if shown then
+                timer.cancel(token)
+                emit("DRAW","custom-skill-save-reload","restored 45% on the new HUD; check four purple segments")
+                return
+            end
+            err=show_issue
+        end
+        if attempts>=12 or not err or not err.retryable then
+            timer.cancel(token)
+            emit("BLOCKED","custom-skill-save-reload-hud",issue(err))
+        end
+    end))
+end
 mod:on_map_load(function()
     local map, err = dluma.map.current()
     if not map then emit("BLOCKED", "map-context", issue(err)); return end
@@ -227,6 +283,8 @@ mod:on_map_load(function()
     run = {id = serial, map = map}
     emit(dluma.map.is_current(map) and "PASS" or "FAIL", "map-context",
         ("map=%s project=%s generation=%s"):format(map.map, tostring(map.project), tostring(map.map_generation)))
+    local saved_ok,saved_err=pcall(combined_skill_save_probe,run)
+    if not saved_ok then emit("FAIL","custom-skill-save",tostring(saved_err)) end
     probe_player(run)
     local override_ok, override_err = pcall(skill_override_probe)
     if not override_ok then emit("FAIL", "custom-skill-override", tostring(override_err)) end

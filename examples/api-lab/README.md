@@ -26,6 +26,7 @@ Player APIs, not campaign progress or a replacement Skills screen.
 | Position after movement | Press F5, walk on level ground, then press F5 again. | A fresh read shows at least 0.5 world units of displacement and the first copied sample stays unchanged. |
 | Skill use earns XP | With the custom HUD staged, press F6 three times. | Enabled use gives 25 XP; disabled use leaves it at 25; enabled again reaches 50. Neither use spends points or changes rank. |
 | Custom level-up and purchase | With the custom HUD staged, press F4 on a fresh lab launch. | A custom skill use reaches level 2, keeps 25 carryover XP (two segments), and earns one point that unlocks another custom skill. |
+| Combined custom skill save | Start Player twice on the same lab profile without editing the package between runs. | The first launch writes one record; the second restores level 2, 45 XP, two points and rank 2. The HUD shows four filled segments again. |
 | Native Skills menu purchase | Not connected. | Never count F9 or the custom-tree XP probe as a native purchase. |
 
 An approved older DLUMA build can run the existing read/timer checks, but it
