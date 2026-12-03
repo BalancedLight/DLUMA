@@ -1277,15 +1277,33 @@ static int dluma_native_gameplay_player_vector(uint32_t generation, DlumaGameVec
         dluma_native_player_vector_context_current, dluma_native_prod_control_object_interface,
         accessor, validity
     };
+    static uint32_t logged_generation;
+    static uint32_t logged_stages;
+    static const char* const reasons[] = { "ok", "map_context", "actor_frame",
+        "control_interface", "world_accessor", "invalid_value", "frame_recheck", "native_exception" };
     DlumaGameVec3 result = {0};
+    DlumaPlayerVectorReadStage stage = DLUMA_PLAYER_VECTOR_READ_CONTEXT;
     int ok = 0;
     if (!output || !dluma_native_gameplay_player_vector_supported(accessor)) return 0;
     __try {
-        ok = dluma_player_vector_read(&backend, generation,
+        ok = dluma_player_vector_read_detailed(&backend, generation,
             (uintptr_t)g_dluma_native.production.gamedll,
-            g_dluma_native.production.gamedll_image_size, g_dluma_native.level, &result);
-    } __except (1) { ok = 0; }
+            g_dluma_native.production.gamedll_image_size, g_dluma_native.level, &result, &stage);
+    } __except (1) { ok = 0; stage = DLUMA_PLAYER_VECTOR_READ_EXCEPTION; }
     if (ok) *output = result;
+    else if (accessor == dluma_native_prod_world_get_position &&
+             dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine) &&
+             (unsigned int)stage < DLUMA_ARRAY_COUNT(reasons)) {
+        const uint32_t bit = 1U << (unsigned int)stage;
+        if (logged_generation != generation) {
+            logged_generation = generation;
+            logged_stages = 0;
+        }
+        if (!(logged_stages & bit)) {
+            logged_stages |= bit;
+            dluma_log_pair("WARN", "player_position_sample_refused", reasons[stage]);
+        }
+    }
     return ok;
 }
 

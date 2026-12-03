@@ -60,6 +60,14 @@ static int check_reader(int position)
         position ? dluma_player_position_vector_valid : dluma_player_forward_vector_valid};
     DlumaGameVec3 result = {0};
     unsigned mode;
+    DlumaPlayerVectorReadStage stage = DLUMA_PLAYER_VECTOR_READ_CONTEXT;
+    const DlumaPlayerVectorReadStage failed_stage[] = {
+        DLUMA_PLAYER_VECTOR_READ_OK, DLUMA_PLAYER_VECTOR_READ_FRAME,
+        DLUMA_PLAYER_VECTOR_READ_CONTROL, DLUMA_PLAYER_VECTOR_READ_RECHECK,
+        DLUMA_PLAYER_VECTOR_READ_RECHECK, DLUMA_PLAYER_VECTOR_READ_RECHECK,
+        DLUMA_PLAYER_VECTOR_READ_RECHECK, DLUMA_PLAYER_VECTOR_READ_RECHECK,
+        DLUMA_PLAYER_VECTOR_READ_ACCESSOR, DLUMA_PLAYER_VECTOR_READ_RECHECK
+    };
     f.frame.gamedll = 1;
     f.frame.gamedll_size = 4096;
     f.frame.player = &f.actor;
@@ -72,6 +80,9 @@ static int check_reader(int position)
     f.direction.z = position ? 5.25f : 0.0f;
 
     CHECK(dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
+    f.frames = f.native_reads = f.current_calls = 0;
+    CHECK(dluma_player_vector_read_detailed(&b,27,1,4096,&f.level,&result,&stage));
+    CHECK(stage == DLUMA_PLAYER_VECTOR_READ_OK);
     CHECK(result.x == f.direction.x && result.y == f.direction.y && result.z == f.direction.z);
     CHECK(f.frames == 2 && f.native_reads == 1 && f.current_calls == 2);
     printf("PASS %s validated actor/frame and copied vector\n", position ? "position" : "forward");
@@ -81,7 +92,8 @@ static int check_reader(int position)
         f.generation = 27;
         f.frames = f.native_reads = f.current_calls = 0;
         result.x = 99.0f;
-        CHECK(!dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
+        CHECK(!dluma_player_vector_read_detailed(&b,27,1,4096,&f.level,&result,&stage));
+        CHECK(stage == failed_stage[mode]);
         CHECK(result.x == 99.0f);
         CHECK(f.native_reads == (mode>2 ? 1U : 0U));
         printf("PASS %s rejected changed or unavailable context %u\n",position ? "position" : "forward",mode);
@@ -110,7 +122,8 @@ static int check_reader(int position)
         CHECK(result.x == 0 && result.y == 0 && result.z == 0);
         result.x = 99.0f;
     } else {
-        CHECK(!dluma_player_vector_read(&b,27,1,4096,&f.level,&result));
+        CHECK(!dluma_player_vector_read_detailed(&b,27,1,4096,&f.level,&result,&stage));
+        CHECK(stage == DLUMA_PLAYER_VECTOR_READ_VALUE);
     }
     f.direction.x = NAN;
     CHECK(!dluma_player_vector_read(&b,27,1,4096,&f.level,&result));

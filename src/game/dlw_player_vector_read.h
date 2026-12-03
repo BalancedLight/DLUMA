@@ -28,26 +28,44 @@ static inline int dluma_player_position_vector_valid(const DlumaGameVec3* value)
         value->z >= -1000000.0f && value->z <= 1000000.0f;
 }
 
-static inline int dluma_player_vector_read(
+typedef enum DlumaPlayerVectorReadStage {
+    DLUMA_PLAYER_VECTOR_READ_OK = 0,
+    DLUMA_PLAYER_VECTOR_READ_CONTEXT,
+    DLUMA_PLAYER_VECTOR_READ_FRAME,
+    DLUMA_PLAYER_VECTOR_READ_CONTROL,
+    DLUMA_PLAYER_VECTOR_READ_ACCESSOR,
+    DLUMA_PLAYER_VECTOR_READ_VALUE,
+    DLUMA_PLAYER_VECTOR_READ_RECHECK,
+    DLUMA_PLAYER_VECTOR_READ_EXCEPTION
+} DlumaPlayerVectorReadStage;
+
+static inline int dluma_player_vector_read_detailed(
     const DlumaPlayerVectorReadBackend* backend,
     uint32_t expected_generation, uintptr_t gamedll, uint32_t gamedll_size,
-    void* level, DlumaGameVec3* output)
+    void* level, DlumaGameVec3* output, DlumaPlayerVectorReadStage* stage)
 {
     DlumaPlayerActorFrame before = {0}, after = {0};
     DlumaGameVec3 value = {0};
     void* control;
+    if (stage) *stage = DLUMA_PLAYER_VECTOR_READ_CONTEXT;
     if (!backend || !output || !expected_generation || !gamedll || !gamedll_size ||
         !level || !backend->capture_frame || !backend->is_current ||
         !backend->resolve_control || !backend->read_vector || !backend->value_valid ||
-        !backend->is_current(backend->frame_user, expected_generation, level) ||
-        !backend->capture_frame(backend->frame_user, &before) || !before.player ||
+        !backend->is_current(backend->frame_user, expected_generation, level))
+        return 0;
+    if (stage) *stage = DLUMA_PLAYER_VECTOR_READ_FRAME;
+    if (!backend->capture_frame(backend->frame_user, &before) || !before.player ||
         !before.token || before.level != level || before.gamedll != gamedll ||
         before.gamedll_size != gamedll_size)
         return 0;
+    if (stage) *stage = DLUMA_PLAYER_VECTOR_READ_CONTROL;
     control = backend->resolve_control(backend->control_user, before.player);
-    if (!control || !backend->read_vector(backend->control_user, control, &value) ||
-        value.struct_size != sizeof(value) || !backend->value_valid(&value))
-        return 0;
+    if (!control) return 0;
+    if (stage) *stage = DLUMA_PLAYER_VECTOR_READ_ACCESSOR;
+    if (!backend->read_vector(backend->control_user, control, &value)) return 0;
+    if (stage) *stage = DLUMA_PLAYER_VECTOR_READ_VALUE;
+    if (value.struct_size != sizeof(value) || !backend->value_valid(&value)) return 0;
+    if (stage) *stage = DLUMA_PLAYER_VECTOR_READ_RECHECK;
     if (!backend->capture_frame(backend->frame_user, &after) ||
         after.player != before.player || after.level != before.level ||
         after.token != before.token || after.gamedll != before.gamedll ||
@@ -55,7 +73,17 @@ static inline int dluma_player_vector_read(
         !backend->is_current(backend->frame_user, expected_generation, level))
         return 0;
     *output = value;
+    if (stage) *stage = DLUMA_PLAYER_VECTOR_READ_OK;
     return 1;
+}
+
+static inline int dluma_player_vector_read(
+    const DlumaPlayerVectorReadBackend* backend,
+    uint32_t expected_generation, uintptr_t gamedll, uint32_t gamedll_size,
+    void* level, DlumaGameVec3* output)
+{
+    return dluma_player_vector_read_detailed(backend, expected_generation, gamedll,
+        gamedll_size, level, output, NULL);
 }
 
 #endif
