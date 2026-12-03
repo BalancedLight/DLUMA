@@ -505,4 +505,59 @@ mod:on_key("115", function(_, pressed)
         if not ok then emit("FAIL","custom-skill-level-up",tostring(err)) end
     end
 end)
+-- F3 shows the same custom skill as locked, affordable, then learned.
+-- Use the Lab's existing three leading HUD cells as stage indicators.
+local function skill_preview_probe()
+    local at = run
+    if not at or not active(at) then return end
+    if not at.preview then
+        local spec = {id="lab:preview",label="Preview",skills={
+            {id="guard",label="Guard",cost=1,action="lab:guard"}
+        }}
+        local trial = {session=assert(std.new_skill_session(spec, {}, 0)), step=1, calls=0}
+        assert(trial.session.bind_action("lab:guard", function() trial.calls=trial.calls+1 end))
+        at.preview = trial
+    end
+    local trial = at.preview
+    if trial.step > 3 then return end
+    local session, step = trial.session, trial.step
+    if trial.pending ~= step then
+        if step == 1 then
+            local proposal, why = session.preview_unlock("guard")
+            assert(not proposal and issue(why) == "skill_points_insufficient")
+        elseif step == 2 then
+            assert(session.grant_points(1))
+            local proposal = assert(session.preview_unlock("guard"))
+            assert(proposal.rank == 1 and proposal.cost == 1 and proposal.points == 0)
+            assert(session.snapshot().points == 1 and not session.snapshot().ranks.guard)
+            assert(trial.calls == 0)
+        else
+            assert(session.unlock("guard").points == 0)
+            local proposal, why = session.preview_unlock("guard")
+            assert(not proposal and issue(why) == "skill_max_rank")
+            assert(session.snapshot().ranks.guard == 1 and trial.calls == 1)
+        end
+        trial.pending = step
+    end
+    local paths = {"locked","affordable","learned"}
+    for i = 1, 8 do
+        local path = ("ApiLabXP/Fill%02d"):format(i)
+        local done, why
+        if i == step then done, why = dluma.hud.show(path)
+        else done, why = dluma.hud.hide(path) end
+        if not done then emit("BLOCKED","custom-skill-preview",issue(why)); return end
+    end
+    local shown, why = dluma.hud.show("ApiLabXP")
+    if not shown then emit("BLOCKED","custom-skill-preview",issue(why)); return end
+    emit(step == 3 and "PASS" or "DRAW","custom-skill-preview",
+        ("%s points=%d rank=%d calls=%d cell=%d"):format(paths[step],
+            session.snapshot().points,session.snapshot().ranks.guard or 0,trial.calls,step))
+    trial.step = step+1
+end
+mod:on_key("114", function(_, pressed)
+    if pressed then
+        local ok, err = pcall(skill_preview_probe)
+        if not ok then emit("FAIL","custom-skill-preview",tostring(err)) end
+    end
+end)
 return mod
