@@ -1723,6 +1723,50 @@ do
       for i=1,segment_count do pieces[i]=math.max(0,math.min(1,fill-i+1)) end
       return pieces
     end
+    -- Bind authored controls, not their native instances. The owner refreshes
+    -- after awarding XP and invalidates if the HUD rebuilds its controls.
+    function progression.bind_xp_bar(paths,set_opacity)
+      local size=list_size(paths,128)
+      if not size or size==0 or type(set_opacity)~='function' then
+        return invalid('invalid_skill_xp_bar','expected 1-128 authored control paths and an opacity setter',compiled.id)
+      end
+      local controls,seen={},{}
+      for i=1,size do
+        local path=paths[i]
+        if type(path)~='string' or #path==0 or #path>255 or path:find('[%c]') or seen[path] then
+          return invalid('invalid_skill_xp_bar','expected unique nonempty control paths',compiled.id)
+        end
+        controls[i],seen[path]=path,true
+      end
+      local bar,applied,busy={},{},false
+      function bar.invalidate()
+        if busy then return invalid('skill_xp_bar_busy','this bar is already updating',compiled.id) end
+        applied={}
+        return true
+      end
+      function bar.refresh()
+        if busy then return invalid('skill_xp_bar_busy','this bar is already updating',compiled.id) end
+        local fill=fraction()*size
+        local updates=0
+        for i=1,size do
+          local opacity=math.max(0,math.min(1,fill-i+1))
+          if applied[i]~=opacity then
+            busy=true
+            local called,ok,issue=pcall(set_opacity,controls[i],opacity)
+            busy=false
+            if not called or not ok then
+              applied[i]=nil
+              if called and issue then return nil,issue end
+              return invalid('skill_xp_bar_update_failed','opacity setter failed for '..controls[i],compiled.id)
+            end
+            applied[i]=opacity
+            updates=updates+1
+          end
+        end
+        return updates
+      end
+      return bar
+    end
     function progression.next_level()
       local required=curve[level]
       return {level=level,max_level=count+1,at_max=required==nil,

@@ -40,6 +40,31 @@ local closed, closed_issue = failing.sample(2, 2)
 assert(not closed and closed_issue.code == "skill_observer_closed")
 -- Separate custom XP curves, deliberate/automatic advances, and save round-trip.
 local progression = assert(dluma.std.new_skill_progression(skill_fixture,{100,150}))
+local meter_calls = {}
+local offline = {code="not_ready",retryable=true}
+local fail_second = true
+local paths = {"MagicXP/Fill01","MagicXP/Fill02","MagicXP/Fill03","MagicXP/Fill04"}
+assert(type(progression.bind_xp_bar) == "function", "XP bar binding missing")
+local rejected, duplicate = progression.bind_xp_bar({"same","same"}, function() error("unexpected write") end)
+assert(not rejected and duplicate.code == "invalid_skill_xp_bar")
+local bar = assert(progression.bind_xp_bar(paths, function(path, value)
+  meter_calls[#meter_calls+1] = {path,value}
+  if fail_second and path == "MagicXP/Fill02" then return nil,offline end
+  return true
+end))
+paths[1] = "not-the-bound-path"
+local incomplete, problem = bar.refresh()
+assert(not incomplete and problem == offline and #meter_calls == 2)
+fail_second = false
+assert(bar.refresh() == 3 and #meter_calls == 5)
+assert(meter_calls[1][1] == "MagicXP/Fill01" and meter_calls[1][2] == 0)
+assert(meter_calls[3][1] == "MagicXP/Fill02" and meter_calls[5][2] == 0)
+assert(bar.refresh() == 0)
+assert(progression.grant_xp(35).xp == 35 and bar.refresh() == 2)
+assert(meter_calls[6][2] == 1 and math.abs(meter_calls[7][2] - 0.4) < 1e-9)
+assert(progression.remove_xp(10).xp == 25 and bar.refresh() == 1 and meter_calls[8][2] == 0)
+assert(bar.invalidate() and bar.refresh() == 4)
+assert(progression.remove_xp(25).xp == 0)
 local other_tree = {id="test:other",label="Other",skills=skill_fixture.skills}
 local other_xp = assert(dluma.std.new_skill_progression(other_tree,{40}))
 assert(progression.next_level().required_xp == 100)

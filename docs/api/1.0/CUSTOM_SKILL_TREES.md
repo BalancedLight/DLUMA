@@ -155,17 +155,25 @@ meter, create `Fill01` through `Fill08` under `MagicXP`, above an
 always-visible track. Apply the current fill after each XP change and when
 the HUD comes online:
 
-``lua
-local fill = assert(progression.xp_segments(8))
-for index, opacity in ipairs(fill) do
-    local control = ("MagicXP/Fill%02d"):format(index)
-    local ok, problem = dluma.hud.set_opacity(control, opacity)
-    if not ok then return nil, problem end
+```lua
+local controls = {}
+for index = 1, 8 do
+    controls[index] = ("MagicXP/Fill%02d"):format(index)
 end
-return true
-``
+local meter = assert(progression.bind_xp_bar(controls, dluma.hud.set_opacity))
 
-This uses the existing HUD opacity control with the appropriate mod permission;
-it does not create XUI elements or resize a native bar. The last partially
-filled segment is translucent. The same readout can feed a different UI
-adapter without changing how a map awards XP.
+-- Call from your authored XP award, removal, or level-up handler.
+local writes, problem = meter.refresh()
+-- On retryable errors, retry from a bounded HUD-ready callback, not every frame.
+
+-- If the HUD recreates its controls, discard the old write cache and redraw.
+meter.invalidate()
+```
+
+The binding remembers successful writes and skips unchanged segments. A
+failed write does not roll back XP; a later refresh retries the unapplied
+segments. Create a new binding when opening a different screen, or call
+`invalidate()` then `refresh()` when the same screen is recreated. Avoid
+sharing the same controls with another writer. The last partially filled
+segment is translucent. This uses existing HUD opacity permissions; it
+does not add XUI elements or resize a native progress bar.

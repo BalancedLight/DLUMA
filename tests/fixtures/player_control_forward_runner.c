@@ -124,7 +124,7 @@ int main(int argc, char** argv)
     };
     DlumaLua54Api api={0};
     FILE* fixture;
-    char src[8192];
+    char src[16384];
     size_t length,i;
     if (argc!=2 || !DLUMA_Lua54_GetApi(DLUMA_LUA54_ABI_VERSION,&api,sizeof(api))) return 2;
     fixture=fopen(argv[1],"rb");
