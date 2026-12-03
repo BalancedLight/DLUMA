@@ -145,3 +145,27 @@ The optional third constructor argument restores a snapshot from the same tree;
 use your map's save storage to persist it. This does not alter stock XP, spend
 native skill points, add UI, or choose when gameplay should award XP. A map script
 can grant XP when its quest, training encounter, or other authored event succeeds.
+
+### Show XP on your own XUI bar
+
+`progression.next_level().fraction` is a number from 0 to 1. At the level
+cap the bar is full. Banked XP beyond the next threshold also displays a
+full bar until the mod advances the level. For an authored segmented HUD
+meter, create `Fill01` through `Fill08` under `MagicXP`, above an
+always-visible track. Apply the current fill after each XP change and when
+the HUD comes online:
+
+``lua
+local fill = assert(progression.xp_segments(8))
+for index, opacity in ipairs(fill) do
+    local control = ("MagicXP/Fill%02d"):format(index)
+    local ok, problem = dluma.hud.set_opacity(control, opacity)
+    if not ok then return nil, problem end
+end
+return true
+``
+
+This uses the existing HUD opacity control with the appropriate mod permission;
+it does not create XUI elements or resize a native bar. The last partially
+filled segment is translucent. The same readout can feed a different UI
+adapter without changing how a map awards XP.

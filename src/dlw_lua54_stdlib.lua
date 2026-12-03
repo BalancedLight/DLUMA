@@ -1710,11 +1710,24 @@ do
       return {tree_id=compiled.id,level=level,xp=xp}
     end
     progression.snapshot=snapshot
+    local function fraction()
+      local required=curve[level]
+      return required and math.min(xp/required,1) or 1
+    end
+    function progression.xp_segments(segment_count)
+      if not bounded_integer(segment_count,1,128) then
+        return invalid('invalid_skill_xp_segments','expected 1-128 authored XP bar segments',compiled.id)
+      end
+      local fill=fraction()*segment_count
+      local pieces={}
+      for i=1,segment_count do pieces[i]=math.max(0,math.min(1,fill-i+1)) end
+      return pieces
+    end
     function progression.next_level()
       local required=curve[level]
       return {level=level,max_level=count+1,at_max=required==nil,
         next_level=required and level+1 or nil,required_xp=required or 0,
-        remaining_xp=required and math.max(required-xp,0) or 0}
+        remaining_xp=required and math.max(required-xp,0) or 0,fraction=fraction()}
     end
     function progression.grant_xp(amount,auto_level)
       if not bounded_integer(amount,0,limit) or (auto_level~=nil and type(auto_level)~='boolean') then
