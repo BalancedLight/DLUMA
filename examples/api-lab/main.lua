@@ -1,0 +1,179 @@
+local mod = dluma.mod()
+local std, timer, player = dluma.std, dluma.timer, dluma.player
+local map_name, slot = "dluma_api_lab", "lab-rank"
+local run, serial = nil, 0
+
+local function emit(status, id, detail)
+    dluma.log(status == "FAIL" and "warn" or "info",
+        ("API_LAB %s %s run=%d %s"):format(status, id, run and run.id or 0, detail or ""))
+end
+
+local function issue(err)
+    return err and err.code or "no_result"
+end
+
+local function number(v)
+    return type(v) == "number" and v == v and v > -math.huge and v < math.huge
+end
+
+local function active(at)
+    return run == at and dluma.map.is_current(at.map) == true
+end
+
+local function probe_player(at)
+    local attempts, done = 0, {}
+    local function check(id, fn, accept)
+        if done[id] then return end
+        local sample, err = fn()
+        if sample then
+            local valid, detail = accept(sample)
+            emit(valid and "PASS" or "FAIL", id, detail)
+        elseif err and err.retryable and attempts < 20 then
+            return
+        else
+            emit("FAIL", id, issue(err))
+        end
+        done[id] = true
+    end
+    local token, err
+    token, err = timer.every_game(0.25, function()
+        if not active(at) then timer.cancel(token); return end
+        attempts = attempts + 1
+        check("player-position", player.position, function(p)
+            local valid = number(p.x) and number(p.y) and number(p.z)
+                and p.map_generation == at.map.map_generation
+            return valid, valid and ("xyz=%.2f,%.2f,%.2f"):format(p.x, p.y, p.z) or "invalid position or stale map"
+        end)
+        check("player-vitals", player.vitals, function(v)
+            local valid = number(v.health) and number(v.max_health) and v.health > 0
+                and v.max_health > 0 and v.health <= v.max_health and v.alive == true
+            return valid, valid and ("health=%.2f/%.2f alive=true"):format(v.health, v.max_health)
+                or "expected living player at fresh spawn"
+        end)
+        if done["player-position"] and done["player-vitals"] then timer.cancel(token) end
+    end)
+    if not token then emit("BLOCKED", "player-spawn-samples", issue(err)) end
+end
+
+local function pause_probe()
+    local at = run
+    if not at or not active(at) or at.pause then return end
+    local trial = {paused = false, resumed = false}
+    at.pause = trial
+    local token, err = timer.after_game(8, function()
+        if not active(at) or at.pause ~= trial then return end
+        at.pause = nil
+        if not trial.paused or not trial.resumed then
+            emit("INCONCLUSIVE", "pause-timer", "pause for at least 10 seconds and retry with F8")
+        else
+            emit("PASS", "pause-timer", "fired after observed pause >= 10s and resume")
+        end
+    end)
+    if not token then
+        at.pause = nil
+        emit("BLOCKED", "pause-timer", issue(err))
+    else
+        emit("START", "pause-timer", "press Esc now, wait at least 10 seconds, then resume")
+    end
+end
+
+local tree = {id = "lab:test", label = "Lab Skills", skills = {
+    {id = "single", label = "Single Unlock", cost = 1, action = "lab:observe"}
+}}
+
+local function skill_probe()
+    local at = run
+    if not at or not active(at) then return end
+    if not std or not std.new_skill_session then
+        emit("BLOCKED", "skill-lua-dispatch", "build does not contain new_skill_session")
+        return
+    end
+    local session, err = std.new_skill_session(tree, {}, 2)
+    if not session then emit("FAIL", "skill-lua-dispatch", issue(err)); return end
+    local calls, accept = 0, false
+    assert(session.bind_action("lab:observe", function(event)
+        assert(event.skill_id == "single" and event.previous_rank == 0 and event.rank == 1)
+        calls = calls + 1
+        return accept
+    end))
+    local denied, why = session.unlock("single")
+    if denied or issue(why) ~= "skill_action_rejected" or calls ~= 1 or session.snapshot().points ~= 2 then
+        session.close(); emit("FAIL", "skill-lua-dispatch", "declined purchase was not rolled back"); return
+    end
+    accept = true
+    local bought, problem = session.unlock("single")
+    local duplicate, duplicate_err = session.unlock("single")
+    session.close()
+    if not bought or bought.rank ~= 1 or bought.points ~= 1 or calls ~= 2
+        or duplicate or issue(duplicate_err) ~= "skill_max_rank" then
+        emit("FAIL", "skill-lua-dispatch", bought and "invalid rank, balance, or duplicate action" or issue(problem))
+        return
+    end
+    emit("PASS", "skill-lua-dispatch", "accepted callback once; declined callback did not spend points")
+    local saved, save_err = std.progress_save(slot, {version = 1, checkpoint = "ranked", data = "rank=1;points=1"})
+    if saved then
+        emit("START", "skill-storage-reload", "record saved; exit map and reopen it without pressing F9 again")
+    else
+        emit("FAIL", "skill-storage-reload", issue(save_err))
+    end
+end
+
+local function readback()
+    if not std or not std.progress_load then
+        emit("BLOCKED", "skill-storage-reload", "progress storage API unavailable")
+        return
+    end
+    local value, err = std.progress_load(slot)
+    if err then
+        emit("FAIL", "skill-storage-reload", issue(err))
+    elseif value then
+        local valid = value.version == 1 and value.checkpoint == "ranked" and value.data == "rank=1;points=1"
+        emit(valid and "PASS" or "FAIL", "skill-storage-reload", valid and "rank=1 points=1" or "unexpected saved value")
+    else
+        emit("READY", "skill-storage-reload", "no lab record yet; F9 writes it")
+    end
+end
+
+mod:on_map_load(function()
+    local map, err = dluma.map.current()
+    if not map then emit("BLOCKED", "map-context", issue(err)); return end
+    if map.map ~= map_name then return end
+    serial = serial + 1
+    run = {id = serial, map = map}
+    emit(dluma.map.is_current(map) and "PASS" or "FAIL", "map-context",
+        ("map=%s project=%s generation=%s"):format(map.map, tostring(map.project), tostring(map.map_generation)))
+    probe_player(run)
+    readback()
+    emit("PENDING", "stock-skills-menu", "no native purchase route in this build")
+end)
+
+mod:on_map_unload(function()
+    if run then
+        if run.pause then emit("INCONCLUSIVE", "pause-timer", "map unloaded before observation") end
+        run = nil
+    end
+end)
+
+local pause_listener, pause_err = mod:on_game_pause_changed(function(_, paused)
+    if not run or not run.pause then return end
+    local trial = run.pause
+    if paused then
+        trial.paused = true
+        trial.paused_at = dluma.clock.monotonic_ms()
+    elseif trial.paused_at then
+        local duration = dluma.clock.monotonic_ms() - trial.paused_at
+        if duration >= 10000 then trial.resumed = true end
+        trial.paused_at = nil
+    end
+end)
+mod:on_key("119", function(_, pressed)
+    if not pressed or not run then return end
+    if pause_listener then pause_probe() else emit("BLOCKED", "pause-timer", issue(pause_err)) end
+end)
+mod:on_key("120", function(_, pressed)
+    if pressed then
+        local ok, err = pcall(skill_probe)
+        if not ok then emit("FAIL", "skill-lua-dispatch", "unexpected Lua error: " .. tostring(err)) end
+    end
+end)
+return mod

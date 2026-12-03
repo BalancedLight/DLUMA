@@ -1,0 +1,21 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "probe.api.lab",
+  "name": "DLUMA API Lab",
+  "version": "1.0.0",
+  "description": "Run scoped API checks on the disposable dluma_api_lab map.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": [
+    "player"
+  ],
+  "access": [
+    "game.read",
+    "player.read",
+    "storage.mod"
+  ],
+  "load_priority": 0
+}
