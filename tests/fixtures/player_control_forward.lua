@@ -29,6 +29,28 @@ assert(not unknown and unknown_toggle.code == "unknown_skill")
 assert(fresh.close())
 local unavailable_list, closed_list = fresh.list_skills()
 assert(not unavailable_list and closed_list.code == "skill_session_closed")
+local override_tree = {id="test:override",label="Override",skills={
+  {id="step",label="Step",action="test:step",max_rank=2},
+  {id="sibling",label="Sibling",action="test:step"}
+}}
+local custom = assert(dluma.std.new_skill_session(override_tree,{},3))
+assert(type(custom.set_unlock_handler) == "function", "custom unlock override missing")
+local shared_calls, override_calls = 0, 0
+assert(custom.bind_action("test:step", function() shared_calls=shared_calls+1 end))
+assert(custom.set_unlock_handler("step", function(event)
+  assert(event.skill_id == "step" and event.previous_rank == 0 and event.rank == 1)
+  override_calls = override_calls + 1
+  return false
+end))
+local veto, veto_issue = custom.unlock("step")
+assert(not veto and veto_issue.code == "skill_action_rejected")
+assert(custom.snapshot().points == 3 and not custom.snapshot().ranks.step and shared_calls == 0)
+assert(custom.set_unlock_handler("step", function() override_calls=override_calls+1 end))
+assert(custom.unlock("step").rank == 1 and shared_calls == 0 and override_calls == 2)
+assert(custom.unlock("sibling").rank == 1 and shared_calls == 1)
+assert(custom.set_unlock_handler("step",nil))
+assert(custom.unlock("step").rank == 2 and shared_calls == 2 and override_calls == 2)
+assert(custom.snapshot().points == 0)
 -- The rank watcher observes values supplied by the caller; it does not buy or grant skills.
 local events = {}
 local watch = assert(dluma.std.new_skill_rank_watcher("step", 3, function(event)

@@ -198,3 +198,11 @@ but toggling it does not spend points, erase the learned rank, change a
 prerequisite, or alter the saved snapshot. Check `active` in the map's ability
 handler; this does not undo an effect already applied. These calls do not
 list or change stock skills.
+
+`session.set_unlock_handler(skill_id, callback)` replaces the unlock
+callback for that custom node only. Other nodes that share the original
+action still run their usual callback. Pass `nil` to restore the original.
+The override does not change requirements or acquired ranks. If the
+callback returns false or raises, the unlock leaves ranks and points
+unchanged and does not call the original callback as a fallback. This is
+an unlock hook, not a stock ability override or a gameplay input binding.

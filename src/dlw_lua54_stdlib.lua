@@ -1860,7 +1860,7 @@ do
     if not compiled then return nil,by end
     local owned,problem=copy_skill_ranks(compiled,by,ranks,points)
     if not owned then return nil,problem end
-    local handlers,actions,disabled={},{},{}
+    local handlers,actions,disabled,overrides={},{},{},{}
     local closed,busy=false,false
     for _,node in ipairs(compiled.skills) do
       if node.action then actions[node.action]=true end
@@ -1924,6 +1924,17 @@ do
       handlers[action]=nil
       return true
     end
+    -- Replace the unlock callback for one custom node, not its shared action.
+    function session.set_unlock_handler(skill,handler)
+      local ok,issue=available()
+      if not ok then return nil,issue end
+      if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
+      if handler~=nil and type(handler)~='function' then
+        return invalid('invalid_skill_action','expected a Lua function or nil to restore the default',skill)
+      end
+      overrides[skill]=handler
+      return true
+    end
     function session.unlock(skill)
       local ok,issue=available()
       if not ok then return nil,issue end
@@ -1932,15 +1943,18 @@ do
       end
       local plan,failure=plan_unlock(compiled,by,owned,points,skill)
       if not plan then return nil,failure end
-      if plan.action then
-        local handler=handlers[plan.action]
-        if not handler then return invalid('skill_action_missing','bind this skill action before unlocking it',plan.action) end
+      local handler=overrides[skill] or (plan.action and handlers[plan.action])
+      if plan.action and not handler then
+        return invalid('skill_action_missing','bind this skill action before unlocking it',plan.action)
+      end
+      if handler then
+        local target=plan.action or skill
         busy=true
         local ran,outcome=pcall(handler,{tree_id=plan.tree_id,skill_id=plan.skill_id,
           previous_rank=plan.rank-1,rank=plan.rank,cost=plan.cost,action=plan.action})
         busy=false
-        if not ran then return invalid('skill_action_failed','the skill action raised an error',plan.action) end
-        if outcome==false then return invalid('skill_action_rejected','the skill action declined this unlock',plan.action) end
+        if not ran then return invalid('skill_action_failed','the skill action raised an error',target) end
+        if outcome==false then return invalid('skill_action_rejected','the skill action declined this unlock',target) end
       end
       owned,points=plan.ranks,plan.points
       plan.ranks=snapshot().ranks
@@ -1950,7 +1964,7 @@ do
       if closed then return true end
       local ok,issue=available()
       if not ok then return nil,issue end
-      closed,handlers=true,{}
+      closed,handlers,overrides=true,{},{}
       return true
     end
     return session
