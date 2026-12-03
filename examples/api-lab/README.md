@@ -23,6 +23,8 @@ Player APIs, not campaign progress or a replacement Skills screen.
 | Custom-tree XP | First boot seeds the dedicated lab XP slot; restart Player on the same map and profile. | `PASS custom-tree-xp` records level 2 and 15 carried XP after earning/removal and keeps a second tree untouched. A distinct Player process must report `PASS custom-tree-xp-reload` with 135 XP remaining. |
 | Custom skill toggles | Start the lab with the current Lua helper. | A disabled custom node blocks unlock, enabling lets it unlock once, and disable/re-enable preserves its acquired rank. |
 | Custom unlock override | Start the lab with the current Lua helper. | A veto spends no points, a sibling keeps the shared default, and clearing the override restores the default. |
+| Position after movement | Press F5, walk on level ground, then press F5 again. | A fresh read shows at least 0.5 world units of displacement and the first copied sample stays unchanged. |
+| Skill use earns XP | With the custom HUD staged, press F6 three times. | Enabled use gives 25 XP; disabled use leaves it at 25; enabled again reaches 50. Neither use spends points or changes rank. |
 | Native Skills menu purchase | Not connected. | Never count F9 or the custom-tree XP probe as a native purchase. |
 
 An approved older DLUMA build can run the existing read/timer checks, but it

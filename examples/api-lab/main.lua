@@ -366,4 +366,35 @@ mod:on_key("117", function(_, pressed)
         if not ok then emit("FAIL", "custom-skill-use-xp", tostring(err)) end
     end
 end)
+-- F5 samples twice in one map: press it, walk, then press it again.
+local function position_movement_probe()
+    local at = run
+    if not at or not active(at) then return end
+    local p, err = player.position()
+    if not p then emit("BLOCKED", "player-position-movement", issue(err)); return end
+    assert(number(p.x) and number(p.y) and number(p.z)
+        and p.map_generation == at.map.map_generation, "invalid sample or stale generation")
+    if not at.position_baseline then
+        at.position_baseline = {sample=p, x=p.x, y=p.y, z=p.z}
+        emit("START", "player-position-movement", ("xyz=%.2f,%.2f,%.2f; walk then press F5"):format(p.x,p.y,p.z))
+        return
+    end
+    local old = at.position_baseline
+    assert(old.sample.x == old.x and old.sample.y == old.y and old.sample.z == old.z,
+        "previous sample changed after a fresh read")
+    local dx, dy, dz = p.x-old.x, p.y-old.y, p.z-old.z
+    if dx*dx + dy*dy + dz*dz < 0.25 then
+        emit("INCONCLUSIVE", "player-position-movement", "delta under 0.5; walk farther then press F5")
+        return
+    end
+    at.position_baseline = nil
+    emit("PASS", "player-position-movement",
+        ("delta=%.2f,%.2f,%.2f old sample preserved generation=%d"):format(dx,dy,dz,p.map_generation))
+end
+mod:on_key("116", function(_, pressed)
+    if pressed then
+        local ok, err = pcall(position_movement_probe)
+        if not ok then emit("FAIL", "player-position-movement", tostring(err)) end
+    end
+end)
 return mod
