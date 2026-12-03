@@ -74,3 +74,33 @@ registration and unload cleanup; do not treat an action ID as executable code.
 Persist custom progression per mod/map, not in campaign tables. Append custom
 rows or tabs first. Replace stock skills only with an explicit conflict policy,
 fallback to the original on mod unload, and separate Player verification.
+
+## Reuse the stock menu
+
+The outer gameplay pause layout is `menubackgroundgameplaytabs.xui`. Its
+`MenuBackgroundTab` scene supplies numbered tab controls (`G_0`, `G_1`, etc.)
+and stock controller hints. Those controls are separate from `MenuSkills`,
+which owns the inner skill trees. Driver and Legend already have their own
+authored groups inside `MenuSkills`; the skills catalog supplies matching
+native entries, and the XML links visible entries by category and tier.
+
+Use the read-only audit to match tier declarations to buttons on your local
+assets without copying any of the game's visuals into DLUMA:
+
+    python tools/inspect_stock_skills.py "<local Data0.pak or extracted root>"
+
+An `authored_unclaimed` result only means that this input has a button but
+none of its listed XML files claim that tier. It is a candidate, not evidence
+that the game registers, displays, focuses, or purchases a new skill there.
+Check effective project/DLC overrides and native registration before touching
+it. Start with one such button inside an existing tree on API Lab; avoid a new
+outer tab, menu, or permanent campaign skill. Verify the focus, displayed
+details, accepted and cancelled purchase, single Lua dispatch and saved rank
+in Player before generalizing it.
+
+The stock PC assets inspected for the lab have six numbered outer tab slots.
+The inner Runner tree has a plausible first candidate: `G_7` is not claimed
+by this base catalog and already uses the normal skill-button visual and
+directional links. It starts hidden and disabled, so visibility and focus
+must be verified rather than assumed. Driver `G_10` explicitly opts out of
+focus. All ten Legend buttons are claimed.
