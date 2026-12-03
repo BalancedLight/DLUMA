@@ -397,4 +397,54 @@ mod:on_key("116", function(_, pressed)
         if not ok then emit("FAIL", "player-position-movement", tostring(err)) end
     end
 end)
+-- F4 demonstrates one complete custom-tree level-up and unlock on this map.
+local function skill_level_up_probe()
+    local at = run
+    if not at or not active(at) or at.level_up_done then return end
+    if not at.level_up_trial then
+        local custom = {id="lab:training",label="Training",skills={
+            {id="practice",label="Practice"},
+            {id="mastery",label="Mastery",action="lab:mastery",requires={"practice"}}
+        }}
+        local xp = assert(std.new_skill_progression(custom, {100,100}))
+        local session = assert(std.new_skill_session(custom, {practice=1}, 0))
+        local attempted, why = session.unlock("mastery")
+        assert(not attempted and issue(why) == "skill_points_insufficient")
+        local use_calls, unlock_calls = 0, 0
+        assert(session.bind_action("lab:mastery", function(event)
+            assert(event.skill_id == "mastery" and event.rank == 1)
+            unlock_calls = unlock_calls + 1
+        end))
+        assert(session.set_use_handler("practice", function()
+            assert(xp.grant_xp(125, true))
+            use_calls = use_calls + 1
+        end))
+        local before = xp.snapshot().level
+        assert(session.use_skill("practice").rank == 1 and use_calls == 1)
+        local after = xp.snapshot()
+        assert(after.level == 2 and after.xp == 25)
+        assert(session.grant_points(after.level-before).points == 1)
+        assert(session.unlock("mastery").points == 0 and unlock_calls == 1)
+        assert(session.snapshot().ranks.practice == 1 and session.snapshot().ranks.mastery == 1)
+        assert(session.close())
+        local paths = {}
+        for i = 1, 8 do paths[i] = ("ApiLabXP/Fill%02d"):format(i) end
+        at.level_up_trial = assert(xp.bind_xp_bar(paths,function(path,alpha)
+            if alpha >= 0.5 then return dluma.hud.show(path) end
+            return dluma.hud.hide(path)
+        end))
+    end
+    local writes, why = at.level_up_trial.refresh()
+    if not writes then emit("BLOCKED","custom-skill-level-up",issue(why)); return end
+    local shown, show_issue = dluma.hud.show("ApiLabXP")
+    if not shown then emit("BLOCKED","custom-skill-level-up",issue(show_issue)); return end
+    at.level_up_done = true
+    emit("PASS","custom-skill-level-up","level=2 xp=25; 1 point earned and spent; mastery rank=1; existing skill unchanged")
+end
+mod:on_key("115", function(_, pressed)
+    if pressed then
+        local ok, err=pcall(skill_level_up_probe)
+        if not ok then emit("FAIL","custom-skill-level-up",tostring(err)) end
+    end
+end)
 return mod
