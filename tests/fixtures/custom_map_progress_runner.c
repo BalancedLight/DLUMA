@@ -290,13 +290,14 @@ int main(int argc, char** argv)
 #define RUN(b,m,s,p,g,r,w) do { if (!run(&api, source, n, &b, m, s, p, g, r, w)) return 1; } while (0)
     RUN(shared, "write", MAP, "Fixture", STORAGE, 9, 2);
     RUN(separate, "isolated", MAP, "Other Fixture", STORAGE, 4, 1);
-    RUN(shared, "read", MAP, "Fixture", STORAGE, 9, 3);
+    RUN(shared, "read", MAP, "Fixture", STORAGE, 15, 3);
     RUN(empty, "invalid", MAP, "Fixture", STORAGE, 0, 0);
     RUN(empty, "blocked", MAP, "Fixture", 0, 0, 0);
     RUN(empty, "unsupported", MAP, "Fixture", STORAGE, 0, 0);
     RUN(empty, "global", GLOBAL, "Fixture", STORAGE, 0, 0);
     RUN(empty, "noproject", MAP, "", STORAGE, 0, 0);
-    RUN(empty, "limit", PROJECT, "Fixture", STORAGE, 16, 11);
+    RUN(empty, "limit", PROJECT, "Fixture", STORAGE, 11, 8);
+    RUN(empty, "limit_after_reload", PROJECT, "Fixture", STORAGE, 5, 3);
     shared.fail_read = 1;
     RUN(shared, "readfail", MAP, "Fixture", STORAGE, 3, 0);
     shared.fail_read = 0;

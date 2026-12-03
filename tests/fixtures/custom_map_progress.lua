@@ -112,12 +112,21 @@ elseif mode == 'write' then
 elseif mode == 'read' then
     local actual = assert(p.progress_load('first'))
     assert(actual.version == 3 and actual.checkpoint == record().checkpoint and actual.data == record().data)
+    assert(type(p.progress_reset_if_unchanged) == 'function', 'guarded slot reset missing')
+    local stale = assert(p.progress_load('first'))
     assert(p.progress_save('first', {version=4, checkpoint='After the bridge'}))
+    code('progress_slot_changed', p.progress_reset_if_unchanged('first', stale))
+    local current = assert(p.progress_load('first'))
+    code('progress_slot_changed', p.progress_reset_if_unchanged('first',
+        {version=current.version, checkpoint=current.checkpoint, data='different'}))
+    code('invalid_progress_record', p.progress_reset_if_unchanged('first', nil))
+    assert(p.progress_load('first').version == 4)
     assert(p.progress_reset('z-last'))
     assert(p.progress_reset('z-last'))
     assert(table.concat(assert(p.progress_list()), ',') == 'first')
     assert(p.progress_load('first').version == 4)
-    assert(p.progress_reset('first'))
+    assert(p.progress_reset_if_unchanged('first',current))
+    code('progress_slot_changed', p.progress_reset_if_unchanged('first',current))
     missing('first')
     assert(#assert(p.progress_list()) == 0)
 elseif mode == 'isolated' then
@@ -143,6 +152,7 @@ elseif mode == 'limit' then
     assert(#assert(p.progress_list()) == 8)
     assert(p.progress_load('extra8').data == maximum.data)
     code('progress_slot_limit', p.progress_save('extra9', record()))
+elseif mode == 'limit_after_reload' then
     assert(p.progress_save('extra8', record()))
     assert(p.progress_reset('extra6'))
     assert(p.progress_save('extra9', record()))

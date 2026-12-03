@@ -449,13 +449,38 @@ do
     bank[id]={version=version,checkpoint=checkpoint,data=data}
     return write_bank(bank,names,id)
   end
+  local function remove_slot(bank,names,id)
+    bank[id]=nil
+    for i=1,#names do if names[i]==id then table.remove(names,i); break end end
+    return write_bank(bank,names,id)
+  end
   function std.progress_reset(id)
     if not valid_slot(id) then return bad_slot() end
     local bank,names=read_bank(); if not bank then return nil,names end
     if not bank[id] then return true end
-    bank[id]=nil
-    for i=1,#names do if names[i]==id then table.remove(names,i); break end end
-    return write_bank(bank,names,id)
+    return remove_slot(bank,names,id)
+  end
+  -- Check the complete record shown for confirmation and update the same bank read.
+  function std.progress_reset_if_unchanged(id,expected)
+    if not valid_slot(id) then return bad_slot() end
+    local function invalid()
+      return progress_error('invalid_progress_record','expected the full record returned by progress_load',id)
+    end
+    if type(expected)~='table' then return invalid() end
+    local version,checkpoint,data
+    for key,value in next,expected do
+      if key=='version' then version=value
+      elseif key=='checkpoint' then checkpoint=value
+      elseif key=='data' then data=value
+      else return invalid() end
+    end
+    if not valid_record(version,checkpoint,data) then return invalid() end
+    local bank,names=read_bank(); if not bank then return nil,names end
+    local current=bank[id]
+    if not current or current.version~=version or current.checkpoint~=checkpoint or current.data~=data then
+      return progress_error('progress_slot_changed','the save changed after it was shown; refresh and ask again',id)
+    end
+    return remove_slot(bank,names,id)
   end
 end
 std.rule=function(mod,specification) if type(mod)~='table' or type(specification)~='table' then error('rule expects mod and specification',2) end; return mod:watch(specification.when or specification.predicate, specification) end

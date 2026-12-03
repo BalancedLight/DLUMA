@@ -135,6 +135,13 @@ mutually exclusive checkpoints unless your map defines how they compare.
 This is a read-only recommendation. It does not load a save or affect
 the game's Continue/Retry menu.
 
+For a reset confirmation in a menu, keep the complete, unmodified record
+from `progress_load(slot)` when prompting. On confirmation, pass it to
+`progress_reset_if_unchanged(slot, record)`. If the slot is missing or any
+field changed, the call returns `nil, error` with `progress_slot_changed`
+and writes nothing. Refresh the menu and ask again. This checks the saved
+record in the calling script's bank; it is not a cross-process lock.
+
 For an explicit "delete save" action, call
 `dluma.std.progress_reset("slot-1")`, then refresh from
 `dluma.std.progress_list()` only if reset succeeds. For a disposable Player
