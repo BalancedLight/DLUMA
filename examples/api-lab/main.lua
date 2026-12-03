@@ -589,4 +589,52 @@ mod:on_key("113", function(_, pressed)
         if not ok then emit("FAIL","marker-facing",tostring(err)) end
     end
 end)
+-- F1 tests a fresh pair of test-owned save slots; it never replaces an existing slot.
+local function progress_slot_menu_probe()
+    local at = run
+    if not at or not active(at) or at.slot_menu_done then return end
+    at.slot_menu_done = true
+    local left, right = "lab-slot-menu-a", "lab-slot-menu-b"
+    local version, first, later = 12491, "lab-menu-first", "lab-menu-later"
+    local left_value, left_error = std.progress_load(left)
+    local right_value, right_error = std.progress_load(right)
+    if left_error or right_error or left_value or right_value then
+        emit("BLOCKED","progress-slot-menu",issue(left_error or right_error).." or test slot occupied")
+        return
+    end
+    local wrote_left, wrote_right = false, false
+    local ok, failure = pcall(function()
+        assert(std.progress_save(left,{version=version,checkpoint=first,data="alpha"}))
+        wrote_left = true
+        assert(std.progress_save(right,{version=version,checkpoint=later,data="beta"}))
+        wrote_right = true
+        local function listed(id)
+            for _,row in ipairs(assert(std.progress_summaries())) do
+                if row.id == id then return row end
+            end
+        end
+        assert(listed(left).checkpoint == first and listed(right).checkpoint == later)
+        assert(listed(right).version == version and listed(right).data == nil)
+        assert(std.progress_resume_choice(version,{first,later}).id == right)
+        assert(std.progress_reset(right))
+        wrote_right = false
+        local gone, err = std.progress_load(right)
+        assert(gone == nil and err == nil and not listed(right))
+        local preserved = assert(std.progress_load(left))
+        assert(preserved.version == version and preserved.checkpoint == first and preserved.data == "alpha")
+        assert(std.progress_resume_choice(version,{first,later}).id == left)
+    end)
+    local left_clean = not wrote_left or std.progress_reset(left)
+    local right_clean = not wrote_right or std.progress_reset(right)
+    if not left_clean or not right_clean then
+        emit("FAIL","progress-slot-menu","could not clean up the disposable probe records")
+    elseif not ok then
+        emit("FAIL","progress-slot-menu",tostring(failure))
+    else
+        emit("PASS","progress-slot-menu","later slot recommended; reset removed only that slot; Continue fell back to the first")
+    end
+end
+mod:on_key("112", function(_, pressed)
+    if pressed then progress_slot_menu_probe() end
+end)
 return mod
