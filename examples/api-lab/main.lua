@@ -221,4 +221,37 @@ mod:on_key("120", function(_, pressed)
         if not ok then emit("FAIL", "skill-lua-dispatch", "unexpected Lua error: " .. tostring(err)) end
     end
 end)
+-- F7 cycles through deterministic XP awards and removals on the lab HUD.
+local bar_steps = {25, 45, -40, -30}
+local function xp_bar_probe()
+    local at = run
+    if not at or not active(at) then return end
+    if not at.xp_bar then
+        local shown, why = dluma.hud.show("ApiLabXP")
+        if not shown then emit("BLOCKED", "custom-xp-hud", issue(why)); return end
+        local xp = assert(std.new_skill_progression(tree, {100}))
+        local paths = {}
+        for i = 1, 8 do paths[i] = ("ApiLabXP/Fill%02d"):format(i) end
+        at.xp_bar = {xp = xp, bar = assert(xp.bind_xp_bar(paths, dluma.hud.set_opacity)), step = 1}
+    end
+    local meter = at.xp_bar
+    -- If the UI is temporarily unavailable, retry the same award, not a new one.
+    if not meter.pending then
+        local amount = bar_steps[meter.step]
+        if amount >= 0 then assert(meter.xp.grant_xp(amount))
+        else assert(meter.xp.remove_xp(-amount)) end
+        meter.pending = true
+    end
+    local writes, why = meter.bar.refresh()
+    if not writes then emit("BLOCKED", "custom-xp-hud", issue(why)); return end
+    emit("DRAW", "custom-xp-hud", ("percent=%d writes=%d; check the visible bar"):format(meter.xp.snapshot().xp, writes))
+    meter.step = meter.step % #bar_steps + 1
+    meter.pending = false
+end
+mod:on_key("118", function(_, pressed)
+    if pressed then
+        local ok, err = pcall(xp_bar_probe)
+        if not ok then emit("FAIL", "custom-xp-hud", tostring(err)) end
+    end
+end)
 return mod

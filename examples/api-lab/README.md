@@ -53,3 +53,23 @@ test button can be focused from Look Back. Confirm its displayed identity
 before attempting to buy it. Native registration, purchase routing and
 Lua dispatch are separate checks. A booted map and passing Lua startup
 checks are not proof that the menu loaded either overlay.
+
+## Custom XP gameplay HUD prototype
+
+The XUI Editor source is `xp-bar-controls.xui`. Copy the hidden
+`ApiLabXP` group into your gameplay HUD scene, or use the private
+staging helper with the locally installed stock HUD:
+
+    python tools/stage_xp_bar_lab.py "<local Data0.pak>" --output "<new scratch folder>/hud.xui"
+
+Without `--output` this only validates the merge in memory. The generated
+HUD contains stock game data; keep it out of source control and put it
+only at `data/menu/hud/hud.xui` in the disposable API Lab. Re-lock the
+updated Lua/manifest and use a build with `bind_xp_bar`.
+
+Press F7 on the lab map to cycle through **25%, 70%, 30%, and 0%**. Look
+for the purple segments above the bottom center of the viewport. The
+`DRAW custom-xp-hud` log confirms the API accepted the write, not that
+the UI rendered it. Reopen the map to check that it starts hidden and
+the same sequence can repeat. This is a gameplay HUD test, not an
+insertion into the native Skills menu or a stock skill override.

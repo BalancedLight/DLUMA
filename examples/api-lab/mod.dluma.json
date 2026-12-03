@@ -15,7 +15,8 @@
   "access": [
     "game.read",
     "player.read",
-    "storage.mod"
+    "storage.mod",
+    "ui.overlay"
   ],
   "load_priority": 0
 }
