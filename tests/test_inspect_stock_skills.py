@@ -48,6 +48,30 @@ class StockSkillsAudit(unittest.TestCase):
         self.assertEqual(candidate["authored_flags"], {"Show": "false"})
         self.assertEqual(candidate["outgoing_navigation"], {"NavUp": "G_1"})
 
+    def test_authored_skill_inventory_has_no_player_rank(self):
+        report = audit.skill_catalog({
+            "legend.xml": b'<skill id="Auto" cat="legend_auto" auto_install="InstallRemoveOnStart"/>',
+            "common.xml": b'<skill id="LookBack" cat="runner" tier="8" max_level="1" skill_points="1" skill_points_type="Runner"/>',
+        })
+        self.assertEqual(report["scope"], "authored_definitions")
+        self.assertEqual(report["count"], 2)
+        self.assertFalse(report["live_verified"])
+        rows = report["skills"]
+        self.assertEqual([x["id"] for x in rows], ["LookBack", "Auto"])
+        self.assertEqual(rows[0], {"id": "LookBack", "category": "runner", "source": "common.xml",
+                                   "tier": 8, "max_level": 1, "point_cost": 1, "point_pool": "Runner"})
+        self.assertEqual(rows[1]["auto_install"], "InstallRemoveOnStart")
+        self.assertNotIn("max_level", rows[1])
+        self.assertNotIn("rank", rows[0])
+        self.assertNotIn("owned", rows[0])
+
+    def test_authored_inventory_rejects_ambiguous_identity(self):
+        with self.assertRaisesRegex(ValueError, "Duplicate skill ID"):
+            audit.skill_catalog({
+                "one.xml": b'<skill id="LookBack" cat="runner"/>',
+                "two.xml": b'<skill id="lookback" cat="runner"/>',
+            })
+
     def test_container_shape_is_not_inferred_from_a_label(self):
         with self.assertRaisesRegex(ValueError, "MenuSkills"):
             audit.inspect(scene("MenuBackgroundTab", "MenuBackgroundGameplayTab", ""),

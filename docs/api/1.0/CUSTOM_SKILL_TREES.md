@@ -177,3 +177,11 @@ segments. Create a new binding when opening a different screen, or call
 sharing the same controls with another writer. The last partially filled
 segment is translucent. This uses existing HUD opacity permissions; it
 does not add XUI elements or resize a native progress bar.
+
+### Inspect stock skill IDs (offline)
+
+Run `python tools/inspect_stock_skills.py "<local Data0.pak>" --catalog`
+to list the stock definitions from that copy of the game. The report
+includes each authored ID, category and source, plus tier, maximum level
+and point cost where declared. This is not a list of the player's owned
+skills and does not provide live ranks or change any save.

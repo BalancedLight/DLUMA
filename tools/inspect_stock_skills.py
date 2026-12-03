@@ -155,22 +155,56 @@ def read_asset(asset_root, member):
     return result
 
 
-def inspect_assets(asset_root):
+def skill_catalog(definitions):
+    """Return authoring IDs, not the skills a player has acquired."""
+    rows, seen = [], set()
+    for name, asset in sorted(definitions.items(), key=lambda pair: pair[0].casefold()):
+        for entry in xml(asset, skill_fragment=True).iter("skill"):
+            key, category = entry.get("id", ""), entry.get("cat", "")
+            if not re.fullmatch(r"[A-Za-z0-9_]{1,128}", key) or not re.fullmatch(
+                r"[A-Za-z0-9_]{1,64}", category
+            ):
+                raise ValueError(f"Invalid skill ID or category in {name}")
+            if key.casefold() in seen:
+                raise ValueError(f"Duplicate skill ID: {key}")
+            seen.add(key.casefold())
+            row = {"id": key, "category": category, "source": name}
+            for attribute, field in (
+                ("tier", "tier"), ("max_level", "max_level"), ("skill_points", "point_cost")
+            ):
+                value = entry.get(attribute)
+                if value is not None:
+                    if not re.fullmatch(r"[0-9]{1,6}", value):
+                        raise ValueError(f"Invalid {attribute} for {key}")
+                    row[field] = int(value)
+            for attribute, field in (("skill_points_type", "point_pool"), ("auto_install", "auto_install")):
+                value = entry.get(attribute)
+                if value is not None:
+                    row[field] = value
+            rows.append(row)
+    return {"scope": "authored_definitions", "live_verified": False, "count": len(rows), "skills": rows}
+
+
+def inspect_assets(asset_root, catalog=False):
     source = read_asset(asset_root, CATALOG).decode("utf-8-sig")
     files = {name: read_asset(asset_root, f"data/skills/{name}") for name in source_files(source)}
+    if catalog:
+        return skill_catalog(files)
     return inspect(read_asset(asset_root, PAUSE), read_asset(asset_root, SKILLS), files)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="Local Data0.pak or extracted root containing data/")
+    parser.add_argument("--catalog", action="store_true",
+                        help="List authored stock IDs and declared fields only; not player ownership")
     args = parser.parse_args()
     try:
         if args.input.is_dir():
-            result = inspect_assets(args.input)
+            result = inspect_assets(args.input, catalog=args.catalog)
         else:
             with zipfile.ZipFile(args.input) as archive:
-                result = inspect_assets(archive)
+                result = inspect_assets(archive, catalog=args.catalog)
     except (OSError, ValueError, ET.ParseError, zipfile.BadZipFile) as exc:
         print(f"Stock Skills audit: {exc}", file=sys.stderr)
         return 1
