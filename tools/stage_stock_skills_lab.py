@@ -1,0 +1,156 @@
+"""Build a private API Lab overlay for one pre-existing Runner menu button."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+from xml.parsers import expat
+import zipfile
+
+from inspect_stock_skills import CATALOG, PAUSE, SKILLS, inspect, named_descendant, read_asset, scene, source_files, xml
+
+COMMON = "data/skills/common_skills.xml"
+SKILL_ID = "DLUMAApiLabRunnerSlot7"
+TIER = 7
+
+
+def properties_offsets(data):
+    parser = expat.ParserCreate()
+    starts, spans = [], []
+    def start(tag, _):
+        if tag == "Properties":
+            starts.append(parser.CurrentByteIndex)
+    def end(tag):
+        if tag == "Properties":
+            spans.append((starts.pop(), parser.CurrentByteIndex))
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.Parse(data, True)
+    return sorted(spans)
+
+
+def build_overlay(pause, original, definitions):
+    findings = inspect(pause, original, definitions)["skill_trees"].get("runner", {})
+    candidate = findings.get("candidate_details", {}).get(str(TIER))
+    existing = findings.get("declared_on_authored_button", {}).get("8")
+    if (not candidate or not existing or len(existing) != 1 or candidate["id"] != "G_7"
+            or candidate["visual"] != "SkillButtonBigV"
+            or candidate["incoming_navigation"]
+            or candidate["authored_flags"] != {"Show": "false", "Enabled": "false"}):
+        raise ValueError("The stock Runner slot does not match the lab fixture")
+    common = definitions.get("common_skills.xml")
+    if common is None:
+        raise ValueError("Missing common_skills.xml")
+    if any(skill.get("id", "").casefold() == SKILL_ID.casefold()
+           for item in definitions.values() for skill in xml(item, True).iter("skill")):
+        raise ValueError("The lab skill ID is already declared")
+
+    inner = scene(original, "MenuSkills")
+    panel = named_descendant(named_descendant(inner, "G_Runner"), "G_RunnerSkills")
+    target = named_descendant(panel, "G_7").find("Properties")
+    neighbor = named_descendant(panel, "G_8").find("Properties")
+    if target.findtext("NavLeft") != "G_10" or neighbor.find("NavRight") is not None:
+        raise ValueError("The navigation edge is no longer available")
+    fields = {
+        target: ((b"<Show>false</Show>", b"<Show>true</Show>"),
+                 (b"<Enabled>false</Enabled>", b"<Enabled>true</Enabled>"),
+                 (b"<NavLeft>G_10</NavLeft>", b"<NavLeft>G_8</NavLeft>")),
+        neighbor: (),
+    }
+    root = xml(original)
+    main = root.find("XuiScene")
+    all_props = list(root.iter("Properties"))
+    body_props = list(inner.iter("Properties"))
+    main_props = list(main.iter("Properties"))
+    spans = properties_offsets(original)
+    if len(all_props) != len(spans) or len(body_props) != len(main_props):
+        raise ValueError("The stock document's Properties structure is ambiguous")
+    edits = []
+    for props, changes in fields.items():
+        twin = main_props[body_props.index(props)]
+        start, end = spans[all_props.index(twin)]
+        block = original[start:end]
+        if not block.startswith(b"<Properties>"):
+            raise ValueError("Unexpected native property block")
+        for old, new in changes:
+            if block.count(old) != 1:
+                raise ValueError("Expected an exact enabled/navigation field in the stock file")
+            block = block.replace(old, new)
+        if props is neighbor:
+            newline = b"\r\n" if b"\r\n" in block else b"\n"
+            block += b"<NavRight>G_7</NavRight>" + newline
+        edits.append((start, end, block))
+    patched = original
+    for start, end, block in sorted(edits, reverse=True):
+        patched = patched[:start] + block + patched[end:]
+
+    # Verify the full parsed tree becomes equivalent when just
+    # the four allowed field changes are reversed in the modified document.
+    checked = xml(patched)
+    new_panel = named_descendant(named_descendant(checked, "G_Runner"), "G_RunnerSkills")
+    new_target = named_descendant(new_panel, "G_7").find("Properties")
+    new_neighbor = named_descendant(new_panel, "G_8").find("Properties")
+    for name, old, new in (("Show", "false", "true"), ("Enabled", "false", "true"),
+                           ("NavLeft", "G_10", "G_8")):
+        field = new_target.find(name)
+        if field is None or field.text != new:
+            raise ValueError(f"Generated field {name} did not round trip")
+        field.text = old
+    edge = new_neighbor.find("NavRight")
+    if edge is None or edge.text != "G_7":
+        raise ValueError("Added focus edge did not round trip")
+    new_neighbor.remove(edge)
+    if ET.canonicalize(ET.tostring(root, encoding="unicode"), strip_text=True) != \
+       ET.canonicalize(ET.tostring(checked, encoding="unicode"), strip_text=True):
+        raise ValueError("Unrelated Skills controls changed")
+
+    # An inert, map-lab-only definition; deliberately no stock gameplay effects.
+    stock_def = (
+        f'<skill id="{SKILL_ID}" cat="runner" tier="7" max_level="1" '
+        f'desc_params="lookback;P;M:{SKILL_ID}" skill_points="1" skill_points_type="Runner">\n'
+        '    <level_req type="Runner" value="1"/>\n'
+        '</skill>\n'
+    ).encode("ascii")
+    patched_common = common + b"\n" + stock_def
+    after = inspect(pause, patched, {**definitions, "common_skills.xml": patched_common})
+    if after["skill_trees"]["runner"]["declared_on_authored_button"].get("7") != [SKILL_ID]:
+        raise ValueError("Generated catalog does not bind exactly one lab skill")
+    return {SKILLS: patched, COMMON: patched_common}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path, help="Local stock Data0.pak")
+    parser.add_argument("output", type=Path, help="New staging directory, not a live game directory")
+    args = parser.parse_args()
+    try:
+        with zipfile.ZipFile(args.input) as package:
+            listed = source_files(read_asset(package, CATALOG).decode("utf-8-sig"))
+            definitions = {name: read_asset(package, f"data/skills/{name}") for name in listed}
+            original = read_asset(package, SKILLS)
+            output = build_overlay(read_asset(package, PAUSE), original, definitions)
+        args.output.mkdir()
+        for path, data in output.items():
+            target = args.output / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(data)
+        (args.output / "stock-skills-lab.json").write_text(json.dumps({
+            "map": "dluma_api_lab",
+            "skill": SKILL_ID,
+            "tier": TIER,
+            "live_verified": False,
+            "inputs": {SKILLS: hashlib.sha256(original).hexdigest(),
+                       COMMON: hashlib.sha256(definitions["common_skills.xml"]).hexdigest()},
+            "outputs": {path: hashlib.sha256(data).hexdigest() for path, data in output.items()},
+        }, indent=2) + "\n", encoding="utf-8")
+    except (OSError, ValueError, ET.ParseError, expat.ExpatError, zipfile.BadZipFile) as exc:
+        print(f"Stock Skills lab overlay: {exc}", file=sys.stderr)
+        return 1
+    print(f"Staged private lab overlay at {args.output} (not installed, not live-verified)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

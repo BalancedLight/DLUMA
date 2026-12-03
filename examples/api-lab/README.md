@@ -26,3 +26,27 @@ An approved older DLUMA build can run the existing read/timer checks, but it
 will report the skill session as blocked if it lacks the new helper.
 `START`, `READY`, `BLOCKED`, `PENDING`, and `INCONCLUSIVE` are not passes.
 A report without actual Player logs is not a live verification.
+
+## Stock Skills prototype (experimental)
+
+The API Lab can stage one inert skill in the existing Runner tree. The
+generator adds no tab, no Lua dispatcher, and no gameplay effect. It enables
+the dormant G_7 button, fills the unused right-navigation edge on Look Back,
+and leaves the rest of the XUI structurally identical. It only appends the
+new definition after the original skill catalog bytes.
+
+    python tools/stage_stock_skills_lab.py "<local Data0.pak>" "<new staging folder>"
+
+The source inputs are your own installed stock assets. The output contains
+game-derived content and is for private lab use only. Do not commit the
+generated assets, install them into the game data directory, or copy them to
+a campaign save. For the API Lab only, stage the two generated data files in
+the matching project paths and keep the generated receipt to identify and
+remove those exact overrides afterward.
+
+Acceptance: enter the API Lab in the same Development Player build, open
+Skills then Agility, and confirm the existing Runner screen loads and the
+test button can be focused from Look Back. Confirm its displayed identity
+before attempting to buy it. Native registration, purchase routing and
+Lua dispatch are separate checks. A booted map and passing Lua startup
+checks are not proof that the menu loaded either overlay.
