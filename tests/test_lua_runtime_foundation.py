@@ -3320,3 +3320,16 @@ def test_package_contains_helper_and_lua_license():
     license_text = (mods / "LICENSE_LUA_5.4.8.txt").read_text(encoding="utf-8")
     assert "Copyright (C) 1994-2025 Lua.org, PUC-Rio" in license_text
     assert "Permission is hereby granted" in license_text
+
+
+
+def test_reusable_skill_sets_from_embedded_stdlib():
+    harness = Harness()
+    source = (ROOT / "tests" / "fixtures" / "custom_skill_sets.lua").read_text(encoding="utf-8")
+    try:
+        state, loaded = harness.create(declaration(source), approved_permissions=0,
+                                       capabilities=CAP_RUNTIME, permissions="")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.destroy(state) == 1
+    finally:
+        harness.close()

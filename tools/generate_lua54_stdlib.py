@@ -13,6 +13,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src/dlw_lua54_stdlib.lua"
 OUTPUT = ROOT / "src/generated/dlw_lua54_stdlib_bytes.inc"
+MODULES = (
+    (ROOT / "src/dlw_lua54_skills.lua", ROOT / "src/generated/dlw_lua54_skills_bytes.inc"),
+)
 
 
 def render(source: bytes) -> bytes:
@@ -55,22 +58,27 @@ def write_generated(path: Path, value: bytes) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=SOURCE)
-    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--input", type=Path)
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--check", action="store_true", help="verify without writing files")
     args = parser.parse_args()
     try:
-        if args.input.resolve() == args.output.resolve():
-            raise ValueError("source and generated output must be different files")
-        expected = render(args.input.read_bytes())
-        actual = args.output.read_bytes() if args.output.is_file() else None
-        if actual == expected:
-            return 0
-        if args.check:
+        targets = ((args.input or SOURCE, args.output or OUTPUT),) if (
+            args.input is not None or args.output is not None) else ((SOURCE, OUTPUT), *MODULES)
+        generated = []
+        for source, output in targets:
+            if source.resolve() == output.resolve():
+                raise ValueError("source and generated output must be different files")
+            expected = render(source.read_bytes())
+            actual = output.read_bytes() if output.is_file() else None
+            generated.append((output, expected, actual))
+        stale = [(output, expected) for output, expected, actual in generated if actual != expected]
+        if stale and args.check:
             print("ERROR: embedded Lua bytes are missing or out of date."
                   " Run python tools/generate_lua54_stdlib.py.", file=sys.stderr)
             return 1
-        write_generated(args.output, expected)
+        for output, expected in stale:
+            write_generated(output, expected)
         return 0
     except (OSError, ValueError) as error:
         print(f"ERROR: {error}", file=sys.stderr)

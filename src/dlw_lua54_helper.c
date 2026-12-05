@@ -6824,6 +6824,42 @@ static void dluma_helper_set_namespace(lua_State* state, int root_index, const c
     lua_setfield(state, root_index, name);
 }
 
+/* Private to the embedded chunk: test table shape without exposing any
+ * metatable, raw accessor, or sandbox global to authored scripts. */
+static int dluma_helper_stdlib_plain_table(lua_State* state)
+{
+    int plain = lua_type(state, 1) == LUA_TTABLE;
+    if (plain && lua_getmetatable(state, 1)) {
+        plain = 0;
+        lua_pop(state, 1);
+    }
+    lua_pushboolean(state, plain);
+    return 1;
+}
+
+/* Keep a mod coroutine on the same thread, but never suspend a skill
+ * transaction inside its callback. A yield becomes a protected error. */
+static int dluma_helper_stdlib_call_sync(lua_State* state)
+{
+    int result = lua_pcall(state, lua_gettop(state) - 1, LUA_MULTRET, 0);
+    lua_pushboolean(state, result == LUA_OK);
+    lua_insert(state, 1);
+    return lua_gettop(state);
+}
+
+static int dluma_helper_stdlib_load_module(lua_State* state)
+{
+    const char* source;
+    size_t size;
+    lua_Integer index = luaL_checkinteger(state, 1);
+    if (index < 1 || index > 1 ||
+        !dluma_lua54_stdlib_module((unsigned int)index, &source, &size))
+        return luaL_error(state, "invalid standard library module");
+    if (luaL_loadbufferx(state, source, size, "=dluma.skills", "t") != LUA_OK)
+        return lua_error(state);
+    return 1;
+}
+
 static int dluma_helper_build_api(DlumaHelperScript* script)
 {
     lua_State* state = script->state;
@@ -7134,8 +7170,11 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
                               g_dluma_lua54_stdlib_source_size,
                               "=dluma.stdlib", "t");
     if (result == LUA_OK) {
+        lua_pushcfunction(state, dluma_helper_stdlib_plain_table);
+        lua_pushcfunction(state, dluma_helper_stdlib_call_sync);
+        lua_pushcfunction(state, dluma_helper_stdlib_load_module);
         dluma_helper_begin_budget(script);
-        result = dluma_helper_pcall(state, 0, 1);
+        result = dluma_helper_pcall(state, 3, 1);
         if (!dluma_helper_finish_protected(script, result, "dluma.stdlib")) return 0;
         if (!lua_istable(state, -1)) {
             dluma_helper_record_error(script, "dluma.stdlib",

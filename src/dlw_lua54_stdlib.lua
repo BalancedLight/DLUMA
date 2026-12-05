@@ -1516,4 +1516,89 @@ function std.await_marker_arrival(options)
   if not poll then cancel(); return nil,problem end
   return {cancel=cancel}
 end
+-- Pure authored skill data. This never mutates the stock skill manager.
+-- The host passes the private table predicate and synchronous callback helper.
+local skill_plain_table,skill_call,load_builtin = ...
+if not skill_plain_table then
+  local base_getmetatable = getmetatable
+  skill_plain_table = function(value)
+    return type(value)=='table' and base_getmetatable~=nil and base_getmetatable(value)==nil
+  end
+end
+if not skill_call then
+  -- Standalone Lua fixtures have no helper. Use a short-lived callback thread
+  -- if the caller could otherwise suspend the transaction.
+  skill_call = function(callback,...)
+    if not coroutine.isyieldable() then return pcall(callback,...) end
+    local thread=coroutine.create(callback)
+    local ok,result,problem=coroutine.resume(thread,...)
+    local finished=coroutine.status(thread)=='dead'
+    if not ok or not finished then
+      coroutine.close(thread)
+      return false,ok and 'skill callbacks must finish synchronously' or result
+    end
+    return ok,result,problem
+  end
+end
+local function shape(v,keys)
+  if not skill_plain_table(v) then return false end
+  for k in next,v do if not keys[k] then return false end end
+  return true
+end
+local function list_size(v,limit)
+  if not skill_plain_table(v) then return nil end
+  local n,m=0,0
+  for k in next,v do
+    if type(k)~='number' or k<1 or k>limit or k%1~=0 then return nil end
+    n=n+1
+    if k>m then m=k end
+  end
+  if n~=m then return nil end
+  return n
+end
+local function id(v,qualified)
+  if type(v)~='string' or #v>96 then return false end
+  if qualified then return v:match('^[a-zA-Z0-9_][a-zA-Z0-9_.%-]*:[a-zA-Z0-9_][a-zA-Z0-9_.%-]*$')~=nil end
+  return v:match('^[a-zA-Z0-9_][a-zA-Z0-9_.%-]*$')~=nil
+end
+local function text(v,limit)
+  return type(v)=='string' and #v>0 and #v<=limit and not v:find('%c')
+end
+local function bounded_integer(n,lo,hi)
+  return finite(n) and n>=lo and n<=hi and n%1==0
+end
+
+-- The helper supplies a fixed text loader. Standalone fixtures can read the
+-- same sources from the repository without that private C entry point.
+if not load_builtin then
+  local files={'src/dlw_lua54_skills.lua'}
+  load_builtin=function(section) return assert(loadfile(files[section],'t')) end
+end
+
+local context={error_of=error_of,finite=finite,hud=hud,
+  skill_plain_table=skill_plain_table,skill_call=skill_call,shape=shape,
+  list_size=list_size,id=id,text=text,bounded_integer=bounded_integer}
+local function builtin(section)
+  local methods
+  return function(target,name)
+    target[name]=function(...)
+      if not methods then methods=load_builtin(section)(context) end
+      return methods[name](...)
+    end
+  end
+end
+
+do
+  local attach=builtin(1)
+  attach(std,'compile_skill_tree')
+  attach(std,'plan_skill_unlock')
+  attach(std,'new_skill_progression')
+  attach(std,'new_skill_rank_watcher')
+  attach(std,'new_skill_session')
+  attach(std,'encode_skill_save')
+  attach(std,'decode_skill_save')
+  attach(std,'new_skill_registry')
+  attach(context,'bind_xp_meter')
+end
+
 return { std=std, cond=cond, flow=flow, xui=xui, install_mod=install_mod }
