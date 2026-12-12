@@ -461,6 +461,13 @@ const DlumaMainMenuAppearanceSet *dluma_main_menu_presentation_appearances(
     static const DlumaMainMenuAppearance tanabata[] = {
         {"player_11_tpp.msh", "JAP"}
     };
+    static const DlumaMainMenuAppearance april_fools[] = {
+        {"player_zombie_tpp.msh", "default_no_veins"},
+        {"player_zombie_tpp.msh", "player_zombie_level_01_no_veins"}
+    };
+    static const DlumaMainMenuAppearanceSet april_fools_set = {
+        april_fools, (unsigned int)(sizeof(april_fools) / sizeof(april_fools[0]))
+    };
     static const DlumaMainMenuAppearanceSet halloween_set = {halloween, 4U};
     static const DlumaMainMenuAppearanceSet christmas_set = {christmas, 3U};
     static const DlumaMainMenuAppearanceSet anniversary_set = {anniversary, 1U};
@@ -472,7 +479,8 @@ const DlumaMainMenuAppearanceSet *dluma_main_menu_presentation_appearances(
         {DLUMA_MAIN_MENU_HOLIDAY_MOTHERS_DAY, 0U, 0U, &parents_day_set},
         {DLUMA_MAIN_MENU_HOLIDAY_FATHERS_DAY, 0U, 0U, &parents_day_set},
         {DLUMA_MAIN_MENU_HOLIDAY_TANABATA, 0U, 0U, &tanabata_set},
-        {DLUMA_MAIN_MENU_HOLIDAY_NONE, 1U, 26U, &anniversary_set}
+        {DLUMA_MAIN_MENU_HOLIDAY_NONE, 1U, 26U, &anniversary_set},
+        {DLUMA_MAIN_MENU_HOLIDAY_NONE, 4U, 1U, &april_fools_set}
     };
     DlumaMainMenuHoliday holiday;
     unsigned int index;
