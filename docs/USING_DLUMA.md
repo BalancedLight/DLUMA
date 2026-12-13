@@ -34,6 +34,8 @@ To use a physical keyboard, select **Type text** and type directly in the game. 
 
 ## Loader settings
 
+To enable new and updated global mods automatically at startup, turn on **Automatically enable mods** in Options and accept the security warning. This is off by default. Mods you disable yourself stay disabled, and newly discovered mods still appear in the main-menu ticker.
+
 Open **Options → DLUMA** to change loader settings. General options include presence integration and Developer Mode. The Game Fixes category contains the built-in fixes available for the current host.
 
 Developer Mode exposes additional options and Lua limits. Its startup changes, such as developer keys, require a restart. **Reset custom project on exit** is visible only when Developer Mode is enabled.
@@ -41,6 +43,8 @@ Developer Mode exposes additional options and Lua limits. Its startup changes, s
 **Enable nightly updates** checks GitHub in the background when Player starts. DLUMA performs the check, commit comparison and download itself, and supports the prompt in compatible custom menus as well as the stock menu. It is off by default. When an update is available, DLUMA shows its commit and asks whether to download it. After accepting, keep Player open until the download-ready message appears. Close Player and Developer Tools to apply the verified package; your settings, logs, and other mods are retained. Leave Player closed until installation finishes. A small native launcher runs the offline installation script; it contains no .NET runtime. The current status is shown with the Nightly updates setting, and the next startup logs the installation result.
 
 Turning nightly updates off offers to restore the stable package saved before the first nightly update. Restoration also runs after Player closes. Steam may replace local nightly files when it updates or restores the Workshop subscription.
+
+For optional menu outfits, props, and date testing, see [Seasonal main-menu presentation](SEASONAL_PRESENTATION.md).
 
 ## Troubleshooting
 
