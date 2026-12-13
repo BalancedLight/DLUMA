@@ -1,5 +1,7 @@
 # Contributing to DLUMA
 
+Bug fixes, improvements, features, tests, examples, and documentation are welcome, no matter how small. Human-written and AI-assisted contributions are equally welcome. The same review standards apply either way: understand the change, check its behavior, and make sure you can share everything you submit.
+
 Build DLUMA using [the source-build instructions](docs/BUILDING.md), then keep your change focused on the behavior you want to improve.
 
 ## Reporting an issue
@@ -16,6 +18,12 @@ Include the DLUMA version, whether you were using Player or Developer Tools, the
 - Use clear, direct wording in menus and documentation. Explain the effect of a setting and when it applies.
 
 Build the affected components and run the existing core checks relevant to the change. UI changes should be checked in the menu with mouse, keyboard, and controller where applicable. Add a test when it protects core behavior; avoid tests that depend on exact prose, private fixtures, or a developer's machine.
+
+## Keep the documentation current
+
+Update the relevant docs in the same pull request as a user-facing change. Put setup and settings in [Using DLUMA](docs/USING_DLUMA.md), authoring workflows in the [modding guide](docs/MODDING.md), and API behavior and support status in the [API reference](docs/api/1.0/README.md) and its capability matrix. Update the [changelog](CHANGELOG.md) for user-visible fixes and features. Keep the README as the starting point; link to detailed guides rather than duplicating them.
+
+State which hosts and paths you actually tested. Label an offline result as offline, and don't document a draft feature as supported.
 
 ## Pull requests
 

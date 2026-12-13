@@ -34,6 +34,8 @@ To use a physical keyboard, select **Type text** and type directly in the game. 
 
 ## Loader settings
 
+To enable new and updated global mods automatically at startup, turn on **Automatically enable mods** in Options and accept the security warning. This is off by default. Mods you disable yourself stay disabled, and newly discovered mods still appear in the main-menu ticker.
+
 Open **Options → DLUMA** to change loader settings. General options include presence integration and Developer Mode. The Game Fixes category contains the built-in fixes available for the current host.
 
 Project and map permissions default to on. A permission still has to be declared by the mod, and existing settings you turned off stay off. Permission changes apply after a restart. These settings govern Lua and the matching DLUMA SDK calls in project and map native mods. Native mods still need their usual package approval.
@@ -51,6 +53,8 @@ Turning nightly updates off offers to restore the stable package saved before th
 ## Continue a custom map
 
 Maps with authored chapters can keep progress in separate DLUMA profiles and slots. The chapter controls can start a fresh Player at the last saved entry. [Custom-map chapters](CUSTOM_MAP_CHAPTERS.md)
+
+For optional menu outfits, props, and date testing, see [Seasonal main-menu presentation](SEASONAL_PRESENTATION.md).
 
 ## Troubleshooting
 

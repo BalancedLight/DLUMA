@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0 preview (in development)
+
+- Register declared project RPacks before opening supported ChromEd maps, so animations can appear on the first open. See [project RPacks](docs/MODDING.md#load-project-rpacks-in-devtools).
+- Keep the normal filesystem refresh and reuse already processed packs on reopen instead of registering them again.
+
 ## 0.5.1
 
 - Add optional nightly updates and a way to restore the saved stable package.

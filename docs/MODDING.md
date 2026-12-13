@@ -80,12 +80,20 @@ RPack("data/example_project_models_pc.rpack");
 RPack("data/animations/example_project_motions_pc.rpack");
 ```
 
-Open a saved map from that project in Dying Light Developer Tools and choose
-**Refresh → Refresh File System**. DLUMA registers the declared packs through
-the stock Editor loader before the normal file-system refresh builds the asset
-catalog. Use the Asset Browser's **meshes** category for packed meshes and
-**Attributes → Anims** on a selected scene model for its authored sequences.
-The model, animation bank, and sequence must use the correct compiled names.
+Select the project in Dying Light Developer Tools and open a saved map with
+**Document > Open map**. On supported ChromEd builds, DLUMA registers the
+declared packs before the scene opens. A matching saved map opened through
+**Document > Recents** can use the same registration path. **Refresh > Refresh
+File System** remains available for refreshing the asset catalog.
+
+Use the Asset Browser's **meshes** category for packed meshes and **Attributes
+> Anims** on a selected scene model for its authored sequences. A correctly
+authored loose mesh can use a packed animation bank; you don't have to pack its
+mesh, textures, or materials with the animations. The compiled model, bank,
+and sequence names still need to match.
+
+This workflow is for DevTools. It does not establish equivalent startup
+behavior in Dying Light Player.
 
 Use forward-slash paths beginning with lowercase `data/`. Keep archive and
 resource names unique across project and stock packs. Archive names that differ
