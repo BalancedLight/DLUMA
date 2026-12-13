@@ -33,6 +33,26 @@
 #define DLUMA_EDITOR_ANIMATION_STOCK_RELOAD_HANDLER_RVA 0x000B1CB0U
 #define DLUMA_EDITOR_ANIMATION_MAIN_FRAME_TITLE_RVA 0x000B23A0U
 #define DLUMA_EDITOR_ANIMATION_REFRESH_FILESYSTEM_COMMAND 0x805AU
+#define DLUMA_EDITOR_OPEN_DOCUMENT_FIRST_COMMAND 0x9261U
+#define DLUMA_EDITOR_OPEN_DOCUMENT_LAST_COMMAND 0x9268U
+#define DLUMA_EDITOR_RECENT_FIRST_COMMAND 0x8002U
+#define DLUMA_EDITOR_RECENT_LAST_COMMAND 0x8020U
+#define DLUMA_EDITOR_RECENT_FRAME_OFFSET 0x648U
+#define DLUMA_EDITOR_RECENT_FRAME_WINDOW_OFFSET 0x40U
+#define DLUMA_EDITOR_RECENT_FRAME_VTABLE_RVA 0x01516BF8U
+#define DLUMA_EDITOR_RECENT_PATH_TREE_OFFSET 0x1BC8U
+#define DLUMA_EDITOR_RECENT_TEMPLATE_TREE_OFFSET 0x1BE0U
+#define DLUMA_EDITOR_RECENT_LEVEL_TEMPLATE_VTABLE_RVA 0x014E94B8U
+#define DLUMA_EDITOR_RECENT_LEVEL_TEMPLATE_CREATE_RVA 0x00032C00U
+#define DLUMA_EDITOR_RECENT_PATH_CAPACITY 260U
+#define DLUMA_EDITOR_RECENT_FIND_LIMIT 32U
+#define DLUMA_EDITOR_RECENT_FS_FULL_PATH_RVA 0x00014D80U
+#define DLUMA_EDITOR_RECENT_FS_FREE_IAT_RVA 0x0003E4F0U
+#define DLUMA_EDITOR_DOCUMENT_MANAGER_PTR_RVA 0x01B70220U
+#define DLUMA_EDITOR_DOCUMENT_MANAGER_VTABLE_RVA 0x01589418U
+#define DLUMA_EDITOR_ACTIVE_DOCUMENT_OFFSET 0x20U
+#define DLUMA_EDITOR_PACKAGE_MANAGER_RVA 0x00DDD740U
+#define DLUMA_EDITOR_PACKAGE_MANAGER_INITIALIZED_RVA 0x00DDD780U
 #define DLUMA_EDITOR_ANIMATION_RELOAD_SELECTED_COMMAND 0x807EU
 #define DLUMA_EDITOR_ANIMATION_DISPATCH_MESSAGE (WM_APP + 0x2D1U)
 #define DLUMA_EDITOR_ANIMATION_SEND_TIMEOUT_MS 30000U
@@ -109,6 +129,7 @@ typedef struct DlumaEditorAnimationBridge {
     volatile LONG breadcrumb_sequence;
     volatile LONG stock_reload_detour_state;
     volatile LONG discovery_log_state;
+    HMODULE recent_filesystem_profile;
     int project_rpack_refresh_active; /* Editor window owner only. */
     HWND window;
     WNDPROC predecessor;
@@ -1678,6 +1699,302 @@ static void dluma_editor_project_rpack_refresh(void)
         dluma_editor_project_rpack_is_current, &owner, "editor");
 }
 
+typedef struct DlumaEditorFirstOpenRPackOwner {
+    HWND window;
+    WNDPROC predecessor;
+    DlumaDirectoryIdentity project;
+    unsigned int recent_command;
+    char recent_path[DLUMA_EDITOR_RECENT_PATH_CAPACITY];
+} DlumaEditorFirstOpenRPackOwner;
+
+typedef struct DlumaEditorPackagesPath {
+    const char* data;
+    uint32_t length;
+    uint32_t capacity;
+} DlumaEditorPackagesPath;
+
+static int dluma_editor_first_open_no_document(void)
+{
+    DlumaEditorAnimationBridge* bridge = &g_dluma_editor_animation_bridge;
+    BYTE* manager = 0;
+    void* table = 0;
+    void* document = 0;
+    if (!bridge->executable ||
+        !dluma_is_readable(bridge->executable + DLUMA_EDITOR_DOCUMENT_MANAGER_PTR_RVA,
+            sizeof(manager)))
+        return 0;
+    memcpy(&manager, bridge->executable + DLUMA_EDITOR_DOCUMENT_MANAGER_PTR_RVA,
+        sizeof(manager));
+    if (!manager ||
+        !dluma_is_readable(manager, sizeof(table)) ||
+        !dluma_is_readable(manager + DLUMA_EDITOR_ACTIVE_DOCUMENT_OFFSET, sizeof(document)))
+        return 0;
+    memcpy(&table, manager, sizeof(table));
+    memcpy(&document, manager + DLUMA_EDITOR_ACTIVE_DOCUMENT_OFFSET, sizeof(document));
+    return table == bridge->executable + DLUMA_EDITOR_DOCUMENT_MANAGER_VTABLE_RVA &&
+        !document;
+}
+
+static int dluma_editor_first_open_project(DlumaDirectoryIdentity* project)
+{
+    DlumaEditorAnimationBridge* bridge = &g_dluma_editor_animation_bridge;
+    DlumaEditorPackagesPath native_path;
+    WCHAR root[DLUMA_MAX_WPATH];
+    WCHAR workshop[DLUMA_MAX_WPATH];
+    char path[DLUMA_MAX_WPATH];
+    WCHAR* separator;
+    size_t length;
+    DWORD initialized;
+    if (!bridge->engine ||
+        !dluma_is_readable(bridge->engine + DLUMA_EDITOR_PACKAGE_MANAGER_INITIALIZED_RVA,
+            sizeof(initialized)) ||
+        !dluma_is_readable(bridge->engine + DLUMA_EDITOR_PACKAGE_MANAGER_RVA,
+            sizeof(native_path)))
+        return 0;
+    memcpy(&initialized, bridge->engine + DLUMA_EDITOR_PACKAGE_MANAGER_INITIALIZED_RVA,
+        sizeof(initialized));
+    memcpy(&native_path, bridge->engine + DLUMA_EDITOR_PACKAGE_MANAGER_RVA, sizeof(native_path));
+    /* The initial project chooser sets the packages directory before the
+     * main frame accepts document-open commands. Do not initialize it here. */
+    if (!(initialized & 1U) || !native_path.data || !native_path.length ||
+        native_path.length >= DLUMA_ARRAY_COUNT(path) ||
+        native_path.length > native_path.capacity ||
+        !dluma_editor_animation_copy_readable_string(
+            native_path.data, path, DLUMA_ARRAY_COUNT(path)) ||
+        strlen(path) != native_path.length ||
+        !dluma_utf8_to_wide(path, root, DLUMA_ARRAY_COUNT(root)))
+        return 0;
+    length = wcslen(root);
+    if (length < 12U || !((root[0] >= L'A' && root[0] <= L'Z') ||
+        (root[0] >= L'a' && root[0] <= L'z')) || root[1] != L':')
+        return 0;
+    for (size_t i = 0; i < length; ++i) {
+        if (root[i] < 0x20U || (i > 1U && root[i] == L':')) return 0;
+        if (root[i] == L'/') root[i] = L'\\';
+    }
+    if (root[2] != L'\\') return 0;
+    while (length > 3U && root[length - 1U] == L'\\') root[--length] = 0;
+    separator = wcsrchr(root, L'\\');
+    if (!separator || dluma_wstricmp(separator + 1, L"packages") != 0)
+        return 0;
+    *separator = 0;
+    if (!dluma_open_directory_identity(root, project) ||
+        project->final_path[0] != L'\\' || project->final_path[1] != L'\\' ||
+        project->final_path[2] != L'?' || project->final_path[3] != L'\\' ||
+        dluma_wstricmp(project->final_path + 4, root) != 0 ||
+        !dluma_editor_launch_resolve_workshop_root(workshop, DLUMA_ARRAY_COUNT(workshop)))
+        return 0;
+    separator = wcsrchr(root, L'\\');
+    if (!separator) return 0;
+    *separator = 0;
+    return dluma_wstricmp(workshop + 4, root) == 0;
+}
+
+/* These are the two existing command-keyed trees read by stock OnRecentFile.
+ * Walk their borrowed nodes without calling the insertion-capable lookup. */
+static const BYTE* dluma_editor_recent_value(
+    const BYTE* frame, unsigned int tree_offset, unsigned int key_back,
+    unsigned int command)
+{
+    uintptr_t node;
+    if (!dluma_is_readable(frame + tree_offset, sizeof(node))) return 0;
+    memcpy(&node, frame + tree_offset, sizeof(node));
+    for (unsigned int i = 0; node && i < DLUMA_EDITOR_RECENT_FIND_LIMIT; ++i) {
+        const BYTE* entry;
+        unsigned int key;
+        if (node < key_back ||
+            !dluma_is_readable((const void*)(node - key_back), key_back + 3U * sizeof(node)))
+            return 0;
+        entry = (const BYTE*)(node - key_back);
+        memcpy(&key, entry, sizeof(key));
+        if (key == command) return entry + 8U;
+        memcpy(&node, (const BYTE*)node + (command < key ? 0U : 16U), sizeof(node));
+    }
+    return 0;
+}
+
+static int dluma_editor_recent_path(HWND window, unsigned int command, char* path)
+{
+    DlumaEditorAnimationBridge* bridge = &g_dluma_editor_animation_bridge;
+    void* editor = 0;
+    void* animator = 0;
+    BYTE* frame = 0;
+    void* table = 0;
+    HWND frame_window = 0;
+    const BYTE* type_value;
+    const BYTE* path_value;
+    void* type = 0;
+    void* create = 0;
+    DlumaEditorPackagesPath view;
+    if (!dluma_editor_animation_objects(&editor, &animator) ||
+        !dluma_is_readable((BYTE*)editor + DLUMA_EDITOR_RECENT_FRAME_OFFSET, sizeof(frame)))
+        return 0;
+    memcpy(&frame, (BYTE*)editor + DLUMA_EDITOR_RECENT_FRAME_OFFSET, sizeof(frame));
+    if (!frame || !dluma_is_readable(frame, DLUMA_EDITOR_RECENT_FRAME_WINDOW_OFFSET + sizeof(HWND)))
+        return 0;
+    memcpy(&table, frame, sizeof(table));
+    memcpy(&frame_window, frame + DLUMA_EDITOR_RECENT_FRAME_WINDOW_OFFSET, sizeof(frame_window));
+    if (table != bridge->executable + DLUMA_EDITOR_RECENT_FRAME_VTABLE_RVA ||
+        frame_window != window) return 0;
+    type_value = dluma_editor_recent_value(frame, DLUMA_EDITOR_RECENT_TEMPLATE_TREE_OFFSET,
+        0x10U, command);
+    if (!type_value || !dluma_is_readable(type_value, sizeof(type))) return 0;
+    memcpy(&type, type_value, sizeof(type));
+    if (!type || !dluma_is_readable(type, sizeof(table))) return 0;
+    memcpy(&table, type, sizeof(table));
+    if (table != bridge->executable + DLUMA_EDITOR_RECENT_LEVEL_TEMPLATE_VTABLE_RVA ||
+        !dluma_is_readable((BYTE*)table + 0x50U, sizeof(create))) return 0;
+    memcpy(&create, (BYTE*)table + 0x50U, sizeof(create));
+    if (create != bridge->executable + DLUMA_EDITOR_RECENT_LEVEL_TEMPLATE_CREATE_RVA)
+        return 0;
+    path_value = dluma_editor_recent_value(frame, DLUMA_EDITOR_RECENT_PATH_TREE_OFFSET,
+        0x18U, command);
+    if (!path_value || !dluma_is_readable(path_value, sizeof(view))) return 0;
+    memcpy(&view, path_value, sizeof(view));
+    return view.data && view.length && view.length <= view.capacity &&
+        dluma_editor_animation_copy_readable_string(view.data, path, DLUMA_EDITOR_RECENT_PATH_CAPACITY) &&
+        strlen(path) == view.length;
+}
+
+static int dluma_editor_recent_map_name(const char* path, char map[DLUMA_MAX_MAP_NAME])
+{
+    const char* segment = path;
+    const char* cursor;
+    size_t length;
+    if (((path[0] >= 'a' && path[0] <= 'z') || (path[0] >= 'A' && path[0] <= 'Z')) &&
+        path[1] == ':' && (path[2] == '/' || path[2] == '\\'))
+        segment = path + 3;
+    /* Only clean ASCII level paths enter the stock Windows resolver. */
+    for (cursor = segment; *cursor; ++cursor) {
+        if (*cursor == '/' || *cursor == '\\') {
+            if (cursor == segment || cursor[-1] == '.' || cursor[-1] == ' ') return 0;
+            segment = cursor + 1;
+        } else if ((unsigned char)*cursor < 0x20U || (unsigned char)*cursor >= 0x7fU ||
+            strchr(":*?\"<>|", *cursor))
+            return 0;
+    }
+    length = (size_t)(cursor - segment);
+    if (length <= 4U || length - 4U >= DLUMA_MAX_MAP_NAME ||
+        dluma_stricmp(cursor - 4, ".map") != 0)
+        return 0;
+    memcpy(map, segment, length - 4U);
+    map[length - 4U] = 0;
+    return dluma_valid_map_segment(map);
+}
+
+typedef DlumaEditorPackagesPath* (__fastcall *DlumaEditorRecentFullPathFn)(
+    DlumaEditorPackagesPath* result, const char* path);
+typedef void (__cdecl *DlumaEditorRecentFreeFn)(void* buffer);
+
+static int dluma_editor_recent_project_map_core(HWND window,
+    const DlumaDirectoryIdentity* project, unsigned int command, char* path)
+{
+    static const BYTE full_path_prefix[] = {
+        0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,
+        0x24,0x10,0x48,0x89,0x7c,0x24,0x18,0x4c
+    };
+    DlumaEditorAnimationBridge* bridge = &g_dluma_editor_animation_bridge;
+    HMODULE filesystem = GetModuleHandleW(L"filesystem_x64_rwdi.dll");
+    HMODULE crt = GetModuleHandleW(L"MSVCR100.dll");
+    DlumaEditorRecentFullPathFn resolve;
+    DlumaEditorRecentFreeFn release;
+    DlumaEditorRecentFreeFn stock_free;
+    DlumaEditorPackagesPath resolved = {0};
+    WCHAR physical[DLUMA_MAX_WPATH];
+    char map[DLUMA_MAX_MAP_NAME];
+    int valid = 0;
+    if (!filesystem || !crt || !dluma_editor_recent_path(window, command, path) ||
+        !dluma_editor_recent_map_name(path, map))
+        return 0;
+    if (bridge->recent_filesystem_profile != filesystem) {
+        WCHAR image[DLUMA_MAX_WPATH];
+        char sha[DLUMA_SHA256_HEX_CAPACITY];
+        if (!dluma_get_module_path_checked(filesystem, image, DLUMA_ARRAY_COUNT(image)) ||
+            !dluma_sha256_file_hex(image, 16ULL * 1024ULL * 1024ULL, sha) ||
+            dluma_stricmp(sha, "C833EBD635572EC9D8D773479FA0DD6E4FA80D9F958A0876C8F07E5F1189B65A"))
+            return 0;
+        bridge->recent_filesystem_profile = filesystem;
+    }
+    resolve = (DlumaEditorRecentFullPathFn)GetProcAddress(
+        filesystem, "?full_path@fs@@YA?BV?$string_base@D@ttl@@PEBD@Z");
+    release = (DlumaEditorRecentFreeFn)GetProcAddress(crt, "free");
+    if ((BYTE*)resolve != (BYTE*)filesystem + DLUMA_EDITOR_RECENT_FS_FULL_PATH_RVA ||
+        !dluma_is_readable((const void*)resolve, sizeof(full_path_prefix)) ||
+        memcmp((const void*)resolve, full_path_prefix, sizeof(full_path_prefix)) ||
+        !release || !dluma_is_readable((BYTE*)filesystem + DLUMA_EDITOR_RECENT_FS_FREE_IAT_RVA,
+            sizeof(stock_free)))
+        return 0;
+    memcpy(&stock_free, (BYTE*)filesystem + DLUMA_EDITOR_RECENT_FS_FREE_IAT_RVA,
+        sizeof(stock_free));
+    if (stock_free != release) return 0;
+    __try {
+        if (resolve(&resolved, path) == &resolved && resolved.data && resolved.length > 2U &&
+            resolved.length < DLUMA_EDITOR_RECENT_PATH_CAPACITY &&
+            resolved.length <= resolved.capacity &&
+            dluma_is_readable(resolved.data, (SIZE_T)resolved.length + 1U) &&
+            !resolved.data[resolved.length] && !memchr(resolved.data, 0, resolved.length) &&
+            ((resolved.data[1] == ':' &&
+                (resolved.data[2] == '\\' || resolved.data[2] == '/')) ||
+              (resolved.length > 6 && !memcmp(resolved.data, "\\\\?\\", 4))) &&
+            dluma_utf8_to_wide(resolved.data, physical, DLUMA_ARRAY_COUNT(physical)))
+            valid = dluma_project_recent_map_matches(project, physical, map);
+    } __finally {
+        if (resolved.data) release((void*)resolved.data);
+    }
+    return valid;
+}
+
+static int dluma_editor_recent_project_map(HWND window,
+    const DlumaDirectoryIdentity* project, unsigned int command, char* path)
+{
+    __try {
+        return dluma_editor_recent_project_map_core(window, project, command, path);
+    } __except (1) {
+        return 0;
+    }
+}
+
+static int dluma_editor_first_open_project_is_current(void* context)
+{
+    const DlumaEditorFirstOpenRPackOwner* owner =
+        (const DlumaEditorFirstOpenRPackOwner*)context;
+    DlumaEditorAnimationBridge* bridge = &g_dluma_editor_animation_bridge;
+    DlumaDirectoryIdentity current;
+    char recent_path[DLUMA_EDITOR_RECENT_PATH_CAPACITY];
+    return owner->window == bridge->window && owner->predecessor == bridge->predecessor &&
+        IsWindow(owner->window) && GetCurrentThreadId() == bridge->owner_thread_id &&
+        dluma_editor_first_open_no_document() &&
+        dluma_editor_first_open_project(&current) &&
+        dluma_directory_identity_equal(&current, &owner->project) &&
+        (!owner->recent_command ||
+            (dluma_editor_recent_project_map(owner->window, &current, owner->recent_command,
+                recent_path) && strcmp(recent_path, owner->recent_path) == 0));
+}
+
+static void dluma_editor_project_rpack_before_open(
+    HWND window, WNDPROC predecessor, unsigned int command)
+{
+    DlumaEditorFirstOpenRPackOwner owner = {0};
+    void* mixer;
+    DlumaEditorAnimationCriticalSection* critical_section;
+    if (!dluma_dual_host_runtime_is_editor() || !dluma_editor_animation_profile_bind() ||
+        !dluma_editor_first_open_no_document() ||
+        !dluma_editor_first_open_project(&owner.project) ||
+        !dluma_editor_animation_mixer_objects(&mixer, &critical_section) ||
+        !dluma_animation_pack_runtime_editor_registry_ready())
+        return;
+    owner.window = window;
+    owner.predecessor = predecessor;
+    if (command >= DLUMA_EDITOR_RECENT_FIRST_COMMAND && command <= DLUMA_EDITOR_RECENT_LAST_COMMAND) {
+        owner.recent_command = command;
+        if (!dluma_editor_recent_project_map(window, &owner.project, command, owner.recent_path))
+            return;
+    }
+    if (dluma_project_rpacks_load(&owner.project,
+            dluma_editor_first_open_project_is_current, &owner, "editor"))
+        dluma_log_pair("INFO", "editor_project_rpack_boundary", "registered_before_document_open");
+}
+
 static LRESULT CALLBACK dluma_editor_animation_window_proc(
     HWND window,
     UINT message,
@@ -1724,6 +2041,23 @@ static LRESULT CALLBACK dluma_editor_animation_window_proc(
             bridge->project_rpack_refresh_active = 0;
         }
         return result;
+    }
+    if (message == WM_COMMAND && predecessor && !lparam && wparam == (WPARAM)LOWORD(wparam) &&
+        ((LOWORD(wparam) >= DLUMA_EDITOR_OPEN_DOCUMENT_FIRST_COMMAND &&
+          LOWORD(wparam) <= DLUMA_EDITOR_OPEN_DOCUMENT_LAST_COMMAND) ||
+         (LOWORD(wparam) >= DLUMA_EDITOR_RECENT_FIRST_COMMAND &&
+          LOWORD(wparam) <= DLUMA_EDITOR_RECENT_LAST_COMMAND)) &&
+        window == bridge->window && IsWindow(window) &&
+        GetCurrentThreadId() == bridge->owner_thread_id &&
+        !bridge->project_rpack_refresh_active) {
+        bridge->project_rpack_refresh_active = 1;
+        __try {
+            dluma_editor_project_rpack_before_open(window, predecessor, LOWORD(wparam));
+        } __finally {
+            bridge->project_rpack_refresh_active = 0;
+        }
+        if (window != bridge->window || !IsWindow(window) || predecessor != bridge->predecessor)
+            return 0;
     }
     if (message == WM_INITMENUPOPUP) {
         result = predecessor

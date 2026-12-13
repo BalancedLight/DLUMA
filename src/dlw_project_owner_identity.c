@@ -305,6 +305,27 @@ int dluma_project_map_anchor_is_contained(
             project_root, map_name, &project_identity);
 }
 
+int dluma_project_recent_map_matches(
+    const DlumaDirectoryIdentity* project, const WCHAR* path, const char* map_name)
+{
+    WCHAR expected[DLUMA_MAX_WPATH];
+    WCHAR final_path[DLUMA_MAX_WPATH];
+    WCHAR map[DLUMA_MAX_MAP_NAME];
+    WCHAR filename[DLUMA_MAX_MAP_NAME + 5U];
+    if (!project || !path || !dluma_valid_map_segment(map_name) ||
+        !dluma_utf8_to_wide(map_name, map, DLUMA_ARRAY_COUNT(map)))
+        return 0;
+    dluma_wstr_copy(filename, DLUMA_ARRAY_COUNT(filename), map);
+    dluma_wstr_append(filename, DLUMA_ARRAY_COUNT(filename), L".map");
+    return dluma_checked_path_join(expected, DLUMA_ARRAY_COUNT(expected),
+               project->final_path, L"data\\maps") &&
+        dluma_checked_path_join(expected, DLUMA_ARRAY_COUNT(expected), expected, map) &&
+        dluma_checked_path_join(expected, DLUMA_ARRAY_COUNT(expected), expected, filename) &&
+        dluma_open_regular_final(path, final_path, DLUMA_ARRAY_COUNT(final_path)) &&
+        dluma_wstricmp(final_path, expected) == 0 &&
+        dluma_validate_map_anchor_under_project(project->final_path, map_name, project);
+}
+
 int dluma_project_regular_file_is_contained(
     const WCHAR* project_root, const WCHAR* file_path)
 {

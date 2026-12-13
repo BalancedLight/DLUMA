@@ -63,12 +63,24 @@ int wmain(int argc, WCHAR** argv)
     unsigned int count;
     if (argc == 2) return print_manifest(argv[1]);
     if (argc < 3 || !dluma_open_directory_identity(argv[1], &root)) return 1;
+    if (argc == 4 && dluma_wstricmp(argv[2], L"recent-scope") == 0) {
+        printf("recent_scope %d\n", dluma_project_recent_map_matches(&root, argv[3], "example"));
+        return 0;
+    }
     refuse_first = dluma_wstricmp(argv[2], L"refuse-first") == 0;
     owner_lost = dluma_wstricmp(argv[2], L"owner-lost") == 0;
     if (dluma_wstricmp(argv[2], L"unselected") == 0) current = 0;
     count = dluma_project_rpacks_load(&root, owns, 0, "fixture");
     printf("count %u calls %u\n", count, calls);
-    (void)dluma_project_rpacks_load(&root, owns, 0, "fixture");
+    if (dluma_wstricmp(argv[2], L"first-open-reopen") == 0) {
+        count = dluma_project_rpacks_load(&root, owns, 0, "refresh");
+        printf("refresh result %u calls %u\n", count, calls);
+        if (!dluma_open_directory_identity(argv[1], &root)) return 2;
+        count = dluma_project_rpacks_load(&root, owns, 0, "reopen");
+        printf("reopen result %u calls %u\n", count, calls);
+    } else {
+        (void)dluma_project_rpacks_load(&root, owns, 0, "fixture");
+    }
     if (argc == 4) {
         if (!dluma_open_directory_identity(argv[3], &root)) return 2;
         (void)dluma_project_rpacks_load(&root, owns, 0, "fixture");

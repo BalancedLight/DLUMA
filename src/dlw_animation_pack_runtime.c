@@ -8,6 +8,8 @@
 #include <string.h>
 
 #define DLUMA_ANIMATION_PACK_GAMEDLL_GAME_RVA 0x01D03440U
+#define DLUMA_EDITOR_PACK_SETTINGS_PTR_RVA 0x00ACA818U
+#define DLUMA_EDITOR_PACK_RECEIVER_OFFSET 2816U
 
 typedef struct DlumaAnimationPackStringView {
     const char* data;
@@ -208,6 +210,34 @@ static int project_game_is_current(void)
     memcpy(&game, owner, sizeof(game));
     return game == g_dluma_animation_pack.game &&
         dluma_is_readable(game, sizeof(void*));
+}
+
+int dluma_animation_pack_runtime_editor_registry_ready(void)
+{
+    void* game_owner = 0;
+    void* registry = 0;
+    void* settings = 0;
+    int ready = 0;
+    if (dluma_atomic_compare_exchange(&g_dluma_animation_pack.lock, 1, 0) != 0)
+        return 0;
+    if (dluma_animation_pack_bind() && project_game_is_current() &&
+        dluma_is_readable((BYTE*)g_dluma_animation_pack.game + 8U, sizeof(game_owner)) &&
+        dluma_is_readable((BYTE*)g_dluma_animation_pack.engine + DLUMA_EDITOR_PACK_SETTINGS_PTR_RVA,
+            sizeof(settings))) {
+        /* Stock IGame::LoadPack uses the engine-owned receiver and settings. */
+        memcpy(&game_owner, (BYTE*)g_dluma_animation_pack.game + 8U, sizeof(game_owner));
+        memcpy(&settings, (BYTE*)g_dluma_animation_pack.engine + DLUMA_EDITOR_PACK_SETTINGS_PTR_RVA,
+            sizeof(settings));
+        if (game_owner && settings && dluma_is_readable((BYTE*)settings + 224U, sizeof(DWORD)) &&
+            dluma_is_readable((BYTE*)game_owner + DLUMA_EDITOR_PACK_RECEIVER_OFFSET,
+                sizeof(registry))) {
+            memcpy(&registry, (BYTE*)game_owner + DLUMA_EDITOR_PACK_RECEIVER_OFFSET,
+                sizeof(registry));
+            ready = registry && dluma_is_readable(registry, 2U * sizeof(void*));
+        }
+    }
+    dluma_animation_pack_unlock();
+    return ready;
 }
 
 DlumaProjectPackRegistration dluma_animation_pack_runtime_register_project(

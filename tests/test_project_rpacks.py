@@ -124,3 +124,26 @@ def test_missing_pack_does_not_prevent_independent_pack(tmp_path):
     assert "fixture pack_missing data/motion_pc.rpack" in output
     assert "fixture stock_registered data/model.rpack" in output
     assert "count 1 calls 1" in output
+
+def test_first_open_retention_survives_later_refresh_and_reopened_document(tmp_path):
+    root = project(tmp_path / "selected")
+    output = run(root, mode="first-open-reopen")
+    assert output.count("load motion") == 1
+    assert output.count("load model") == 1
+    assert "refresh result 0 calls 2" in output
+    assert "reopen result 0 calls 2" in output
+
+
+def test_recent_scope_requires_selected_project_physical_map_and_anchor(tmp_path):
+    selected = project(tmp_path / "selected")
+    other = project(tmp_path / "other")
+    expected = selected / "data/maps/example/example.map"
+    foreign = other / "data/maps/example/example.map"
+    for path in (expected, foreign):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"map")
+        path.with_suffix(".scr").write_bytes(b"")
+    assert "recent_scope 1" in run(selected, mode="recent-scope", other=expected)
+    assert "recent_scope 0" in run(selected, mode="recent-scope", other=foreign)
+    expected.with_suffix(".scr").unlink()
+    assert "recent_scope 0" in run(selected, mode="recent-scope", other=expected)

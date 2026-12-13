@@ -18,6 +18,8 @@ typedef enum DlumaProjectPackRegistration {
 DlumaProjectPackRegistration dluma_animation_pack_runtime_register_project(
     const WCHAR* absolute_pack_path, const char* name_key);
 
+int dluma_animation_pack_runtime_editor_registry_ready(void);
+
 typedef struct DlumaAnimationPackSwap {
     char requested_path[DLUMA_MAX_WPATH];
     char previous_path[DLUMA_MAX_WPATH];
