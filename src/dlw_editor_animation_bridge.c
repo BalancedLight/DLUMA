@@ -7,6 +7,7 @@
 #include "dlw_log.h"
 #include "dlw_path_security.h"
 #include "dlw_project_owner_identity.h"
+#include "dlw_project_rpacks.h"
 
 #include <string.h>
 
@@ -108,6 +109,7 @@ typedef struct DlumaEditorAnimationBridge {
     volatile LONG breadcrumb_sequence;
     volatile LONG stock_reload_detour_state;
     volatile LONG discovery_log_state;
+    int project_rpack_refresh_active; /* Editor window owner only. */
     HWND window;
     WNDPROC predecessor;
     DWORD owner_thread_id;
@@ -1328,6 +1330,22 @@ static int dluma_editor_animation_reload_ui(
         goto failed;
     }
 
+    /* The first refresh makes authored sources visible. A registered pack
+     * can contribute native mesh names only to a later catalog refresh.
+     * This is still the existing selected-model transaction, not a general
+     * pack mount, and a dispatched refresh does not prove a visible row. */
+    if (pack_committed) {
+        dluma_editor_animation_publish_breadcrumb(
+            request_id, "registered_pack_filesystem_refresh");
+        if (!dluma_editor_animation_refresh_filesystem()) {
+            result->filesystem_refresh =
+                DLUMA_ANIMATION_REFRESH_STAGE_FAILED;
+            failure =
+                DLUMA_ANIMATION_REFRESH_REFUSAL_FILESYSTEM_REFRESH_FAILED;
+            goto failed;
+        }
+    }
+
     dluma_editor_animation_publish_breadcrumb(
         request_id, "selected_model_reresolve");
     if (!dluma_editor_animation_resolve_selection(
@@ -1466,6 +1484,20 @@ failed:
                 dluma_animation_pack_runtime_rollback(&swap);
         else if (pack_committed)
             pack_rollback_ok = 0;
+        /* Rebuild after retiring our candidate and reacquire the model
+         * again; catalog refresh can invalidate the prior selection. */
+        if (pack_committed && pack_rollback_ok) {
+            pack_rollback_ok = dluma_editor_animation_refresh_filesystem();
+            model_resolved_after_refresh = pack_rollback_ok &&
+                dluma_editor_animation_resolve_selection(
+                    manifest, model_name, script, &refreshed);
+            if (model_resolved_after_refresh) {
+                animator = refreshed.animator;
+                tab = refreshed.tab;
+                model = refreshed.model;
+                init = refreshed.init;
+            }
+        }
         if (had_bank) {
             restore_ok = model_resolved_after_refresh &&
                 current_cleanup_ok && pack_rollback_ok &&
@@ -1610,6 +1642,42 @@ static void dluma_editor_animation_insert_menu_item(HMENU menu)
         DrawMenuBar(g_dluma_editor_animation_bridge.window);
 }
 
+typedef struct DlumaEditorProjectRPackOwner {
+    HWND window;
+    const char* map;
+    const DlumaDirectoryIdentity* project;
+} DlumaEditorProjectRPackOwner;
+
+static int dluma_editor_project_rpack_is_current(void* context)
+{
+    const DlumaEditorProjectRPackOwner* owner =
+        (const DlumaEditorProjectRPackOwner*)context;
+    DlumaEditorAnimationBridge* bridge = &g_dluma_editor_animation_bridge;
+    char current_map[DLUMA_MAX_MAP_NAME];
+    return owner->window == bridge->window && IsWindow(owner->window) &&
+        GetCurrentThreadId() == bridge->owner_thread_id &&
+        dluma_editor_animation_bridge_copy_active_document_map(
+            current_map, DLUMA_ARRAY_COUNT(current_map)) &&
+        dluma_stricmp(current_map, owner->map) == 0 &&
+        dluma_validate_map_anchor_under_project(
+            owner->project->final_path, owner->map, owner->project);
+}
+
+static void dluma_editor_project_rpack_refresh(void)
+{
+    WCHAR root[DLUMA_MAX_WPATH];
+    char map[DLUMA_MAX_MAP_NAME];
+    DlumaDirectoryIdentity project;
+    if (!dluma_dual_host_runtime_is_editor() ||
+        !dluma_editor_launch_resolve_current_project(
+            root, DLUMA_ARRAY_COUNT(root), map, DLUMA_ARRAY_COUNT(map)) ||
+        !dluma_open_directory_identity(root, &project)) return;
+    DlumaEditorProjectRPackOwner owner = {
+        g_dluma_editor_animation_bridge.window, map, &project};
+    (void)dluma_project_rpacks_load(&project,
+        dluma_editor_project_rpack_is_current, &owner, "editor");
+}
+
 static LRESULT CALLBACK dluma_editor_animation_window_proc(
     HWND window,
     UINT message,
@@ -1636,6 +1704,26 @@ static LRESULT CALLBACK dluma_editor_animation_window_proc(
             &bridge->pending_result);
         dluma_atomic_exchange(&bridge->pending_state, 2);
         return accepted ? 1 : 0;
+    }
+    if (message == WM_COMMAND && predecessor &&
+        LOWORD(wparam) == DLUMA_EDITOR_ANIMATION_REFRESH_FILESYSTEM_COMMAND &&
+        window == bridge->window && IsWindow(window) &&
+        GetCurrentThreadId() == bridge->owner_thread_id) {
+        /* Keep one stock refresh on this command. Its progress UI can
+         * dispatch another command before the first handler returns. */
+        if (bridge->project_rpack_refresh_active) return 0;
+        bridge->project_rpack_refresh_active = 1;
+        __try {
+            /* Stock builds its catalog from the current mesh manager. */
+            dluma_editor_project_rpack_refresh();
+            if (window != bridge->window || !IsWindow(window) ||
+                predecessor != bridge->predecessor)
+                return 0;
+            result = CallWindowProcW(predecessor, window, message, wparam, lparam);
+        } __finally {
+            bridge->project_rpack_refresh_active = 0;
+        }
+        return result;
     }
     if (message == WM_INITMENUPOPUP) {
         result = predecessor

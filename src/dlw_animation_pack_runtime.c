@@ -1,5 +1,6 @@
 #include "dlw_animation_pack_runtime.h"
 
+#include "core/dlw_project_rpack_manifest.h"
 #include "dlw_dual_host_runtime.h"
 #include "dlw_log.h"
 #include "dlw_path_security.h"
@@ -34,6 +35,8 @@ typedef struct DlumaAnimationPackRuntime {
     char current_path[DLUMA_MAX_WPATH];
     void* current_handle;
     unsigned int exact_profile;
+    unsigned int project_pack_count;
+    char project_pack_keys[DLUMA_PROJECT_RPACK_LIMIT][DLUMA_PROJECT_RPACK_KEY];
 } DlumaAnimationPackRuntime;
 
 static DlumaAnimationPackRuntime g_dluma_animation_pack;
@@ -184,11 +187,74 @@ static void dluma_animation_pack_free(const char* path)
     g_dluma_animation_pack.free_pack(g_dluma_animation_pack.game, &view);
 }
 
+static int project_key_is_held(const char* key)
+{
+    for (unsigned int i = 0; i < g_dluma_animation_pack.project_pack_count; ++i)
+        if (dluma_stricmp(g_dluma_animation_pack.project_pack_keys[i], key) == 0)
+            return 1;
+    return 0;
+}
+
+static int project_game_is_current(void)
+{
+    const HMODULE gamedll = GetModuleHandleW(L"gamedll_x64_rwdi.dll");
+    const BYTE* owner;
+    void* game;
+    if (gamedll != g_dluma_animation_pack.gamedll ||
+        GetModuleHandleW(L"engine_x64_rwdi.dll") != g_dluma_animation_pack.engine)
+        return 0;
+    owner = (const BYTE*)gamedll + DLUMA_ANIMATION_PACK_GAMEDLL_GAME_RVA;
+    if (!dluma_is_readable(owner, sizeof(game))) return 0;
+    memcpy(&game, owner, sizeof(game));
+    return game == g_dluma_animation_pack.game &&
+        dluma_is_readable(game, sizeof(void*));
+}
+
+DlumaProjectPackRegistration dluma_animation_pack_runtime_register_project(
+    const WCHAR* absolute_pack_path, const char* name_key)
+{
+    char path[DLUMA_MAX_WPATH];
+    char key[DLUMA_PROJECT_RPACK_KEY];
+    char selected_key[DLUMA_PROJECT_RPACK_KEY];
+    DlumaProjectPackRegistration status = DLUMA_PROJECT_PACK_REFUSED;
+    unsigned int index;
+    if (!absolute_pack_path || !name_key ||
+        !dluma_wide_to_utf8(absolute_pack_path, path, DLUMA_ARRAY_COUNT(path)) ||
+        !dluma_project_rpack_name_key(path, key) || dluma_stricmp(key, name_key))
+        return status;
+    dluma_animation_pack_lock();
+    if (project_key_is_held(key) ||
+        (dluma_project_rpack_name_key(
+             g_dluma_animation_pack.current_path, selected_key) &&
+         dluma_stricmp(selected_key, key) == 0)) {
+        status = DLUMA_PROJECT_PACK_NAME_IN_USE;
+    } else if (!dluma_animation_pack_bind() || !project_game_is_current()) {
+        status = DLUMA_PROJECT_PACK_UNAVAILABLE;
+    } else if ((index = g_dluma_animation_pack.project_pack_count) <
+               DLUMA_PROJECT_RPACK_LIMIT) {
+        size_t length = strlen(path);
+        DlumaAnimationPackStringView view = {
+            path, (uint32_t)length, (uint32_t)length};
+        /* The optional stream handle is not a pack ownership receipt. */
+        if (g_dluma_animation_pack.load_pack(
+                g_dluma_animation_pack.game, &view, 0, 0, 0)) {
+            dluma_str_copy(
+                g_dluma_animation_pack.project_pack_keys[index],
+                DLUMA_PROJECT_RPACK_KEY, key);
+            ++g_dluma_animation_pack.project_pack_count;
+            status = DLUMA_PROJECT_PACK_REGISTERED;
+        }
+    }
+    dluma_animation_pack_unlock();
+    return status;
+}
+
 int dluma_animation_pack_runtime_swap(
     const WCHAR* absolute_pack_path,
     DlumaAnimationPackSwap* swap)
 {
     char requested[DLUMA_MAX_WPATH];
+    char key[DLUMA_PROJECT_RPACK_KEY];
     void* handle = 0;
     int result = 0;
     if (!absolute_pack_path || !absolute_pack_path[0] || !swap)
@@ -199,6 +265,8 @@ int dluma_animation_pack_runtime_swap(
             absolute_pack_path, requested, DLUMA_ARRAY_COUNT(requested)))
         return 0;
     dluma_animation_pack_lock();
+    if (dluma_project_rpack_name_key(requested, key) && project_key_is_held(key))
+        goto done;
     dluma_str_copy(
         swap->requested_path, DLUMA_ARRAY_COUNT(swap->requested_path),
         requested);

@@ -7,6 +7,17 @@
 extern "C" {
 #endif
 
+typedef enum DlumaProjectPackRegistration {
+    DLUMA_PROJECT_PACK_REFUSED,
+    DLUMA_PROJECT_PACK_REGISTERED,
+    DLUMA_PROJECT_PACK_NAME_IN_USE,
+    DLUMA_PROJECT_PACK_UNAVAILABLE
+} DlumaProjectPackRegistration;
+
+/* Append only, for an admitted project and a held absolute archive path. */
+DlumaProjectPackRegistration dluma_animation_pack_runtime_register_project(
+    const WCHAR* absolute_pack_path, const char* name_key);
+
 typedef struct DlumaAnimationPackSwap {
     char requested_path[DLUMA_MAX_WPATH];
     char previous_path[DLUMA_MAX_WPATH];
