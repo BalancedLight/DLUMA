@@ -1,6 +1,6 @@
 # Contributing to DLUMA
 
-Bug fixes, improvements, features, tests, examples, and documentation are welcome, no matter how small. Human-written and AI-assisted contributions are equally welcome. The same review standards apply either way: understand the change, check its behavior, and make sure you can share everything you submit.
+Bug fixes, improvements, features, tests, examples, and documentation are welcome, no matter how small. Human-written, AI-assisted, and AI-generated contributions are equally welcome. The same review standards apply either way: understand the change, check its behavior, and make sure you can share everything you submit.
 
 Build DLUMA using [the source-build instructions](docs/BUILDING.md), then keep your change focused on the behavior you want to improve.
 

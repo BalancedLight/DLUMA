@@ -38,6 +38,6 @@ The output is in `build/package/Release/`. See [Building DLUMA](docs/BUILDING.md
 
 ## Contribute
 
-Bug fixes, features, tests, docs, examples, and small improvements are all welcome, whether written by hand or with AI assistance. See [Contributing](CONTRIBUTING.md) for what to include and how to keep the docs current.
+Bug fixes, features, tests, docs, examples, and small improvements are all welcome, whether human-written, AI-assisted, or AI-generated. See [Contributing](CONTRIBUTING.md) for what to include and how to keep the docs current.
 
 DLUMA is [MIT licensed](LICENSE). Bundled dependencies retain their own [licenses and notices](THIRD_PARTY_NOTICES.md).
