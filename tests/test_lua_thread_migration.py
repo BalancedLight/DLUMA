@@ -77,7 +77,7 @@ int main(void) {
 def test_lua_capability_refresh_tracks_readiness_and_preserves_host_services(tmp_path):
     source = (ROOT / "src/dlw_lua_runtime.c").read_text(encoding="utf-8")
     refresh = source.split("static void dluma_lua_runtime_refresh_api_capabilities(void)", 1)[1]
-    refresh = refresh.split("void dluma_lua_runtime_game_thread_pump(void)", 1)[0]
+    refresh = refresh.split("static int dluma_lua_runtime_sample_game_pause(void)", 1)[0]
     pump = source.split("void dluma_lua_runtime_game_thread_pump(void)", 1)[1]
     assert pump.index("dluma_lua_runtime_take_pending();") < pump.index("dluma_lua_runtime_refresh_api_capabilities();")
     assert pump.index("dluma_lua_runtime_refresh_api_capabilities();") < pump.index("dluma_lua_runtime_dispatch_queued_events();")

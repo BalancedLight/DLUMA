@@ -23,11 +23,11 @@ def test_native_sampling_body(tmp_path):
 #include <string.h>
 #include "game/dlw_hud_visibility_backend.h"
 
-static int element, visits, reads, visit_status = 1, retire;
+static int fixture_element, visits, reads, visit_status = 1, retire;
 static float speed = 0.5f;
-static unsigned char playing(void* p) { assert(p == &element); ++reads; return 0; }
-static float ticks(void* p) { assert(p == &element); ++reads; return 12.5f; }
-static float rate(void* p) { assert(p == &element); ++reads; return speed; }
+static unsigned char playing(void* p) { assert(p == &fixture_element); ++reads; return 0; }
+static float ticks(void* p) { assert(p == &fixture_element); ++reads; return 12.5f; }
+static float rate(void* p) { assert(p == &fixture_element); ++reads; return speed; }
 static struct {
     unsigned char (*animation_playing)(void*);
     float (*animation_tick)(void*);
@@ -41,7 +41,7 @@ int dluma_hud_visibility_backend_visit(const char* screen, const char* path,
     assert(!strcmp(screen, "HUD.xui") && !strcmp(path, "/Parent/Leaf"));
     assert(!strcmp(required, "IUIElementTimeLine"));
     if (visit_status != 1) return visit_status;
-    return callback(user, &element) && !retire ? 1 : -4;
+    return callback(user, &fixture_element) && !retire ? 1 : -4;
 }
 """
     checks = r"""

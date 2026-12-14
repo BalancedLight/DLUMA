@@ -18,7 +18,7 @@ class QuestRouteCheckTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve(strict=True)
         self.source = self.root / "chapter.pxsl"
         self.output = self.root / "chapter_quest.xml"
         self.sidecar = authoring.sidecar_path_for(self.output)

@@ -51,7 +51,13 @@ unsigned xui_original_calls = 0, xui_touches = 0;
 bool xui_args_valid = true;
 // This suite exercises the actual outer native wrappers and admission order.
 // Source classification and manager closure have their own owner harness.
+struct PauseXuiPreload {
+    const void* Select(const void* input, const void*) noexcept { return input; }
+    void Complete(bool) noexcept {}
+};
 struct XuiContentLoadScope {
+    bool tracked = false;
+    int frame = 0;
     XuiContentLoadScope(void* manager,xui_content::Route route) noexcept {
         ++xui_touches;xui_args_valid &= manager==reinterpret_cast<void*>(0x10) &&
             (route==xui_content::Route::Xml || route==xui_content::Route::BinaryPack || route==xui_content::Route::BinaryFile);

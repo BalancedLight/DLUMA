@@ -13,10 +13,10 @@ def test_named_frame_rechecks_receiver_before_play(tmp_path):
 #include <cstdint>
 #include <cstring>
 #include <cfloat>
-enum DlumaXuiNamedAction {DLUMA_XUI_TEXT_KEY=1,DLUMA_XUI_ANIMATION=2};
+enum DlumaXuiNamedAction {DLUMA_XUI_TEXT_KEY=1,DLUMA_XUI_ANIMATION=2,DLUMA_XUI_ANIMATION_STOP=3};
 struct HudString { const char *data;unsigned size,capacity; };
 struct DlumaXuiReceiverObservation {uint64_t instance_generation,manager_generation,load_serial; bool exact_input;};
-static unsigned lookups,jumps,plays;static bool replace,absent;static int children,frame_count=3;
+static unsigned lookups,jumps,plays,stops;static unsigned char playing=1;static bool replace,absent;static int children,frame_count=3;
 static HudString fixture_text{};static unsigned writes;static bool mismatch;
 static uintptr_t fixture_object[67]={0x9111F8};
 bool dluma_hud_readable(const void* value,size_t){return value!=nullptr;}
@@ -31,6 +31,9 @@ static struct {
  int (*named_frames)(void*,unsigned char)=[](void*,unsigned char own){assert(own);return frame_count;};
  float (*jump_frame)(void*,const HudString*,float)=[](void*,const HudString* s,float){assert(!strcmp(s->data,"Show"));++jumps;return absent?-1.0f:0.0f;};
  void (*play_timeline)(void*,float)=[](void*,float){++plays;};
+ float (*animation_tick)(void*)=[](void*){return 4.0f;};
+ unsigned char (*animation_playing)(void*)=[](void*){return playing;};
+ void (*stop_timeline)(void*,float)=[](void*,float tick){assert(tick==0.0f);playing=0;++stops;};
 } g_hud;
 static bool dluma_xui_native_frame(void** l,uintptr_t* m){*l=&fixture_object;*m=4;return true;}
 static uint64_t dluma_xui_native_manager_generation(uintptr_t){return 7;}
@@ -60,6 +63,7 @@ int main(){
  frames[1]=3;methods[131]=0;
  assert(dluma_hud_apply_named_checked("HUD","leaf",DLUMA_XUI_ANIMATION,"Show")==-2 && jumps==4);
  assert(dluma_hud_apply_named_checked("HUD","leaf",DLUMA_XUI_TEXT_KEY,"&KEY&")==-3 && !writes);
+ assert(dluma_hud_apply_named_checked("HUD","leaf",DLUMA_XUI_ANIMATION_STOP,nullptr)==1 && stops==1 && !playing);
  fixture_object[0]=0x91C4F8;
  assert(dluma_hud_apply_named_checked("HUD","leaf",DLUMA_XUI_TEXT_KEY,"&KEY&")==1 && writes==1);
  mismatch=true;assert(dluma_hud_apply_named_checked("HUD","leaf",DLUMA_XUI_TEXT_KEY,"&KEY&")==-4 && writes==2);

@@ -273,6 +273,8 @@ def test_package_manifest_rejects_extra_runtime_files(tmp_path):
             "updater/apply_nightly_update.ps1",
             "editor/dluma_editor_theme_system.dll",
             "editor/Dluma.EditorTheme.Framework.dll",
+            "editor/0Harmony.dll",
+            "editor/Harmony-LICENSE.txt",
             "editor/startup.gif",
             "licenses/dotnet/LICENSE.txt",
             "licenses/dotnet/ThirdPartyNotices.txt",

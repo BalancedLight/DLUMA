@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -11,7 +12,7 @@ RUNTIME = (ROOT / "src/dlw_lua_runtime.c").read_text(encoding="utf-8")
 HEADER = (ROOT / "src/dlw_native_gameplay.h").read_text(encoding="utf-8")
 HARNESS = (ROOT / "tests/native_gameplay_fake_harness.c").read_text(encoding="utf-8")
 
-EXPECTED_FAKE_CASES = 67
+EXPECTED_FAKE_CASES = 72
 
 
 def test_01_fake_backend_executes_all_named_adapter_cases():
@@ -525,4 +526,15 @@ def test_21_player_read_is_advertised_without_broad_native_player_access():
     ]
     assert "DLUMA_LUA54_CAP_PLAYER_READ" in capability_block
     assert "DLUMA_LUA54_PERMISSION_PLAYER_READ" in capability_block
-    assert "player" not in NATIVE.lower()
+    player_exports = set(re.findall(r"^int (dluma_native_gameplay_player_\w+)\(", NATIVE, re.M))
+    assert player_exports == {
+        "dluma_native_gameplay_player_control_forward_supported",
+        "dluma_native_gameplay_player_control_forward",
+        "dluma_native_gameplay_player_position_supported",
+        "dluma_native_gameplay_player_position",
+    }
+    adapter = NATIVE.split("static int dluma_native_gameplay_player_vector(", 1)[1].split(
+        "int dluma_native_gameplay_player_control_forward_supported(", 1
+    )[0]
+    assert "dluma_player_vector_read(" in adapter
+    assert "dluma_native_player_vector_context_current" in adapter
