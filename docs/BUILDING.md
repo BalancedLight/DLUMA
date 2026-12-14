@@ -34,7 +34,7 @@ Use `Debug` instead of `Release` for a debug build. The optional `Offline` argum
 
 You can also open `DLUMA.sln` in Visual Studio and build `Release | x64` or `Debug | x64`.
 
-The loader displays `0.6.0pre`. Package filenames use `0.6.0` for compatibility with existing installers and nightly update clients.
+The loader and package filenames use version `0.6.0`.
 
 The package includes:
 

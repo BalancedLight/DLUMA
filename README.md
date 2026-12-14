@@ -2,7 +2,7 @@
 
 DLUMA is a Windows mod loader and creator toolkit for Dying Light Player and Developer Tools (ChromEd). Players can manage and configure mods in game. Mod authors get a shared API for Lua, C#, C, and C++, along with SDKs, working examples, and packaging tools.
 
-**Status:** `0.6.0pre` is a preview. Support varies by game build, host, and API operation. Check the [capability matrix](docs/api/1.0/CAPABILITY_MATRIX.md) before building around a feature.
+**Status:** This repository contains the DLUMA 0.6.0 source. The Steam Workshop package is updated separately. Support varies by game build, host, and API operation. Check the [capability matrix](docs/api/1.0/CAPABILITY_MATRIX.md) before building around a feature.
 
 ## Play with DLUMA
 

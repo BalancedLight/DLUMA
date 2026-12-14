@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.6.0 preview (in development)
+## 0.6.0
+
+- Expand Lua API 1.0 with map-scoped timers, player and AI queries, world markers, and fixed-position audio cues on supported hosts.
+- Add Lua skill-tree helpers and Workshop examples for checkpoints, HUD overlays, and positional sound.
+- Reduce repeated drive-root material lookups in the stock ChromEd Material Editor.
+- Improve the crash dialog with system-theme support and shortcuts to diagnostic folders.
+- Support configurable custom main-menu ticker messages.
 
 - Register declared project RPacks before opening supported ChromEd maps, so animations can appear on the first open. See [project RPacks](docs/MODDING.md#load-project-rpacks-in-devtools).
 - Keep the normal filesystem refresh and reuse already processed packs on reopen instead of registering them again.

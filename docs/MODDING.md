@@ -54,7 +54,7 @@ Use a stable ID for your mod. Keep source, build output, and package inputs sepa
 - C# references `Dluma.Managed.Sdk` and implements `IDlumaMod`.
 - Lua starts with `local mod = dluma.mod()`.
 
-DLUMA 0.6.0pre provides API 1.0. Installation tools and loader version queries report the numeric version `0.6.0`. Use the [API reference](api/1.0/API_REFERENCE.md) and [capability matrix](api/1.0/CAPABILITY_MATRIX.md) to choose operations and handle capabilities that are unavailable on the active game build.
+DLUMA 0.6.0 provides API 1.0. Installation tools and loader version queries report the numeric version `0.6.0`. Use the [API reference](api/1.0/API_REFERENCE.md) and [capability matrix](api/1.0/CAPABILITY_MATRIX.md) to choose operations and handle capabilities that are unavailable on the active game build.
 
 ## Validate and package
 
