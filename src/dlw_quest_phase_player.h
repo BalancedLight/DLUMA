@@ -19,6 +19,9 @@ int dluma_quest_phase_player_on_map_generation_changed(
     const char* map_name,
     unsigned int map_generation);
 
+/* Close the current chapter/phase generation before map teardown. */
+void dluma_quest_phase_player_invalidate_map(void);
+
 /* Consume observations on the established game thread. */
 void dluma_quest_phase_player_game_thread_pump(void);
 

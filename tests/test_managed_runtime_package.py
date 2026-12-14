@@ -175,6 +175,8 @@ def test_private_runtime_manifest_is_deterministic_and_exact(tmp_path: Path) -> 
     assert "quest-graph/Licenses/Nodify-MIT.txt" in paths
     assert "editor/dluma_editor_theme_system.dll" in paths
     assert "editor/Dluma.EditorTheme.Framework.dll" in paths
+    assert "editor/0Harmony.dll" in paths
+    assert "editor/Harmony-LICENSE.txt" in paths
     assert "managed/Dluma.Managed.Bootstrap.dll" in paths
     assert "managed/Dluma.Managed.Sdk.dll" in paths
     manifest_bytes = (

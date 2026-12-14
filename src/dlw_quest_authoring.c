@@ -340,6 +340,26 @@ static int dluma_quest_authoring_wait_json(
     return 1;
 }
 
+int dluma_quest_authoring_validation_line(
+    const char* line, unsigned int size,
+    const DlumaQuestPhaseAlias* aliases, unsigned int alias_count,
+    char* output, unsigned int capacity, unsigned int* output_size)
+{
+    char command[64], wait_token[64];
+    DlumaQuestPhaseDirective directive;
+    if (!dluma_quest_authoring_command(
+            (const BYTE*)line, size, command, sizeof(command)) ||
+        !dluma_quest_authoring_known_command(command, aliases, alias_count))
+        return 0;
+    directive.struct_size = sizeof(directive);
+    if (!dluma_quest_phase_parse_directive(
+            line, size, 0, aliases, alias_count, &directive, 0) ||
+        !dluma_quest_authoring_wait_json((const BYTE*)line, size, wait_token))
+        return 0;
+    return dluma_quest_phase_build_validation_line(
+        command, &directive, wait_token, output, capacity, output_size);
+}
+
 static int dluma_quest_authoring_parse(
     DlumaQuestAuthoringTransaction* transaction)
 {

@@ -11,7 +11,9 @@ int dluma_xui_document_native_configured(void);
 int dluma_xui_document_native_bind(const DlumaXuiDocumentIdentity*);
 int dluma_xui_document_native_current(void*,const DlumaXuiDocumentIdentity*);
 int dluma_xui_document_native_snapshot(void*,DlumaXuiDocumentSnapshot*);
+int dluma_xui_document_native_prepare_restore(void*,const DlumaXuiDocumentIdentity*,DlumaXuiDocumentSnapshot*);
 DlumaXuiDocumentRebuildResult dluma_xui_document_native_rebuild(void*,const DlumaXuiDocumentIdentity*,const DlumaXuiDocumentSource*,const DlumaXuiDocumentSnapshot*);
+DlumaXuiDocumentRebuildResult dluma_xui_document_native_verify(void*,const DlumaXuiDocumentIdentity*,const DlumaXuiDocumentSource*,const DlumaXuiDocumentSnapshot*);
 
 typedef struct DlumaXuiDocumentStatus {
     uint64_t token;
@@ -20,6 +22,7 @@ typedef struct DlumaXuiDocumentStatus {
 int dluma_xui_document_service_available(void);
 int dluma_xui_document_service_begin(uint64_t,uint32_t,uint32_t,const wchar_t* project_root,const char* original_document,const char* replacement_document,uint64_t* token);
 int dluma_xui_document_service_status(uint64_t,uint32_t,uint32_t,uint64_t,DlumaXuiDocumentStatus*);
+int dluma_xui_document_service_source(uint64_t,uint32_t,uint32_t,uint64_t,char path[DLUMA_XUI_DOCUMENT_PATH_CAPACITY]);
 int dluma_xui_document_service_restore(uint64_t,uint32_t,uint32_t,uint64_t);
 int dluma_xui_document_service_cancel(uint64_t,uint32_t,uint32_t,uint64_t);
 void dluma_xui_document_service_revoke(uint64_t,uint32_t);

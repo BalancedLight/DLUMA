@@ -1,3 +1,4 @@
+bool ObservePauseGeneratedOpen(void*,const char*,xui_content::Input*,bool)noexcept;
 // Actual XUI load scopes, selected native providers and content bytes. These
 // observations grant ended-manager closure only; surviving managers require a
 // separate selective compiled-table and retained-client restoration owner.
@@ -143,9 +144,10 @@ void NoteProductionXuiOpen(void* native_file,const char* native_path,void* expli
     if(!native_file||!g_xui_input_frame_count)return;
     const auto saved_error=GetLastError();
     xui_content::Input input={};auto* frame=g_xui_input_frames[g_xui_input_frame_count-1];
-    bool exact=filebridge::FileIdentity(&g_native_file_bridge,reinterpret_cast<std::uintptr_t>(native_file),&input.file);
-    unsigned proof_stage=exact?1U:0U;
-    if(exact){input.selected_source=input.file.source;
+    const bool derived=ObservePauseGeneratedOpen(native_file,native_path,&input,explicit_source!=nullptr);
+    bool exact=derived||filebridge::FileIdentity(&g_native_file_bridge,reinterpret_cast<std::uintptr_t>(native_file),&input.file);
+    unsigned proof_stage=derived?7U:exact?1U:0U;
+    if(exact&&!derived){input.selected_source=input.file.source;
         if(explicit_source){files::SourceKey selected={};
             exact=filebridge::SourceIdentity(&g_native_file_bridge,reinterpret_cast<std::uintptr_t>(explicit_source),&selected)&&
                 (!input.selected_source.address||(input.selected_source.address==selected.address&&

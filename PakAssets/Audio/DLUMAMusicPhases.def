@@ -1,0 +1,4 @@
+// Include after MusicPresets.def in a project musicpresets.scr.
+$INTRO (i, 1145839873)
+$MAIN  (i, 1145839874)
+$END   (i, 1145839875)

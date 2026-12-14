@@ -10,6 +10,7 @@
 #include "dlw_project_owner_identity.h"
 #include "dlw_quest_authoring.h"
 #include "core/dlw_mod_manifest.h"
+#include <intrin.h>
 
 #define DLUMA_QUEST_EDITOR_TIMESTAMP 0x623395EBUL
 #define DLUMA_QUEST_EDITOR_IMAGE_SIZE 0x0011F000UL
@@ -21,6 +22,10 @@
 #define DLUMA_QUEST_EDITOR_UI_LOAD_RVA 0x00017DA0UL
 #define DLUMA_QUEST_EDITOR_UI_CATEGORY_RVA 0x00017F00UL
 #define DLUMA_QUEST_EDITOR_UI_REGISTER_RVA 0x00018020UL
+#define DLUMA_QUEST_EDITOR_UI_TOKENIZE_RVA 0x00018560UL
+#define DLUMA_QUEST_EDITOR_UI_CHARACTERS_RVA 0x00018F30UL
+#define DLUMA_QUEST_EDITOR_UI_CHARACTERS_RETURN_RVA 0x000177E3UL
+#define DLUMA_QUEST_EDITOR_UI_VALIDATION_RETURN_RVA 0x00018A64UL
 #define DLUMA_QUEST_EDITOR_UI_LOAD_STOLEN 15U
 #define DLUMA_QUEST_EDITOR_NAMES_RVA 0x0009E5F0UL
 #define DLUMA_QUEST_EDITOR_NAMES_STOLEN 18U
@@ -62,6 +67,11 @@ typedef char (__fastcall* DlumaQuestEditorUiCategoryFn)(
 typedef void (__fastcall* DlumaQuestEditorUiRegisterFn)(
     __int64 parser, const DlumaQuestEditorString* header);
 typedef void (__fastcall* DlumaQuestEditorNamesFn)(void* definition, void* names);
+typedef void (__fastcall* DlumaQuestEditorUiTokenizeFn)(
+    __int64 parser, const DlumaQuestEditorString* line, void* tokens);
+
+typedef void (__fastcall* DlumaQuestEditorUiCharactersFn)(
+    __int64 parser, const DlumaQuestEditorString* line);
 
 typedef struct DlumaQuestEditorDetour {
     BYTE* target;
@@ -81,6 +91,8 @@ typedef struct DlumaQuestEditorState {
     DlumaQuestEditorDetour compile_detour;
     DlumaQuestEditorDetour ui_load_detour;
     DlumaQuestEditorDetour names_detour;
+    DlumaQuestEditorDetour ui_tokenize_detour;
+    DlumaQuestEditorDetour ui_characters_detour;
     DlumaQuestEditorDefinitionFn definition_loader;
     DlumaQuestEditorUiCategoryFn ui_category;
     DlumaQuestEditorUiRegisterFn ui_register;
@@ -274,6 +286,21 @@ static const BYTE g_dluma_quest_editor_ui_category_prefix[15] = {
 static const BYTE g_dluma_quest_editor_ui_register_prefix[16] = {
     0x40, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55,
     0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24
+};
+static const BYTE g_dluma_quest_editor_ui_tokenize_prefix[15] = {
+    0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55,
+    0x41, 0x56, 0x41, 0x57, 0x48, 0x8B, 0xEC
+};
+/* Exact raw-line character pass. All stolen instructions are position independent. */
+static const BYTE g_dluma_quest_editor_ui_characters_prefix[15] = {
+    0x48, 0x8B, 0xC4, 0x55, 0x57, 0x41, 0x54, 0x41,
+    0x55, 0x41, 0x56, 0x48, 0x8D, 0x68, 0xA1
+};
+static const BYTE g_dluma_quest_editor_ui_characters_call[5] = {
+    0xE8, 0x4D, 0x17, 0x00, 0x00
+};
+static const BYTE g_dluma_quest_editor_ui_validation_call[5] = {
+    0xE8, 0xFC, 0xFA, 0xFF, 0xFF
 };
 static const BYTE g_dluma_quest_editor_names_prefix[DLUMA_QUEST_EDITOR_NAMES_STOLEN] = {
     0x40, 0x56, 0x57, 0x41, 0x54, 0x48, 0x83, 0xEC, 0x30,
@@ -1353,6 +1380,93 @@ static int dluma_quest_editor_cached_edf(const char* const stock_paths[3])
     return 1;
 }
 
+static void __fastcall dluma_quest_editor_ui_characters_hook(
+    __int64 parser, const DlumaQuestEditorString* line)
+{
+    static volatile LONG authored_line_reported;
+    const BYTE* caller = (const BYTE*)_ReturnAddress();
+    DlumaQuestEditorUiCharactersFn original =
+        (DlumaQuestEditorUiCharactersFn)g_dluma_quest_editor.ui_characters_detour.trampoline;
+    char buffer[768];
+    unsigned int projected_size = 0;
+    int accepted = 0;
+    int tracked = dluma_editor_host_callback_enter();
+    dluma_atomic_increment(&g_dluma_quest_editor.callbacks_in_flight);
+    __try {
+        /* This earlier pass rejects JSON braces before token validation runs.
+         * A valid custom directive has already passed our stricter grammar;
+         * the stock success path has no observable writes or return value. */
+        if (g_dluma_quest_editor.module &&
+            caller == (const BYTE*)g_dluma_quest_editor.module +
+                DLUMA_QUEST_EDITOR_UI_CHARACTERS_RETURN_RVA &&
+            !dluma_atomic_compare_exchange(&g_dluma_quest_editor.stopping, 0, 0) &&
+            line && dluma_is_readable(line, sizeof(*line)) &&
+            line->size && line->size <= DLUMA_QUEST_PHASE_MAX_ARGUMENT_BYTES + sizeof(buffer) &&
+            line->size <= line->capacity &&
+            dluma_is_readable(line->bytes, line->size)) {
+            dluma_quest_editor_lock();
+            accepted = dluma_quest_authoring_validation_line(
+                line->bytes, line->size,
+                g_dluma_quest_editor.accepted_aliases,
+                g_dluma_quest_editor.accepted_alias_count,
+                buffer, sizeof(buffer), &projected_size);
+            dluma_quest_editor_unlock();
+        }
+        if (accepted) {
+            if (!dluma_atomic_compare_exchange(&authored_line_reported, 1, 0))
+                dluma_log_line("INFO", "quest_editor_raw_authored_validation_accepted");
+        } else if (original) {
+            original(parser, line);
+        }
+    } __finally {
+        dluma_atomic_decrement(&g_dluma_quest_editor.callbacks_in_flight);
+        dluma_editor_host_callback_leave(tracked);
+    }
+}
+
+static void __fastcall dluma_quest_editor_ui_tokenize_hook(
+    __int64 parser, const DlumaQuestEditorString* line, void* tokens)
+{
+    const BYTE* caller = (const BYTE*)_ReturnAddress();
+    DlumaQuestEditorUiTokenizeFn original =
+        (DlumaQuestEditorUiTokenizeFn)g_dluma_quest_editor.ui_tokenize_detour.trampoline;
+    DlumaQuestEditorString projection;
+    const DlumaQuestEditorString* native_line = line;
+    char buffer[768];
+    int tracked = dluma_editor_host_callback_enter();
+    dluma_atomic_increment(&g_dluma_quest_editor.callbacks_in_flight);
+    __try {
+        /* This caller supplies a copied source line. The tokenizer copies
+         * its tokens again, so the validation view never owns project text. */
+        if (g_dluma_quest_editor.module &&
+            caller == (const BYTE*)g_dluma_quest_editor.module +
+                DLUMA_QUEST_EDITOR_UI_VALIDATION_RETURN_RVA &&
+            !dluma_atomic_compare_exchange(&g_dluma_quest_editor.stopping, 0, 0) &&
+            line && dluma_is_readable(line, sizeof(*line)) &&
+            line->size && line->size <= DLUMA_QUEST_PHASE_MAX_ARGUMENT_BYTES + sizeof(buffer) &&
+            line->size <= line->capacity &&
+            dluma_is_readable(line->bytes, line->size)) {
+            int projected;
+            dluma_quest_editor_lock();
+            projected = dluma_quest_authoring_validation_line(
+                line->bytes, line->size,
+                g_dluma_quest_editor.accepted_aliases,
+                g_dluma_quest_editor.accepted_alias_count,
+                buffer, sizeof(buffer), &projection.size);
+            dluma_quest_editor_unlock();
+            if (projected) {
+                projection.bytes = buffer;
+                projection.capacity = sizeof(buffer) - 1U;
+                native_line = &projection;
+            }
+        }
+        if (original) original(parser, native_line, tokens);
+    } __finally {
+        dluma_atomic_decrement(&g_dluma_quest_editor.callbacks_in_flight);
+        dluma_editor_host_callback_leave(tracked);
+    }
+}
+
 static char __fastcall dluma_quest_editor_ui_load_hook(__int64 parser)
 {
     static const char* stock_paths[3] = {
@@ -1877,6 +1991,45 @@ static int dluma_quest_editor_install_module(HMODULE module)
         (void)dluma_quest_editor_detour_restore(&g_dluma_quest_editor.initialize_detour);
         goto failed;
     }
+    if (dluma_quest_editor_target_section(
+            base, DLUMA_QUEST_EDITOR_IMAGE_SIZE, DLUMA_QUEST_EDITOR_UI_TOKENIZE_RVA,
+            sizeof(g_dluma_quest_editor_ui_tokenize_prefix)) &&
+        dluma_quest_editor_target_section(
+            base, DLUMA_QUEST_EDITOR_IMAGE_SIZE,
+            DLUMA_QUEST_EDITOR_UI_VALIDATION_RETURN_RVA - sizeof(g_dluma_quest_editor_ui_validation_call),
+            sizeof(g_dluma_quest_editor_ui_validation_call)) &&
+        memcmp(base + DLUMA_QUEST_EDITOR_UI_VALIDATION_RETURN_RVA -
+                   sizeof(g_dluma_quest_editor_ui_validation_call),
+               g_dluma_quest_editor_ui_validation_call,
+               sizeof(g_dluma_quest_editor_ui_validation_call)) == 0 &&
+        dluma_quest_editor_detour_install(
+            &g_dluma_quest_editor.ui_tokenize_detour,
+            base + DLUMA_QUEST_EDITOR_UI_TOKENIZE_RVA,
+            g_dluma_quest_editor_ui_tokenize_prefix,
+            sizeof(g_dluma_quest_editor_ui_tokenize_prefix),
+            (const void*)dluma_quest_editor_ui_tokenize_hook) &&
+        dluma_quest_editor_target_section(
+            base, DLUMA_QUEST_EDITOR_IMAGE_SIZE, DLUMA_QUEST_EDITOR_UI_CHARACTERS_RVA,
+            sizeof(g_dluma_quest_editor_ui_characters_prefix)) &&
+        dluma_quest_editor_target_section(
+            base, DLUMA_QUEST_EDITOR_IMAGE_SIZE,
+            DLUMA_QUEST_EDITOR_UI_CHARACTERS_RETURN_RVA - sizeof(g_dluma_quest_editor_ui_characters_call),
+            sizeof(g_dluma_quest_editor_ui_characters_call)) &&
+        memcmp(base + DLUMA_QUEST_EDITOR_UI_CHARACTERS_RETURN_RVA -
+                   sizeof(g_dluma_quest_editor_ui_characters_call),
+               g_dluma_quest_editor_ui_characters_call,
+               sizeof(g_dluma_quest_editor_ui_characters_call)) == 0 &&
+        dluma_quest_editor_detour_install(
+            &g_dluma_quest_editor.ui_characters_detour,
+            base + DLUMA_QUEST_EDITOR_UI_CHARACTERS_RVA,
+            g_dluma_quest_editor_ui_characters_prefix,
+            sizeof(g_dluma_quest_editor_ui_characters_prefix),
+            (const void*)dluma_quest_editor_ui_characters_hook)) {
+        dluma_log_line("INFO", "quest_editor_authored_validation_ready");
+    } else {
+        (void)dluma_quest_editor_detour_restore(&g_dluma_quest_editor.ui_tokenize_detour);
+        dluma_log_line("WARN", "quest_editor_authored_validation_unavailable");
+    }
     dluma_atomic_exchange(&g_dluma_quest_editor.stopping, 0);
     dluma_atomic_exchange(&g_dluma_quest_editor.start_state, 2);
     dluma_log_line(
@@ -2013,6 +2166,10 @@ int dluma_quest_editor_stop(void)
         }
     }
     if (!dluma_quest_editor_detour_restore(
+            &g_dluma_quest_editor.ui_characters_detour) ||
+        !dluma_quest_editor_detour_restore(
+            &g_dluma_quest_editor.ui_tokenize_detour) ||
+        !dluma_quest_editor_detour_restore(
             &g_dluma_quest_editor.names_detour) ||
         !dluma_quest_editor_detour_restore(
             &g_dluma_quest_editor.ui_load_detour) ||
@@ -2028,6 +2185,12 @@ int dluma_quest_editor_stop(void)
         Sleep(1);
     if (dluma_atomic_compare_exchange(
             &g_dluma_quest_editor.callbacks_in_flight, 0, 0) != 0)
+        return 0;
+    if (g_dluma_quest_editor.ui_characters_detour.trampoline &&
+        !VirtualFree(g_dluma_quest_editor.ui_characters_detour.trampoline, 0, MEM_RELEASE))
+        return 0;
+    if (g_dluma_quest_editor.ui_tokenize_detour.trampoline &&
+        !VirtualFree(g_dluma_quest_editor.ui_tokenize_detour.trampoline, 0, MEM_RELEASE))
         return 0;
     if (g_dluma_quest_editor.names_detour.trampoline &&
         !VirtualFree(g_dluma_quest_editor.names_detour.trampoline, 0, MEM_RELEASE))
@@ -2053,6 +2216,10 @@ int dluma_quest_editor_stop(void)
            sizeof(g_dluma_quest_editor.ui_load_detour));
     memset(&g_dluma_quest_editor.names_detour, 0,
            sizeof(g_dluma_quest_editor.names_detour));
+    memset(&g_dluma_quest_editor.ui_characters_detour, 0,
+           sizeof(g_dluma_quest_editor.ui_characters_detour));
+    memset(&g_dluma_quest_editor.ui_tokenize_detour, 0,
+           sizeof(g_dluma_quest_editor.ui_tokenize_detour));
     g_dluma_quest_editor.definition_loader = 0;
     g_dluma_quest_editor.ui_category = 0;
     g_dluma_quest_editor.ui_register = 0;

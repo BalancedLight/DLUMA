@@ -1,0 +1,6 @@
+,call-mod <<appearance_inspect>> -mod=example.appearance-probe -handler=inspect -arguments={"offset":0} -wait=0
+,call-mod <<Change appearance to mesmer>> -mod=example.appearance-probe -handler=mesmer -arguments={"repeat_count":1} -wait=0
+,call-mod <<appearance_training>> -mod=example.appearance-probe -handler=training -arguments={"repeat_count":1} -wait=0
+,call-mod <<appearance_respawn_check>> -mod=example.appearance-probe -handler=verify-selection -arguments={"label":"after-respawn","expected_name":"mesmer_normal"} -wait=0
+,call-mod <<appearance_map_check>> -mod=example.appearance-probe -handler=verify-selection -arguments={"label":"after-map-transition","expected_name":"mesmer_normal"} -wait=0
+,call-mod <<appearance_reload_check>> -mod=example.appearance-probe -handler=verify-selection -arguments={"label":"after-checkpoint-reload","expected_name":"mesmer_normal"} -wait=0

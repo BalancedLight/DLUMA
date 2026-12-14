@@ -35,6 +35,10 @@ EXPECTED = {
     "audio.music.state": (6011, "audio.play", "audio.music_exclusive"),
     "audio.music.set_filter": (6012, "audio.play", "audio.music_filter"),
     "audio.music.release": (6013, "audio.play", "audio.music_exclusive"),
+    "audio.music.define_track": (6014, "audio.play", "audio.music_sequence"),
+    "audio.music.command": (6015, "audio.play", "audio.music_sequence"),
+    "audio.music.sequence_state": (6016, "audio.play", "audio.music_sequence"),
+    "audio.music.one_shot": (6017, "audio.play", "audio.music_sequence"),
 }
 
 

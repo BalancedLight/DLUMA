@@ -366,6 +366,26 @@ static DlumaStatus dluma_api_validate_request(
         return value->token && value->resume_delay_ms <= 60000U
             ? DLUMA_STATUS_OK : DLUMA_STATUS_INVALID_ARGUMENT;
     }
+    case 6014U: {
+        const DlumaMusicDefineTrackRequest* value =
+            (const DlumaMusicDefineTrackRequest*)request;
+        return value->bank_token &&
+               dluma_api_view_valid(value->preset, 63U, 0) &&
+               dluma_api_view_valid(value->cue, 127U, 0)
+            ? DLUMA_STATUS_OK : DLUMA_STATUS_INVALID_ARGUMENT;
+    }
+    case 6015U: {
+        const DlumaMusicSequenceCommandRequest* value =
+            (const DlumaMusicSequenceCommandRequest*)request;
+        return dluma_api_view_valid(value->preset, 63U, value->command > 2)
+            ? DLUMA_STATUS_OK : DLUMA_STATUS_INVALID_ARGUMENT;
+    }
+    case 6017U: {
+        const DlumaMusicOneShotRequest* value =
+            (const DlumaMusicOneShotRequest*)request;
+        return value->bank_token && dluma_api_view_valid(value->cue, 127U, 0)
+            ? DLUMA_STATUS_OK : DLUMA_STATUS_INVALID_ARGUMENT;
+    }
     case 7001U:
     case 7002U: {
         const DlumaQuestTransitionRequest* value =
@@ -443,7 +463,8 @@ static int dluma_api_write_error_text(
 int dluma_api_status_xui_uncertain(uint32_t operation_id, DlumaStatus status)
 {
     return status == DLUMA_STATUS_INTERNAL_ERROR &&
-        operation_id >= 14004U && operation_id <= 14008U;
+        ((operation_id >= 14004U && operation_id <= 14008U) ||
+         (operation_id >= 14022U && operation_id <= 14023U));
 }
 
 static void dluma_api_publish_result(

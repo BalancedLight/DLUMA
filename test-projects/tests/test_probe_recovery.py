@@ -80,16 +80,41 @@ def test_explicit_reset_resumes_timed_out_restore_polling_without_duplicate_rest
 class HandlerEvent(h.Event):
     _fields_ = [('handler_source_kind', ctypes.c_uint32), ('handler_source_mod', h.ByteView)]
 
-def dispatch_handler(harness, state, name):
+def dispatch_handler(harness, state, name, arguments=b'{}'):
     event = HandlerEvent()
     encoded = name.encode()
     event.struct_size = ctypes.sizeof(HandlerEvent); event.kind = 15; event.map_generation = 17
     event.name = encoded
     event.quest_phase.struct_size = ctypes.sizeof(h.QuestPhaseEvent); event.quest_phase.map_generation = 17
     event.quest_phase.provider = h.ByteView(b'test.runtime', 12); event.quest_phase.handler = h.ByteView(encoded, len(encoded))
-    event.quest_phase.arguments_json = h.ByteView(b'{}', 2); event.handler_source_kind = 1
+    event.quest_phase.arguments_json = h.ByteView(arguments, len(arguments)); event.handler_source_kind = 1
     harness.begin_pump(state)
     return harness.api.dispatch(state, ctypes.cast(ctypes.byref(event), ctypes.POINTER(h.Event)))
+
+
+def test_appearance_probe_lifecycle_observations_do_not_select_an_outfit():
+    harness = h.Harness()
+    harness.shared_appearance_success = True
+    source = (ROOT / "examples/appearance-probe/package/main.lua").read_text(encoding="utf-8")
+    try:
+        state, loaded = harness.create(source, scope=2, capabilities=h.CAP_RUNTIME,
+            approved_permissions=h.PERMISSION_PLAYER_READ | h.PERMISSION_WORLD_WRITE | h.PERMISSION_QUEST_PHASE_HANDLE,
+            permissions="player.read,world.write,quest.phase.handle")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert not harness.shared_api_calls
+        for expected in (b"Training", b"mesmer_normal"):
+            assert dispatch_handler(harness, state, "verify-selection",
+                b'{"label":"after-respawn","expected_name":"' + expected + b'"}') == 1
+        assert harness.shared_api_calls == [(3014, None), (3014, None)]
+        reports = [line for _, line in harness.logs if "selection_check " in line]
+        assert reports == [
+            "APPEARANCE_PROBE selection_check label=after-respawn generation=17 matched=true",
+            "APPEARANCE_PROBE selection_check label=after-respawn generation=17 matched=false",
+        ]
+        assert harness.destroy(state) == 1
+    finally:
+        harness.close()
+
 
 @pytest.mark.parametrize('handler,begin_op,restore_op', [('document',14009,14010),('textures',14013,14015)])
 def test_boss_handlers_run_and_reset_real_asset_requests(handler, begin_op, restore_op):
@@ -331,3 +356,40 @@ def test_controls_early_cleanup_cancels_pending_timer(event):
         before=list(calls);harness.advance(10000);harness.dispatch(state,h.EVENT_UPDATE)
         assert calls==before
     finally:harness.close()
+
+
+def test_document_poll_timer_failure_restores_without_starting_next_variant():
+    harness = h.Harness(manual_clock=True)
+    harness.shared_asset_success = True
+    original = h.ApiInvokeFn(harness.host.api_invoke)
+
+    @h.ApiInvokeFn
+    def wrapped(user, operation, request, request_size, result, result_size, error):
+        rc = original(user, operation, request, request_size, result, result_size, error)
+        if operation == 14011 and rc:
+            ctypes.cast(result, ctypes.POINTER(AssetResult)).contents.state = 6
+        return rc
+
+    harness.host.api_invoke = ctypes.cast(wrapped, ctypes.c_void_p).value
+    try:
+        source = (ROOT / 'test-projects/packages/probe.hud.asset-a/main.lua').read_text()
+        # Inject one allocation failure, then let recovery use the real timer pump.
+        source = source.replace('dluma.timer.every(', 'test_every(')
+        source = """local first = true
+local function test_every(...)
+    if first then first = false; return nil end
+    return dluma.timer.every(...)
+end
+""" + source
+        state, loaded = harness.create(source, scope=2,
+            approved_permissions=h.PERMISSION_UI_OVERLAY | h.PERMISSION_QUEST_PHASE_HANDLE,
+            capabilities=h.CAP_RUNTIME, permissions='ui.overlay,quest.phase.handle,configuration.read')
+        assert loaded == 1 and dispatch_handler(harness, state, 'document') == 1, (bytes(harness.status(state).last_error), harness.logs)
+        assert (14010, 37) in harness.shared_api_calls
+        harness.advance(300); harness.dispatch(state, h.EVENT_UPDATE)
+        assert sum(op == 14009 for op, _ in harness.shared_api_calls) == 1
+        assert any('restoration confirmed; normal HUD' in line for _, line in harness.logs)
+        assert dispatch_handler(harness, state, 'document') == 1, (bytes(harness.status(state).last_error), harness.logs)
+        assert sum(op == 14009 for op, _ in harness.shared_api_calls) == 2
+    finally:
+        harness.close()

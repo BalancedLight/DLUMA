@@ -1,0 +1,27 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.workshop.marker.audio",
+  "name": "Workshop Marker Audio Example",
+  "version": "1.0.0",
+  "description": "Play an already-loaded positional cue at an exact authored map marker.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": [
+    "player"
+  ],
+  "access": [
+    "world.query",
+    "audio.play",
+    "quest.phase.handle"
+  ],
+  "load_priority": 0,
+  "quest_phase_handlers": [
+    {
+      "id": "play-at-marker",
+      "description": "Resolve one unique indexed model marker and play the registered positional cue."
+    }
+  ]
+}

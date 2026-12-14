@@ -103,3 +103,4 @@ bool RestoreRoute(HookRoute* route) noexcept
     if (restored) route->installed = false;
     return write_succeeded && restored;
 }
+

@@ -70,6 +70,7 @@ struct DlumaBossInstruction {
     uint64_t periodic_owner, periodic_token, periodic_epoch;
     unsigned int periodic_pins, periodic_retired, periodic_free_pending;
     char periodic_start_phase[128];
+    DlumaBossCadence periodic_cadence;
 #endif
     char mod_id[128];
     char handler_id[128];
@@ -110,6 +111,12 @@ static DlumaBossSchedulerRegistry g_dluma_boss_periodic_registry;
 static int dluma_boss_periodic_available(void);
 static DlumaBossInstruction* g_dluma_boss_periodic_starts[DLUMA_BOSS_REGISTRY_CAPACITY];
 static volatile LONG g_dluma_boss_periodic_lock;
+static volatile LONG g_dluma_boss_periodic_count;
+/* Accessed under the periodic lock. Keep active time monotonic across maps
+ * because the registry retains each slot's previous timestamp. */
+static uint64_t g_dluma_boss_active_ms;
+static uint64_t g_dluma_boss_frame_ms;
+static int g_dluma_boss_clock_running;
 typedef struct DlumaBossPendingAdmission {
     uint64_t owner, revision;
     unsigned int references, poisoned;
@@ -125,6 +132,27 @@ static void dluma_boss_periodic_enter(void)
     while (dluma_atomic_compare_exchange(&g_dluma_boss_periodic_lock, 1, 0) != 0) Sleep(0);
 }
 static void dluma_boss_periodic_leave(void) { dluma_atomic_exchange(&g_dluma_boss_periodic_lock, 0); }
+static void dluma_boss_clock_observe(uint64_t wall_ms, int running)
+{
+    dluma_boss_periodic_enter();
+    if (g_dluma_boss_periodic_count) {
+        if (running && g_dluma_boss_clock_running && wall_ms >= g_dluma_boss_frame_ms)
+            g_dluma_boss_active_ms += wall_ms - g_dluma_boss_frame_ms;
+        g_dluma_boss_frame_ms = wall_ms;
+        g_dluma_boss_clock_running = running;
+    }
+    dluma_boss_periodic_leave();
+}
+
+void dluma_boss_actions_clock_frame(void* game_subobject)
+{
+    int paused = 0;
+    int known;
+    if (!dluma_atomic_compare_exchange(&g_dluma_boss_periodic_count, 0, 0)) return;
+    known = dluma_engine_game_frame_pause_state(game_subobject, &paused);
+    dluma_boss_clock_observe(GetTickCount64(), known && !paused);
+}
+
 static void dluma_boss_periodic_note_stop_locked(uint64_t owner)
 {
     unsigned int i;
@@ -148,8 +176,11 @@ static int dluma_boss_periodic_read(const void* p, size_t n, void* unused)
 static void dluma_boss_periodic_retire_locked(DlumaBossInstruction* self)
 {
     unsigned int i;
-    if (self->periodic_owner && self->periodic_token)
+    if (self->periodic_owner && self->periodic_token) {
         (void)dluma_boss_registry_stop(&g_dluma_boss_periodic_registry, self->periodic_owner, self->periodic_token);
+        if (!dluma_atomic_decrement(&g_dluma_boss_periodic_count))
+            g_dluma_boss_clock_running = 0;
+    }
     self->periodic_owner = self->periodic_token = 0;
     for (i = 0; i < DLUMA_BOSS_REGISTRY_CAPACITY; ++i)
         if (g_dluma_boss_periodic_starts[i] == self) g_dluma_boss_periodic_starts[i] = 0;
@@ -301,30 +332,34 @@ static void __fastcall dluma_boss_load(DlumaBossInstruction* self, void* source)
     const BYTE* cursor = (const BYTE*)source;
     const BYTE* node;
     int depth;
-    unsigned int i, json_size = 0;
+    unsigned int i, count, json_size = 0;
     DlumaBossParameter parameter;
     DlumaQuestPhaseDiagnostic diagnostic;
     char json[DLUMA_QUEST_PHASE_MAX_ARGUMENT_BYTES + 1U];
+    char duration[2][DLUMA_BOSS_CADENCE_TEXT_CAPACITY];
     self->valid = 0;
     if (dluma_atomic_compare_exchange(&g_dluma_boss.stopping, 0, 0)) return;
     if (!cursor || !dluma_is_readable(cursor, 896U)) return;
     node = *(const BYTE* const*)cursor;
     depth = *(const int*)(cursor + 400U);
     if (!node || !dluma_is_readable(node, 96U) || depth < 0 || depth > 28) return;
+    count = *(const unsigned int*)(node + 88U);
     if (self->kind == DLUMA_BOSS_PERIODIC_STOP) {
-        self->valid = *(const unsigned int*)(node + 88U) == 0U;
+        self->valid = count == 0U;
         return;
     }
-    if (*(const unsigned int*)(node + 88U) != 3U) return;
+    if (count != 3U && (self->kind != DLUMA_BOSS_PERIODIC_START || count != 5U)) return;
     memset(&parameter, 0, sizeof(parameter));
     parameter.source = source;
     parameter.list = node + 72U;
     parameter.element = *(const void* const*)(node + 72U);
     parameter.context = *(const void* const*)(cursor + 416U + 16U * (unsigned int)depth);
-    for (i = 0; i < 3U; ++i) {
+    for (i = 0; i < count; ++i) {
         DlumaBossString value;
-        char* output = i == 0 ? self->mod_id : i == 1 ? self->handler_id : json;
-        unsigned int capacity = i < 2U ? 128U : sizeof(json);
+        char* output = i == 0 ? self->mod_id : i == 1 ? self->handler_id
+            : i == 2 ? json : duration[i - 3U];
+        unsigned int capacity = i < 2U ? 128U : i == 2
+            ? (unsigned int)sizeof(json) : DLUMA_BOSS_CADENCE_TEXT_CAPACITY;
         int copied;
         if (!parameter.element || !dluma_is_readable(parameter.element, 24U)) return;
         memset(&value, 0, sizeof(value));
@@ -338,7 +373,9 @@ static void __fastcall dluma_boss_load(DlumaBossInstruction* self, void* source)
     if (self->kind == DLUMA_BOSS_PERIODIC_START) {
         if (!dluma_boss_authored_name(self->mod_id) || !dluma_boss_authored_name(self->handler_id) ||
             !dluma_boss_authored_name(json) || strlen(json) >= 128U ||
-            !dluma_strcmp(self->mod_id, self->handler_id)) return;
+            !dluma_strcmp(self->mod_id, self->handler_id) ||
+            !dluma_boss_cadence_parse(count == 5U ? duration[0] : NULL,
+                count == 5U ? duration[1] : NULL, &self->periodic_cadence)) return;
         memcpy(self->arguments, json, strlen(json) + 1U);
         self->valid = 1U;
         return;
@@ -358,6 +395,7 @@ static void dluma_boss_periodic_start(DlumaBossInstruction* self)
     uint64_t epoch, now = 0, token = 0, stop_sequence;
     uint64_t pending_revision = 0;
     uint32_t delay = 0, choice_random = 0;
+    DlumaBossCadence cadence;
     const void *flash = 0, *chatter = 0, *transition = 0;
     char start_phase[128], flash_phase[128], chatter_phase[128], group[128];
     DlumaBossTemplateSpec spec;
@@ -372,6 +410,7 @@ static void dluma_boss_periodic_start(DlumaBossInstruction* self)
     ++self->periodic_pins;
     epoch = self->periodic_epoch;
     stop_sequence = g_dluma_boss_stop_sequence;
+    cadence = self->periodic_cadence;
     phase = (const BYTE*)self->phase;
     memcpy(flash_phase, self->mod_id, sizeof(flash_phase));
     memcpy(chatter_phase, self->handler_id, sizeof(chatter_phase));
@@ -423,10 +462,11 @@ static void dluma_boss_periodic_start(DlumaBossInstruction* self)
         !g_dluma_boss_pending[pending_index].poisoned &&
         g_dluma_boss_pending[pending_index].revision == pending_revision &&
         !self->periodic_retired && self->periodic_epoch == epoch && !self->periodic_token &&
-        dluma_boss_registry_start(&g_dluma_boss_periodic_registry, (uint64_t)(ULONG_PTR)owner,
-            now, delay, &token) == DLUMA_BS_OK) {
+        dluma_boss_registry_start_cadenced(&g_dluma_boss_periodic_registry, (uint64_t)(ULONG_PTR)owner,
+            now, cadence, delay, &token) == DLUMA_BS_OK) {
         self->periodic_owner = (uint64_t)(ULONG_PTR)owner;
         self->periodic_token = token;
+        dluma_atomic_increment(&g_dluma_boss_periodic_count);
         memcpy(self->periodic_start_phase, start_phase, sizeof(start_phase));
         for (i = 0; i < DLUMA_BOSS_REGISTRY_CAPACITY; ++i)
             if (g_dluma_boss_periodic_registry.slots[i].owner_key == self->periodic_owner &&
@@ -623,6 +663,8 @@ static void* __fastcall dluma_boss_factory_hook(void* source, void* phase)
                 if (!instruction->valid)
                     dluma_log_line("WARN", kind == DLUMA_BOSS_CALL_MOD ?
                         "CallMod requires a mod ID, handler ID, and JSON object string" :
+                        kind == DLUMA_BOSS_PERIODIC_START ?
+                        "Periodic boss choice start requires 3 names and optionally 2 ordered decimal seconds strings (0.1..3600)" :
                         "Periodic boss choice has invalid arguments");
             } else dluma_atomic_decrement(&g_dluma_boss.instructions);
         }
@@ -780,6 +822,9 @@ void dluma_boss_actions_on_map_generation_changed(unsigned int map_generation)
 {
 #if DLUMA_BOSS_PERIODIC_IMPLEMENTATION
     dluma_boss_periodic_enter();
+#if !defined(DLUMA_BOSS_LIFECYCLE_TEST)
+    dluma_atomic_exchange(&g_dluma_boss_periodic_effects_logged, 0);
+#endif
 #if !defined(DLUMA_BOSS_LIFECYCLE_TEST) && defined(DLUMA_PRIVATE_BOSS_PERIODIC_DIAGNOSTIC) && DLUMA_PRIVATE_BOSS_PERIODIC_DIAGNOSTIC
     dluma_atomic_exchange(&g_dluma_boss_periodic_diagnostic.generation, 0);
 #endif

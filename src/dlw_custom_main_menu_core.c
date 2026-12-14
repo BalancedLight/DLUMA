@@ -1055,6 +1055,84 @@ static int dluma_custom_menu_parse_textures(
     return dluma_json_array_end(reader);
 }
 
+static int dluma_custom_menu_parse_news_entries(
+    DlumaJsonReader *reader, DlumaCustomMainMenuManifest *manifest)
+{
+    int first = 1;
+    int next;
+    if (!dluma_json_array_begin(reader)) return 0;
+    while ((next = dluma_json_array_next(reader, &first)) > 0)
+    {
+        int entry_first = 1;
+        unsigned int fields = 0;
+        DlumaCustomMainMenuNewsEntry *entry;
+        if (manifest->news_count >= DLUMA_CUSTOM_MENU_MAX_NEWS_ENTRIES ||
+            !dluma_json_object_begin(reader)) return 0;
+        entry = &manifest->news[manifest->news_count];
+        while ((next = dluma_json_object_next(reader, &entry_first)) > 0)
+        {
+            char key[32];
+            const unsigned char *cursor;
+            if (!dluma_custom_menu_read_key(reader, key, sizeof(key))) return 0;
+            if (dluma_custom_menu_equal(key, "text"))
+            {
+                int has_non_space = 0;
+                if (!dluma_custom_menu_take_unique(&fields, 1U) ||
+                    !dluma_json_string(reader, entry->text, sizeof(entry->text))) return 0;
+                for (cursor = (const unsigned char *)entry->text; *cursor; ++cursor)
+                {
+                    if (*cursor < 32U || *cursor == 127U) return 0;
+                    if (*cursor != ' ') has_non_space = 1;
+                }
+                if (!has_non_space) return 0;
+            }
+            else if (dluma_custom_menu_equal(key, "string"))
+            {
+                if (!dluma_custom_menu_take_unique(&fields, 2U) ||
+                    !dluma_json_string(reader, entry->key, sizeof(entry->key)) ||
+                    !entry->key[0]) return 0;
+                for (cursor = (const unsigned char *)entry->key; *cursor; ++cursor)
+                    if (!((*cursor >= 'a' && *cursor <= 'z') ||
+                          (*cursor >= 'A' && *cursor <= 'Z') ||
+                          (*cursor >= '0' && *cursor <= '9') ||
+                          *cursor == '_' || *cursor == '-' || *cursor == '.')) return 0;
+            }
+            else return 0;
+        }
+        if (next < 0 || !fields || !dluma_json_object_end(reader)) return 0;
+        ++manifest->news_count;
+    }
+    return next == 0 && dluma_json_array_end(reader);
+}
+
+static int dluma_custom_menu_parse_news(
+    DlumaJsonReader *reader, DlumaCustomMainMenuManifest *manifest)
+{
+    unsigned int fields = 0;
+    int first = 1;
+    int next;
+    if (!dluma_json_object_begin(reader)) return 0;
+    while ((next = dluma_json_object_next(reader, &first)) > 0)
+    {
+        char key[32];
+        if (!dluma_custom_menu_read_key(reader, key, sizeof(key))) return 0;
+        if (dluma_custom_menu_equal(key, "entries"))
+        {
+            if (!dluma_custom_menu_take_unique(&fields, 1U) ||
+                !dluma_custom_menu_parse_news_entries(reader, manifest)) return 0;
+        }
+        else if (dluma_custom_menu_equal(key, "overrideBaseMessages"))
+        {
+            int value;
+            if (!dluma_custom_menu_take_unique(&fields, 2U) ||
+                !dluma_json_boolean(reader, &value)) return 0;
+            manifest->override_base_news = (unsigned char)value;
+        }
+        else return 0;
+    }
+    return next == 0 && (fields & 1U) && dluma_json_object_end(reader);
+}
+
 static int dluma_custom_menu_has_nul_escape(
     const unsigned char *bytes, unsigned int size)
 {
@@ -1161,11 +1239,21 @@ int dluma_custom_main_menu_manifest_parse(
                     diagnostic_capacity))
                 goto parse_failed;
         }
+        else if (dluma_custom_menu_equal(key, "news"))
+        {
+            if (!dluma_custom_menu_take_unique(&fields, 128U) ||
+                !dluma_custom_menu_parse_news(&reader, manifest))
+            {
+                dluma_custom_menu_diagnostic(diagnostic, diagnostic_capacity,
+                                             "custom_menu_news_invalid");
+                return 0;
+            }
+        }
         else
             goto parse_failed;
     }
     if (!dluma_json_object_end(&reader) || !dluma_json_finished(&reader) ||
-        (fields & 47U) != 47U || (fields & ~127U) != 0U)
+        (fields & 47U) != 47U)
         goto parse_failed;
     if (!dluma_custom_main_menu_id_valid(manifest->id))
     {

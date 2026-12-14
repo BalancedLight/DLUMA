@@ -483,3 +483,6 @@ String("DLUMA_Nightly_Ok", "閉じる")
 String("DLUMA_Nightly_UpdateBody", "ゲーム終了後に利用可能なナイトリービルドをインストールしますか？ コミット: ")
 String("DLUMA_Nightly_RestoreBody", "ゲーム終了後に以前のビルドを復元しますか？")
 String("DLUMA_Nightly_ErrorBody", "更新の確認または開始に失敗しました。もう一度お試しください。")
+
+String("DLUMA_Crash_Open_Log_Folder", "ログフォルダーを開く")
+String("DLUMA_Crash_Open_Dump_Folder", "ダンプフォルダーを開く")

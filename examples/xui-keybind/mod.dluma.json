@@ -1,0 +1,23 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.xui.keybind",
+  "name": "XUI Keybind Test",
+  "version": "1.0.0",
+  "description": "Switch between two HUD elements with a configurable key.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "global",
+  "entry": "main.lua",
+  "hosts": [
+    "player"
+  ],
+  "access": [
+    "ui.overlay",
+    "configuration.read"
+  ],
+  "configuration": {
+    "schema": "config.dluma.json"
+  },
+  "load_priority": 0
+}

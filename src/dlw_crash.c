@@ -2,6 +2,7 @@
 #include "dlw_editor_animation_bridge.h"
 #include "dlw_editor_exit_observer.h"
 #include "dlw_crash_core.h"
+#include "dlw_crash_dialog.h"
 #include "dlw_loader_symbols.h"
 #include "dlw_log.h"
 #include "dlw_native_mods.h"
@@ -243,6 +244,8 @@ typedef struct DlumaCrashText {
     WCHAR module_label[64];
     WCHAR address_label[64];
     WCHAR dump_label[96];
+    WCHAR open_log_label[96];
+    WCHAR open_dump_label[96];
     WCHAR report_label[96];
     WCHAR dump_note[DLUMA_CRASH_BODY_CAPACITY];
     WCHAR titles[DLUMA_CRASH_TITLE_COUNT][DLUMA_CRASH_TITLE_CAPACITY];
@@ -420,6 +423,12 @@ static void dluma_crash_defaults(DlumaCrashText* text_state)
     dluma_wstr_copy(text_state->dump_label,
                   DLUMA_ARRAY_COUNT(text_state->dump_label),
                   L"Expected crash-dump folder");
+    dluma_wstr_copy(text_state->open_log_label,
+                  DLUMA_ARRAY_COUNT(text_state->open_log_label),
+                  L"Open Log Folder");
+    dluma_wstr_copy(text_state->open_dump_label,
+                  DLUMA_ARRAY_COUNT(text_state->open_dump_label),
+                  L"Open Dump Folder");
     dluma_wstr_copy(text_state->report_label,
                   DLUMA_ARRAY_COUNT(text_state->report_label),
                   L"Crash info log");
@@ -481,6 +490,14 @@ void dluma_crash_localization_refresh(void)
     dluma_text_get_wide("DLUMA_Crash_Label_DumpFolder", g_dluma_crash.text.dump_label,
                       g_dluma_crash.text.dump_label,
                       DLUMA_ARRAY_COUNT(g_dluma_crash.text.dump_label));
+    dluma_text_get_wide("DLUMA_Crash_Open_Log_Folder",
+                      g_dluma_crash.text.open_log_label,
+                      g_dluma_crash.text.open_log_label,
+                      DLUMA_ARRAY_COUNT(g_dluma_crash.text.open_log_label));
+    dluma_text_get_wide("DLUMA_Crash_Open_Dump_Folder",
+                      g_dluma_crash.text.open_dump_label,
+                      g_dluma_crash.text.open_dump_label,
+                      DLUMA_ARRAY_COUNT(g_dluma_crash.text.open_dump_label));
     dluma_text_get_wide("DLUMA_Crash_Label_InfoLog", g_dluma_crash.text.report_label,
                       g_dluma_crash.text.report_label,
                       DLUMA_ARRAY_COUNT(g_dluma_crash.text.report_label));
@@ -2760,6 +2777,8 @@ static void dluma_crash_show_dialog(
     const DlumaCrashModule* module = 0;
     DlumaCrashCoreModuleClassification classification;
     WCHAR* body = g_dluma_crash.dialog_body;
+    DlumaCrashDialog dialog;
+    BOOL shown = FALSE;
     if (exception_pointers &&
         dluma_is_readable(exception_pointers, sizeof(*exception_pointers)) &&
         exception_pointers->ExceptionRecord &&
@@ -2839,10 +2858,27 @@ static void dluma_crash_show_dialog(
         g_dluma_crash.editor_host
             ? g_dluma_crash.text.editor_note
             : g_dluma_crash.text.dump_note);
-    MessageBoxW(
-        0, body, dluma_crash_pick_title(
-            exception_code, (const void*)(ULONG_PTR)address),
-        MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+    dialog.title = dluma_crash_pick_title(
+        exception_code, (const void*)(ULONG_PTR)address);
+    dialog.heading = g_dluma_crash.editor_host
+        ? g_dluma_crash.text.editor_neutral_title : g_dluma_crash.text.neutral_title;
+    dialog.report = body;
+    dialog.log_label = g_dluma_crash.text.open_log_label;
+    dialog.dump_label = g_dluma_crash.text.open_dump_label;
+    dialog.log_dir = g_dluma_crash.crash_dir;
+    dialog.dump_dir = g_dluma_crash.dump_dir;
+#if defined(_MSC_VER)
+    __try {
+#endif
+        shown = dluma_crash_dialog_show(g_dluma.self_module, &dialog);
+#if defined(_MSC_VER)
+    }
+    __except (1) {
+        shown = FALSE;
+    }
+#endif
+    if (!shown)
+        MessageBoxW(0, body, dialog.title, MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 }
 
 static DWORD dluma_crash_exception_code(

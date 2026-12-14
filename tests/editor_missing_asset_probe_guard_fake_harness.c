@@ -75,6 +75,27 @@ static int test_other_drive_and_traversal_pass(void)
     return 1;
 }
 
+static int test_editing_context_uses_only_qualified_root_dmt_paths(void)
+{
+    CHECK(dluma_editor_missing_asset_probe_candidate_drive(
+        "F:\\asset_a.dmt", "E:\\Workshop\\Mesmerized", 'F') == 'F');
+    CHECK(dluma_editor_missing_asset_probe_candidate_drive(
+        "F:\\asset_a.dmt", 0, 'F') == 'F');
+    CHECK(!dluma_editor_missing_asset_probe_candidate_drive(
+        "asset_a.dmt", "E:\\Workshop\\Mesmerized", 'F'));
+    CHECK(!dluma_editor_missing_asset_probe_candidate_drive(
+        "E:\\asset_a.dmt", "E:\\Workshop\\Mesmerized", 'F'));
+    CHECK(!dluma_editor_missing_asset_probe_candidate_drive(
+        "F:\\data\\asset_a.dmt", "E:\\Workshop\\Mesmerized", 'F'));
+    CHECK(!dluma_editor_missing_asset_probe_candidate_drive(
+        "F:\\*.dmt", "E:\\Workshop\\Mesmerized", 'F'));
+    CHECK(dluma_editor_missing_asset_probe_candidate_drive(
+        "asset_a.dmt", "E:\\", 'F') == 'E');
+    CHECK(dluma_editor_missing_asset_probe_candidate_drive(
+        "E:\\asset_a.dmt", "E:\\", 'F') == 'E');
+    return 1;
+}
+
 int main(void)
 {
     int passed = 0;
@@ -84,7 +105,8 @@ int main(void)
     passed += test_project_and_subdirectory_paths_pass();
     passed += test_non_dmt_and_enumeration_paths_pass();
     passed += test_other_drive_and_traversal_pass();
-    if (passed != 6) return 1;
+    passed += test_editing_context_uses_only_qualified_root_dmt_paths();
+    if (passed != 7) return 1;
     printf("Editor missing-asset probe guard fake cases passed: %d\n", passed);
     return 0;
 }

@@ -101,6 +101,9 @@ __declspec(dllimport) HANDLE WINAPI CreateNamedPipeW(
 __declspec(dllimport) BOOL WINAPI ConnectNamedPipe(
     HANDLE pipe, LPVOID overlapped);
 __declspec(dllimport) BOOL WINAPI DisconnectNamedPipe(HANDLE pipe);
+__declspec(dllimport) BOOL WINAPI PeekNamedPipe(
+    HANDLE pipe, LPVOID buffer, DWORD buffer_size, DWORD* bytes_read,
+    DWORD* total_available, DWORD* bytes_left_in_message);
 
 #ifndef PIPE_REJECT_REMOTE_CLIENTS
 #define PIPE_REJECT_REMOTE_CLIENTS 0x00000008UL
@@ -349,7 +352,7 @@ static int dluma_analysis_bridge_load_key(void)
             DLUMA_ARRAY_COUNT(local_app_data) - 63U)
         return 0;
     dluma_path_join(root, DLUMA_ARRAY_COUNT(root),
-                  local_app_data, L"DLUMAAgentAnalysis");
+                  local_app_data, L"DLWAgentAnalysis");
     dluma_path_join(environment_root, DLUMA_ARRAY_COUNT(environment_root),
                   root, state_id);
     dluma_path_join(protected_root, DLUMA_ARRAY_COUNT(protected_root),
@@ -403,7 +406,7 @@ static HANDLE dluma_analysis_bridge_create_pipe(void)
         return INVALID_HANDLE_VALUE;
     dluma_wstr_copy(g_dluma_analysis_bridge.pipe_name,
                   DLUMA_ARRAY_COUNT(g_dluma_analysis_bridge.pipe_name),
-                  L"\\\\.\\pipe\\DLUMA.Analysis.v1.");
+                  L"\\\\.\\pipe\\DLW.Analysis.v1.");
     dluma_wstr_append(g_dluma_analysis_bridge.pipe_name,
                     DLUMA_ARRAY_COUNT(g_dluma_analysis_bridge.pipe_name), pid_wide);
 
@@ -926,7 +929,17 @@ static DWORD WINAPI dluma_analysis_bridge_worker(LPVOID context)
             }
         }
         if (connected) {
-            (void)dluma_analysis_bridge_handle_client(pipe);
+            if (dluma_analysis_bridge_handle_client(pipe)) {
+                /* Disconnect would discard unread reply bytes and invalidate
+                 * the client's post-reply server identity check. The client
+                 * closes after verification. Bound the wait for stalled peers. */
+                ULONGLONG started = GetTickCount64();
+                while (GetTickCount64() - started < DLUMA_ANALYSIS_BRIDGE_IO_DEADLINE_MS &&
+                       PeekNamedPipe(pipe, 0, 0, 0, 0, 0) &&
+                       WaitForSingleObject(g_dluma_analysis_bridge.stop_event, 2) ==
+                           WAIT_TIMEOUT) {
+                }
+            }
             DisconnectNamedPipe(pipe);
         }
     }

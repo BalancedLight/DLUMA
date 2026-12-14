@@ -4,7 +4,7 @@ These XUI sources are compiled into the DLUMA content pack.
 
 - `DLUMA_Main_PC_workshop.xui` adds the Mods entry to the main menu and contains the first-launch confirmation and new-mod notification.
 - `MenuDLUMAMods.xui` displays installed mods. Its shared enable dialog keeps the title and actions visible while long metadata, warnings, and permissions scroll inside a clipped body.
-- `DLUMA_MenuOptions.xui` adds Loader Settings to the game's Options menu.
+- `DLUMA_MenuOptions.xui` and `DLUMA_MenuOptionsInGame.xui` place DLUMA settings inside Options in the frontend and during play. The pause menu's separate Mods entry opens the mod list.
 - `MenuDLUMALoaderSettings.xui` provides setting categories, editable values, contextual descriptions, and the project-reset confirmation.
 - `MenuDLUMAModConfig.xui` displays configuration supplied by a mod.
 - `MenuDLUMAModDetails.xui` displays complete mod metadata, identifiers, and approval information.

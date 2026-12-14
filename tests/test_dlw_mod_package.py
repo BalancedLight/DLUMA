@@ -327,3 +327,28 @@ def test_lock_manifest_hash_matches_exact_bytes(tmp_path):
         (mod_dir / "mod.dluma.json").read_bytes()
     ).hexdigest().upper()
     assert (mod_dir / LOCK_NAME).read_bytes() == canonical_lock_bytes(lock)
+
+
+@pytest.mark.parametrize(
+    "language, scope, required, accepted",
+    [
+        ("native", "project", True, True),
+        ("native", "map", True, True),
+        ("lua", "project", True, False),
+        ("native", "global", True, False),
+        ("native", "project", "true", False),
+        ("native", "global", False, True),
+    ],
+)
+def test_required_player_native_mod_manifest(tmp_path, language, scope, required, accepted):
+    package = create_mod(tmp_path, language=language, scope=scope)
+    path = package / "mod.dluma.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["required"] = required
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    if accepted:
+        assert validate_manifest(package)[0]["required"] is required
+        assert write_lock(package) == validate_lock(package)
+    else:
+        with pytest.raises(PackageError, match="required"):
+            validate_manifest(package)

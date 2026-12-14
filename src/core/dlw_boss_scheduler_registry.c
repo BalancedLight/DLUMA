@@ -12,6 +12,18 @@ static DlumaBossSchedulerSlot *dluma_br_find(DlumaBossSchedulerRegistry *r, uint
 
 DlumaBossSchedulerResult dluma_boss_registry_start(DlumaBossSchedulerRegistry *r, uint64_t owner, uint64_t now, uint32_t random, uint64_t *token)
 {
+    const DlumaBossCadence cadence = {
+        DLUMA_BOSS_DEFAULT_DELAY_MIN_MS, DLUMA_BOSS_DEFAULT_DELAY_MAX_MS
+    };
+    if (random > cadence.max_ms - cadence.min_ms) {
+        if (token) *token = 0;
+        return DLUMA_BS_INVALID;
+    }
+    return dluma_boss_registry_start_cadenced(r, owner, now, cadence, random, token);
+}
+
+DlumaBossSchedulerResult dluma_boss_registry_start_cadenced(DlumaBossSchedulerRegistry *r, uint64_t owner, uint64_t now, DlumaBossCadence cadence, uint32_t random, uint64_t *token)
+{
     unsigned i;
     DlumaBossSchedulerSlot *free_slot = NULL;
     uint64_t inner = 0;
@@ -24,7 +36,7 @@ DlumaBossSchedulerResult dluma_boss_registry_start(DlumaBossSchedulerRegistry *r
     }
     if (!free_slot) return DLUMA_BS_BUSY;
     if (r->next_token == UINT64_MAX) return DLUMA_BS_EXHAUSTED;
-    result = dluma_boss_scheduler_start(&free_slot->scheduler, now, random, &inner);
+    result = dluma_boss_scheduler_start_cadenced(&free_slot->scheduler, now, cadence, random, &inner);
     if (result != DLUMA_BS_OK) return result;
     free_slot->owner_key = owner;
     free_slot->inner_token = inner;

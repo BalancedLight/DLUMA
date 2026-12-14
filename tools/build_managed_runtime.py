@@ -53,6 +53,8 @@ EDITOR_WIKI_ARTIFACTS = (
 EDITOR_THEME_ARTIFACTS = (
     "dluma_editor_theme_system.dll",
     "Dluma.EditorTheme.Framework.dll",
+    "0Harmony.dll",
+    "Harmony-LICENSE.txt",
 )
 EDITOR_GIT_ARTIFACTS = (
     "Dluma.EditorGit.exe",

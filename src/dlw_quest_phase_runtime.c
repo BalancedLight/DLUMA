@@ -158,7 +158,8 @@ static int dluma_quest_parse_sidecar_header(
     return dluma_json_object_end(&reader) && dluma_json_finished(&reader) &&
         (fields & 31U) == 31U && header->bindings_present &&
         dluma_stricmp(header->schema, "dluma.quest_phase_bindings.v1") == 0 &&
-        dluma_stricmp(header->generated_by, "dluma") == 0;
+        (dluma_stricmp(header->generated_by, "dluma") == 0 ||
+         dluma_stricmp(header->generated_by, "dl-universal-loader") == 0);
 }
 
 static int dluma_quest_read_locked(
@@ -568,8 +569,8 @@ static int dluma_quest_parse_sidecar_full(
         *count > initial_count &&
         dluma_quest_text_equal(
             header->schema, "dluma.quest_phase_bindings.v1") &&
-        dluma_quest_text_equal(
-            header->generated_by, "dluma");
+        (dluma_quest_text_equal(header->generated_by, "dluma") ||
+         dluma_quest_text_equal(header->generated_by, "dl-universal-loader"));
 }
 
 static int dluma_quest_inventory_one(
@@ -814,6 +815,40 @@ static int dluma_quest_load_bindings_one(
         dluma_stricmp(header.output_sha256,
                     verified.compiled_xml_sha256) != 0)
         goto done;
+    {
+        WCHAR verified_output[DLUMA_MAX_WPATH];
+        WCHAR verified_source[DLUMA_MAX_WPATH];
+        WCHAR verified_sidecar[DLUMA_MAX_WPATH];
+        unsigned int index;
+        size_t path_size;
+        size_t suffix_size = wcslen(L".dlumaq.json");
+        if (!dluma_utf8_to_wide(verified.canonical_path_utf8, verified_output,
+                                DLUMA_ARRAY_COUNT(verified_output)) ||
+            !dluma_utf8_to_wide(verified.canonical_path_utf8, verified_sidecar,
+                                DLUMA_ARRAY_COUNT(verified_sidecar)) ||
+            !dluma_utf8_to_wide(header.source_path, verified_source,
+                                DLUMA_ARRAY_COUNT(verified_source))) goto done;
+        path_size = wcslen(verified_output);
+        if (path_size <= suffix_size ||
+            !dluma_quest_wends_icase(verified_output, L".dlumaq.json") ||
+            path_size - suffix_size + wcslen(L".xml") + 1U > DLUMA_ARRAY_COUNT(verified_output)) goto done;
+        verified_output[path_size - suffix_size] = 0;
+        dluma_wstr_append(verified_output, DLUMA_ARRAY_COUNT(verified_output), L".xml");
+        for (index = initial_count; index < *count; ++index) {
+            dluma_wstr_copy(bindings[index].output_path,
+                            DLUMA_ARRAY_COUNT(bindings[index].output_path), verified_output);
+            dluma_str_copy(bindings[index].output_sha256,
+                           DLUMA_ARRAY_COUNT(bindings[index].output_sha256), header.output_sha256);
+            dluma_wstr_copy(bindings[index].sidecar_path,
+                            DLUMA_ARRAY_COUNT(bindings[index].sidecar_path), verified_sidecar);
+            dluma_str_copy(bindings[index].sidecar_sha256,
+                           DLUMA_ARRAY_COUNT(bindings[index].sidecar_sha256), sidecar_sha);
+            dluma_wstr_copy(bindings[index].source_path,
+                            DLUMA_ARRAY_COUNT(bindings[index].source_path), verified_source);
+            dluma_str_copy(bindings[index].source_sha256,
+                           DLUMA_ARRAY_COUNT(bindings[index].source_sha256), header.source_sha256);
+        }
+    }
     result = 1;
 done:
     if (!result) {

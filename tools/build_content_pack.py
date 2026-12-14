@@ -20,6 +20,7 @@ from validate_localization import SUPPORTED as LOCALE_CODES, validate as validat
 from generate_nightly_popup import validate as validate_nightly_popup
 
 SOURCES = (
+    (ROOT / 'PakAssets/Audio/DLUMAMusicPhases.def', 'data/dlumamusicphases.def'),
     (ROOT / 'PakAssets/Animations/dluma_thriller_ee.rpack', 'Anims/dluma_thriller_ee.rpack'),
     (ROOT / 'PakAssets/Animations/dluma_menu_animations.scr', 'data/characters/animations/animscripts/dluma_menu_animations.scr'),
     (ROOT / 'PakAssets/XUI/DLUMA_Main_PC_workshop.xui', 'data/menu/scr/DLM_Main_PC_workshop.xui'),
@@ -31,6 +32,7 @@ SOURCES = (
     (ROOT / 'PakAssets/XUI/MenuDLUMAModConfig.xui', 'data/menu/scr/MenuDLUMAModConfig.xui'),
     (ROOT / 'PakAssets/XUI/MenuDLUMACustomMainMenu.xui', 'data/menu/scr/MenuDLUMACustomMainMenu.xui'),
     (ROOT / 'PakAssets/XUI/DLUMA_MenuOptions.xui', 'data/menu/scr/MenuOptions.xui'),
+    (ROOT / 'PakAssets/XUI/DLUMA_MenuOptionsInGame.xui', 'data/menu/scr/MenuOptionsInGame.xui'),
     (ROOT / 'PakAssets/XUI/MenuDLUMALoaderSettings.xui', 'data/menu/scr/MenuDLUMALoaderSettings.xui'),
     (ROOT / 'PakAssets/XUI/MenuDLUMAValueEditor.xui', 'data/menu/scr/MenuDLUMAValueEditor.xui'),
     (ROOT / 'PakAssets/XUI/DLUMA_SteamWorkshop.xui', 'data/menu/scr/DLM_SteamWorkshop.xui'),

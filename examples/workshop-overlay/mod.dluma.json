@@ -1,0 +1,38 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.workshop.overlay",
+  "name": "Workshop HUD Overlay Example",
+  "version": "1.0.0",
+  "description": "Show, play or hide one authored HUD leaf from Workshop quest phases.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": [
+    "player"
+  ],
+  "access": [
+    "ui.overlay",
+    "quest.phase.handle"
+  ],
+  "load_priority": 0,
+  "quest_phase_handlers": [
+    {
+      "id": "show-static",
+      "description": "Show the authored overlay without starting playback."
+    },
+    {
+      "id": "play",
+      "description": "Show the overlay and start its authored named frame."
+    },
+    {
+      "id": "hide",
+      "description": "Set this mod\u2019s overlay visibility rule to hidden."
+    },
+    {
+      "id": "release",
+      "description": "Remove this mod\u2019s overlay visibility rule."
+    }
+  ]
+}

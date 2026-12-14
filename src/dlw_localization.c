@@ -1,6 +1,7 @@
 #include "dlw_common.h"
 #include "dlw_localization.h"
 #include "dlw_internal_hook_attestation.h"
+#include <string.h>
 
 /* DevTools engine_x64_rwdi.dll, timestamp 0x623395D0, image size 0xE8D000.
  *
@@ -80,7 +81,7 @@ static unsigned char __fastcall dluma_localized_from_file_hook(
 static int dluma_localization_apply_catalogs(const char *reason,
                                             int publish_generation);
 static int dluma_localization_lookup_text(const char *key, char *out,
-                                        unsigned int capacity);
+                                        unsigned int capacity, int menu_news);
 static int dluma_localization_copy_text(const char *key, char *out,
                                       unsigned int capacity);
 
@@ -363,7 +364,7 @@ static int dluma_localization_load_catalog(
 
 static int dluma_localization_build_lookup_token(
     const char *key, DlumaLocalizationTtlWideString *token,
-    WCHAR *storage, unsigned int capacity)
+    WCHAR *storage, unsigned int capacity, int menu_news)
 {
     static const char prefix[] = "DLUMA_";
     const unsigned int prefix_length = (unsigned int)sizeof(prefix) - 1U;
@@ -371,9 +372,9 @@ static int dluma_localization_build_lookup_token(
     if (!key || !token || !storage ||
         capacity < prefix_length + 4U)
         return 0;
-    for (length = 0; length < prefix_length; ++length)
-        if (key[length] != prefix[length])
-            return 0;
+    if (!menu_news)
+        for (length = 0; length < prefix_length; ++length)
+            if (key[length] != prefix[length]) return 0;
     length = 0;
     storage[0] = L'&';
     while (key[length]) {
@@ -384,7 +385,7 @@ static int dluma_localization_build_lookup_token(
         storage[length + 1U] = (WCHAR)c;
         ++length;
     }
-    if (length <= prefix_length)
+    if (length == 0 || (!menu_news && length <= prefix_length))
         return 0;
     storage[length + 1U] = L'&';
     storage[length + 2U] = 0;
@@ -444,7 +445,7 @@ static int dluma_localization_verify_sentinel(void)
     char text[128];
     text[0] = 0;
     if (!dluma_localization_lookup_text(
-            "DLUMA_Menu_Mods", text, DLUMA_ARRAY_COUNT(text))) {
+            "DLUMA_Menu_Mods", text, DLUMA_ARRAY_COUNT(text), 0)) {
         dluma_log_pair("ERROR", "localization_lookup_failed",
                      "DLUMA_Menu_Mods");
         g_dluma_localization.catalog_verified = 0;
@@ -627,7 +628,7 @@ void dluma_localization_game_thread_tick(void)
 }
 
 static int dluma_localization_lookup_text(const char *key, char *out,
-                                        unsigned int capacity)
+                                        unsigned int capacity, int menu_news)
 {
     WCHAR token_storage[DLUMA_LOCALIZATION_LOOKUP_TOKEN_CAPACITY];
     DlumaLocalizationTtlWideString key_token;
@@ -638,7 +639,7 @@ static int dluma_localization_lookup_text(const char *key, char *out,
     out[0] = 0;
     if (!dluma_localization_build_lookup_token(
             key, &key_token, token_storage,
-            DLUMA_ARRAY_COUNT(token_storage)))
+            DLUMA_ARRAY_COUNT(token_storage), menu_news))
         return 0;
     value.data = 0;
     value.size = 0;
@@ -655,6 +656,7 @@ static int dluma_localization_lookup_text(const char *key, char *out,
         return 0;
     }
     g_dluma_localization.engine_free((void *)value.data);
+    if (menu_news && strlen(utf8) >= capacity) return 0;
     dluma_str_copy(out, capacity, utf8);
     return 1;
 }
@@ -662,9 +664,15 @@ static int dluma_localization_lookup_text(const char *key, char *out,
 static int dluma_localization_copy_text(const char *key, char *out,
                                       unsigned int capacity)
 {
-    if (!dluma_localization_lookup_text(key, out, capacity))
+    if (!dluma_localization_lookup_text(key, out, capacity, 0))
         return 0;
     return !dluma_localization_value_is_unresolved(key, out);
+}
+
+int dluma_localization_menu_news_lookup(const char *key, char *out, unsigned int capacity)
+{
+    return dluma_localization_lookup_text(key, out, capacity, 1) &&
+           !dluma_localization_value_is_unresolved(key, out);
 }
 
 int dluma_text_get_utf8(const char *key, const char *english_fallback,

@@ -1,0 +1,20 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.watch.player.alive",
+  "name": "Observed Player Alive State",
+  "version": "1.0.0",
+  "description": "Log changes between consecutive valid player alive samples.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": [
+    "player"
+  ],
+  "access": [
+    "game.read",
+    "player.read"
+  ],
+  "load_priority": 0
+}

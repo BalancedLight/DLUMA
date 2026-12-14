@@ -39,11 +39,12 @@ bool NativeDocumentFrame(void** level,std::uintptr_t* manager)noexcept
 }
 bool NativeDocumentEnabled()noexcept
 {
-#if defined(DLUMA_PRIVATE_XUI_DOCUMENT_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DOCUMENT_DIAGNOSTIC
-    WCHAR value[4]={};return g_dluma.config.developer_mode&&GetEnvironmentVariableW(L"DLUMA_XUI_DOCUMENT_DIAGNOSTIC",value,4)==1&&value[0]==L'1';
-#else
-    return false;
-#endif
+    /* Request the existing cold observer for supported Player hosts. This is
+     * policy, not native readiness: initialization still verifies all three
+     * exact module hashes and routes, and each transaction requires the normal
+     * frame, live manager generation, source pins and recovery protocol. */
+    const auto host=dluma_dual_host_runtime_kind();
+    return host==DLUMA_HOST_PLAYER_STANDALONE||host==DLUMA_HOST_PLAYER_EDITOR_PLAYTEST;
 }
 bool NativeXuiObservationRequested()noexcept
 {
@@ -143,25 +144,45 @@ bool DocumentHud(std::uintptr_t* hud)noexcept
     if(!ReadBytes(*hud,&vt,8))return DocumentDiagnosticFailure(112,UINT32_MAX,*hud);
     return vt==g_context.gamedll_base+0x15BD918||DocumentDiagnosticFailure(113,UINT32_MAX,vt,g_context.gamedll_base+0x15BD918);
 }
-bool DocumentLocations(DlumaXuiDocumentSnapshot* snapshot,bool validate,const XuiDocumentInvocation* scope)noexcept
+bool DocumentLocations(DlumaXuiDocumentSnapshot* snapshot,bool validate,const XuiDocumentInvocation* scope,
+    const DlumaXuiDocumentSnapshot* previous=nullptr,bool* missing=nullptr)noexcept
 {
     std::uintptr_t values=0;std::uint32_t count=0;
     if(!snapshot||!ReadBytes(g_context.gamedll_base+0x1DF5E50,&values,8)||
        !ReadBytes(g_context.gamedll_base+0x1DF5E58,&count,4))return DocumentDiagnosticFailure(150);
-    if(count>4096||(count&&!values))return DocumentDiagnosticFailure(151,count,values);
+    if(count>DLUMA_XUI_LOCATION_LIMIT||(count&&!values))return DocumentDiagnosticFailure(151,count,values);
+    if(!validate){snapshot->required_location_count=0;std::memset(snapshot->location_bound,0,sizeof(snapshot->location_bound));}
     std::uint64_t hash=1469598103934665603ULL;
     for(std::uint32_t i=0;i<count;++i){std::uintptr_t location=0,receiver=0;
         if(!ReadBytes(values+8ULL*i,&location,8)||!location||!ReadBytes(location+16,&receiver,8))return DocumentDiagnosticFailure(152,i,location);
         hash^=location;hash*=1099511628211ULL;
-        if(!validate){if(receiver)snapshot->location_bound[i/64]|=1ULL<<(i%64);}
+        if(!validate){
+            const bool required=receiver||(previous&&std::binary_search(previous->required_locations,
+                previous->required_locations+previous->required_location_count,location));
+            if(required){snapshot->location_bound[i/64]|=1ULL<<(i%64);
+                snapshot->required_locations[snapshot->required_location_count++]=location;}
+        }
         else if(snapshot->location_bound[i/64]&(1ULL<<(i%64))){
             DlumaXuiReceiverObservation seen={};
+            if(!receiver&&missing){*missing=true;continue;}
             if(!receiver||!scope||!dluma_xui_observe_borrowed_receiver(reinterpret_cast<void*>(receiver),scope->level,
                 reinterpret_cast<void*>(scope->manager),0,&seen)||seen.manager_generation!=scope->manager_generation)return DocumentDiagnosticFailure(153,i,receiver,scope?scope->manager:0);
         }
     }
     if(validate)return (snapshot->location_count==count&&snapshot->location_identity==hash)||DocumentDiagnosticFailure(154,count,hash,snapshot->location_identity);
+    std::sort(snapshot->required_locations,snapshot->required_locations+snapshot->required_location_count);
     snapshot->location_count=count;snapshot->location_identity=hash;return true;
+}
+bool NativeDocumentPrepareRestore(const DlumaXuiDocumentIdentity* identity,DlumaXuiDocumentSnapshot* snapshot)noexcept
+{
+    if(!snapshot||!NativeDocumentCurrent(identity))return false;
+    DlumaXuiDocumentSnapshot next=*snapshot;
+    if(!DocumentLocations(&next,false,nullptr,snapshot)||!NativeDocumentCurrent(identity))return false;
+    if(next.location_identity!=snapshot->location_identity||next.location_count!=snapshot->location_count){
+        dluma_log_u64("INFO","xui_document_restore_previous_locations",snapshot->location_count);
+        dluma_log_u64("INFO","xui_document_restore_current_locations",next.location_count);
+    }
+    *snapshot=next;return true;
 }
 bool NativeDocumentSnapshot(DlumaXuiDocumentSnapshot* snapshot)noexcept
 {
@@ -218,9 +239,36 @@ void DocumentObserveInput(const xui_content::Input& input,unsigned stage,void* n
     ++scope->complete_inputs;
     if(input.bytes==scope->source->bytes&&!std::memcmp(input.sha256,scope->source->sha256,32))++scope->observed;
 }
+// Diagnostic only: recognize the pause basename without changing accepted source paths.
+bool PauseDiagnosticName(const char* name)noexcept {
+    if(!name)return false;const char* leaf=name;
+    for(const char* p=name;*p;++p)if(*p=='/'||*p=='\\')leaf=p+1;
+    return !dluma_stricmp(leaf,"MenuInGame.xui")||!dluma_stricmp(leaf,"MenuOptionsInGame.xui");
+}
+void PauseDiagnosticRoute(const void* path,unsigned route)noexcept {
+    DocumentString name={};char copy[512]={};
+    if(!ReadBytes(reinterpret_cast<std::uintptr_t>(path),&name,sizeof(name))||!name.data||!name.size||name.size>=sizeof(copy)||
+       !ReadBytes(reinterpret_cast<std::uintptr_t>(name.data),copy,name.size)||!PauseDiagnosticName(copy))return;
+    static volatile LONG emitted[4]={};
+    const char* leaf=copy;for(const char* p=copy;*p;++p)if(*p=='/'||*p=='\\')leaf=p+1;
+    const unsigned slot=route+(!dluma_stricmp(leaf,"MenuOptionsInGame.xui")?2U:0U);
+    if(route<2&&dluma_atomic_compare_exchange(&emitted[slot],1,0)==0){
+        dluma_log_pair("INFO","pause_registration_route",route?"xml":"compiled_attempt");
+        dluma_log_pair("INFO","pause_registration_input",copy);
+    }
+}
+void PauseDiagnosticCompiled(void* manager,int screen)noexcept {
+    const auto base=reinterpret_cast<std::uintptr_t>(manager);std::uintptr_t entries=0;std::uint32_t count=0;
+    if(!ReadBytes(base+200,&entries,8)||!ReadBytes(base+208,&count,4)||count>4096||!entries||entries>UINTPTR_MAX-80ULL*count)return;
+    for(std::uint32_t i=0;i<count;++i){int id=-1;const auto entry=entries+80ULL*i;
+        if(!ReadBytes(entry+48,&id,4))return;
+        if(id==screen){PauseDiagnosticRoute(reinterpret_cast<const void*>(entry+8),0);return;}
+    }
+}
 std::uintptr_t __fastcall HookXuiCompiledAttempt(void* manager,int screen)noexcept
 {
     ActiveHookCall call(g_xui_compiled_attempt_status);auto* scope=g_xui_document_invocation;
+    PauseDiagnosticCompiled(manager,screen);
     if(scope&&scope->manager==reinterpret_cast<std::uintptr_t>(manager)){
         // The file registry retains earlier HUD.xui IDs after native reload.
         // Match THIS attempted registration's file key, not a first-name lookup.
@@ -243,7 +291,13 @@ bool CallNativeDocumentReload(void* level)noexcept
     __try{reinterpret_cast<void(__fastcall*)(void*)>(g_context.gamedll_base+0x3FCEF0)(level);return true;}
     __except(1){return false;}
 }
-bool NativeDocumentRebuildBody(const DlumaXuiDocumentIdentity* identity,const DlumaXuiDocumentSource* source,const DlumaXuiDocumentSnapshot* before,bool* reserved,bool* texture_reserved,bool* entered)noexcept
+// Only comparison keys survive between serialized game frames.
+struct DocumentLocationWait {
+    uint64_t token, instance, serial;
+    uintptr_t source, root;
+};
+DocumentLocationWait g_location_wait={};
+bool NativeDocumentRebuildBody(const DlumaXuiDocumentIdentity* identity,const DlumaXuiDocumentSource* source,const DlumaXuiDocumentSnapshot* before,bool* reserved,bool* texture_reserved,bool* entered,bool poll_only,bool* waiting)noexcept
 {
     if(!identity||!source||!before||!source->handle||g_xui_document_invocation||!NativeDocumentCurrent(identity))return DocumentDiagnosticFailure(200);
     XuiDocumentInvocation scope={};std::uintptr_t hud=0;
@@ -271,33 +325,36 @@ bool NativeDocumentRebuildBody(const DlumaXuiDocumentIdentity* identity,const Dl
         std::memcpy(scope.hud_name,scope.owner_names[i],sizeof(scope.hud_name));break;
     }
     if(!scope.hud_name[0])return DocumentDiagnosticFailure(208);
-    if(!dluma_texture_native_begin_document_reload())return DocumentDiagnosticFailure(205);
-    *texture_reserved=true;
-    if(!dluma_hud_visibility_backend_begin_document_reload())return DocumentDiagnosticFailure(206);
-    *reserved=true;
-    g_xui_document_invocation=&scope;
-    *entered=true;
-    const bool returned=CallNativeDocumentReload(scope.level);
-    g_xui_document_invocation=nullptr;
-    void* current_level=nullptr;std::uintptr_t current_manager=0;
-    if(!returned)return DocumentDiagnosticFailure(210);
-    if(scope.invalid||scope.selected!=1||!scope.observed){
-        if(NativeDocumentEnabled()){
-            dluma_log_u64("WARN","xui_document_input_count",scope.input_count);
-            dluma_log_u64("WARN","xui_document_complete_inputs",scope.complete_inputs);
-            dluma_log_u64("WARN","xui_document_first_input_bytes",scope.first_input_bytes);
-            dluma_log_u64("WARN","xui_document_expected_input_bytes",scope.source->bytes);
-            dluma_log_pair("WARN","xui_document_first_input_path",scope.first_input_path);
-            dluma_log_pair("WARN","xui_document_expected_input_path",scope.source->path);
-            dluma_log_u64("WARN","xui_document_content_lost",g_xui_content_owner.lost.load()?1U:0U);
-            dluma_log_u64("WARN","xui_document_first_input_stage",scope.first_input_stage);
-            dluma_log_u64("WARN","xui_document_first_input_file",scope.first_input_file);
-            dluma_log_u64("WARN","xui_document_first_input_vtable",scope.first_input_vtable);
-            dluma_log_u64("WARN","xui_document_file_ledger_failure",dluma_atomic_compare_exchange(&g_native_file_bridge.ledger.failure,0,0));
-            dluma_log_u64("WARN","xui_document_filesystem_base",g_context.filesystem_base);
+    if(!poll_only){
+        g_location_wait={};
+        if(!dluma_texture_native_begin_document_reload())return DocumentDiagnosticFailure(205);
+        *texture_reserved=true;
+        if(!dluma_hud_visibility_backend_begin_document_reload())return DocumentDiagnosticFailure(206);
+        *reserved=true;
+        g_xui_document_invocation=&scope;
+        *entered=true;
+        const bool returned=CallNativeDocumentReload(scope.level);
+        g_xui_document_invocation=nullptr;
+        if(!returned)return DocumentDiagnosticFailure(210);
+        if(scope.invalid||scope.selected!=1||!scope.observed){
+            if(NativeDocumentEnabled()){
+                dluma_log_u64("WARN","xui_document_input_count",scope.input_count);
+                dluma_log_u64("WARN","xui_document_complete_inputs",scope.complete_inputs);
+                dluma_log_u64("WARN","xui_document_first_input_bytes",scope.first_input_bytes);
+                dluma_log_u64("WARN","xui_document_expected_input_bytes",scope.source->bytes);
+                dluma_log_pair("WARN","xui_document_first_input_path",scope.first_input_path);
+                dluma_log_pair("WARN","xui_document_expected_input_path",scope.source->path);
+                dluma_log_u64("WARN","xui_document_content_lost",g_xui_content_owner.lost.load()?1U:0U);
+                dluma_log_u64("WARN","xui_document_first_input_stage",scope.first_input_stage);
+                dluma_log_u64("WARN","xui_document_first_input_file",scope.first_input_file);
+                dluma_log_u64("WARN","xui_document_first_input_vtable",scope.first_input_vtable);
+                dluma_log_u64("WARN","xui_document_file_ledger_failure",dluma_atomic_compare_exchange(&g_native_file_bridge.ledger.failure,0,0));
+                dluma_log_u64("WARN","xui_document_filesystem_base",g_context.filesystem_base);
+            }
+            return DocumentDiagnosticFailure(211,scope.selected,scope.observed,scope.invalid?1U:0U);
         }
-        return DocumentDiagnosticFailure(211,scope.selected,scope.observed,scope.invalid?1U:0U);
-    }
+    } else if(g_location_wait.token!=identity->token || g_location_wait.source!=source->handle)return false;
+    void* current_level=nullptr;std::uintptr_t current_manager=0;
     if(!NativeDocumentCurrent(identity)||!NativeDocumentFrame(&current_level,&current_manager))return DocumentDiagnosticFailure(212);
     if(current_level!=scope.level||current_manager!=scope.manager)return DocumentDiagnosticFailure(213,UINT32_MAX,current_manager,scope.manager);
     if(!DocumentHud(&hud))return false;
@@ -329,15 +386,30 @@ bool NativeDocumentRebuildBody(const DlumaXuiDocumentIdentity* identity,const Dl
        !ReadBytes(reinterpret_cast<std::uintptr_t>(script(root_owner)),&name,sizeof(name))||!name.data||
        name.size>=sizeof(name_bytes)||!ReadBytes(reinterpret_cast<std::uintptr_t>(name.data),name_bytes,name.size)||
        (dluma_stricmp(name_bytes,"HUD.xui")&&dluma_stricmp(name_bytes,"HUD")))return DocumentDiagnosticFailure(214,static_cast<unsigned>(scope.screen),reinterpret_cast<std::uintptr_t>(root_owner),reinterpret_cast<std::uintptr_t>(root));
-    DlumaXuiDocumentSnapshot locations=*before;return DocumentLocations(&locations,true,&scope);
+    DlumaXuiDocumentSnapshot locations=*before;
+    bool missing=false;
+    if(!DocumentLocations(&locations,true,&scope,nullptr,&missing))return false;
+    if(poll_only||missing){
+        DlumaXuiReceiverObservation seen={};
+        if(!dluma_xui_observe_borrowed_receiver(root,scope.level,reinterpret_cast<void*>(scope.manager),
+            poll_only?g_location_wait.instance:0,&seen)||!seen.instance_generation||!seen.load_serial||
+            seen.manager_generation!=scope.manager_generation)return false;
+        if(poll_only&&(g_location_wait.root!=reinterpret_cast<uintptr_t>(root)||g_location_wait.serial!=seen.load_serial))return false;
+        if(!poll_only){
+            g_location_wait={identity->token,seen.instance_generation,seen.load_serial,source->handle,reinterpret_cast<uintptr_t>(root)};
+            dluma_log_u64("INFO","xui_document_waiting_for_location",identity->token);
+        }else if(!missing)dluma_log_u64("INFO","xui_document_location_rebound",identity->token);
+    }
+    *waiting=missing;
+    return !missing;
 }
-DlumaXuiDocumentRebuildResult NativeDocumentRebuild(const DlumaXuiDocumentIdentity* identity,const DlumaXuiDocumentSource* source,const DlumaXuiDocumentSnapshot* before)noexcept
+DlumaXuiDocumentRebuildResult NativeDocumentRebuild(const DlumaXuiDocumentIdentity* identity,const DlumaXuiDocumentSource* source,const DlumaXuiDocumentSnapshot* before,bool poll_only=false)noexcept
 {
     if(!g_xui_compiled_attempt_status){(void)DocumentDiagnosticFailure(207);return DLUMA_XUI_DOCUMENT_REBUILD_REFUSED;}
-    bool result=false,reserved=false,texture_reserved=false,entered=false;HookStatusRecord* status=g_xui_compiled_attempt_status;
+    bool result=false,reserved=false,texture_reserved=false,entered=false,waiting=false;HookStatusRecord* status=g_xui_compiled_attempt_status;
     dluma_atomic_increment(&status->active_calls);++g_current_thread_hook_call_depth;
     __try{
-        __try{result=NativeDocumentRebuildBody(identity,source,before,&reserved,&texture_reserved,&entered);}
+        __try{result=NativeDocumentRebuildBody(identity,source,before,&reserved,&texture_reserved,&entered,poll_only,&waiting);}
         __except(1){(void)DocumentDiagnosticFailure(entered?299:209);result=false;}
     }__finally{
         g_xui_document_invocation=nullptr;
@@ -345,6 +417,7 @@ DlumaXuiDocumentRebuildResult NativeDocumentRebuild(const DlumaXuiDocumentIdenti
         if(texture_reserved)dluma_texture_native_end_document_reload();
         --g_current_thread_hook_call_depth;dluma_atomic_decrement(&status->active_calls);
     }
+    if(waiting)return DLUMA_XUI_DOCUMENT_REBUILD_WAIT_LOCATION;
     return result?DLUMA_XUI_DOCUMENT_REBUILD_SUCCEEDED:
         entered?DLUMA_XUI_DOCUMENT_REBUILD_ENTERED_FAILURE:DLUMA_XUI_DOCUMENT_REBUILD_REFUSED;
 }

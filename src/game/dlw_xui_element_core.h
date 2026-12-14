@@ -37,7 +37,8 @@ DlumaXuiElementResult dluma_xui_element_set_visual(
 
 typedef enum DlumaXuiNamedAction {
     DLUMA_XUI_TEXT_KEY = 1,
-    DLUMA_XUI_ANIMATION = 2
+    DLUMA_XUI_ANIMATION = 2,
+    DLUMA_XUI_ANIMATION_STOP = 3
 } DlumaXuiNamedAction;
 typedef struct DlumaXuiElementNamedBackend {
     void* user;

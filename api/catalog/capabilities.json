@@ -47,6 +47,16 @@
       "description": "Copied local-player vehicle state is available for the running exact build."
     },
     {
+      "id": 24,
+      "name": "player.appearance",
+      "description": "Copied local-player appearances can be listed and inspected."
+    },
+    {
+      "id": 25,
+      "name": "player.appearance_write",
+      "description": "A local-player appearance can be selected."
+    },
+    {
       "id": 30,
       "name": "events.sensor",
       "description": "Named sensor state and edge events are available."
@@ -185,6 +195,16 @@
       "id": 73,
       "name": "hud.flashback_textures",
       "description": "The authored flashback texture aliases can be replaced and restored."
+    },
+    {
+      "id": 74,
+      "name": "actions.game_exports",
+      "description": "Private experiment for calls to named game and engine scalar exports."
+    },
+    {
+      "id": 56,
+      "name": "audio.music_sequence",
+      "description": "DLUMA sequences and one-shots over owner-bound companion cues are available."
     }
   ]
 }

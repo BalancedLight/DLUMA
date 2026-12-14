@@ -15,6 +15,14 @@ void dluma_game_backend_initialize(DlumaApiBackendV1* backend);
 void dluma_game_backend_initialize_for_host(
     DlumaApiBackendV1* backend,
     DlumaGameHostContext* host_context);
+typedef struct DlumaGameCapabilitySample {
+    DlumaCapabilityRegistry shared;
+    int ready;
+} DlumaGameCapabilitySample;
+
+/* A sample is scoped to one uninterrupted group of owner preparations. */
+void dluma_game_backend_prepare_frame_capabilities(
+    DlumaCapabilityRegistry* registry, DlumaGameCapabilitySample* sample);
 void dluma_game_backend_prepare_capabilities(
     DlumaCapabilityRegistry* registry);
 

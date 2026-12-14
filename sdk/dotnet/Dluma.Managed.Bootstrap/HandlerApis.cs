@@ -135,6 +135,120 @@ internal sealed unsafe class HudApi(NativeModContext context) : IHudApi
 
     public DlumaBoolResult SetTextKey(DlumaHudNamedRequest request) => Named(14007, request);
     public DlumaBoolResult StartAnimation(DlumaHudNamedRequest request) => Named(14008, request);
+    public DlumaBoolResult StopAnimation(DlumaHudVisibilityRequest request) => Call(14022, request);
+    public DlumaBoolResult SetAnimationSpeed(DlumaHudAnimationSpeedRequest request)
+    {
+        var active = context.RequireActive(14023);
+        if (!active.Succeeded) return new(active, false);
+        using var screen = new Utf8Lease(request.Screen);
+        using var target = new Utf8Lease(request.Target);
+        var input = new NativeHudAnimationSpeedRequest
+        {
+            StructSize = (uint)sizeof(NativeHudAnimationSpeedRequest), StructVersion = 1,
+            Screen = screen.View, Target = target.View, Speed = request.Speed,
+        };
+        var output = new NativeBoolResult { StructSize = (uint)sizeof(NativeBoolResult), StructVersion = 1 };
+        var call = context.Bridge.Invoke(14023, ref input, ref output);
+        return new(call, output.Value != 0);
+    }
+
+    public DlumaScalarResult GetProperty(DlumaHudNamedRequest request)
+    {
+        var active = context.RequireActive(14016);
+        if (!active.Succeeded) return new(active, DlumaValue.None);
+        using var screen = new Utf8Lease(request.Screen);
+        using var target = new Utf8Lease(request.Target);
+        using var name = new Utf8Lease(request.Name);
+        var input = new NativeHudNamedRequest
+        {
+            StructSize = (uint)sizeof(NativeHudNamedRequest), StructVersion = 1,
+            Screen = screen.View, Target = target.View, Name = name.View,
+        };
+        var output = new NativeScalarResult { StructSize = (uint)sizeof(NativeScalarResult), StructVersion = 1 };
+        var call = context.Bridge.Invoke(14016, ref input, ref output);
+        return new(call, ScalarInterop.FromNative(output.Value));
+    }
+
+    public DlumaVec3Result GetVectorProperty(DlumaHudNamedRequest request)
+    {
+        var active = context.RequireActive(14017);
+        if (!active.Succeeded) return new(active, default);
+        using var screen = new Utf8Lease(request.Screen);
+        using var target = new Utf8Lease(request.Target);
+        using var name = new Utf8Lease(request.Name);
+        var input = new NativeHudNamedRequest
+        {
+            StructSize = (uint)sizeof(NativeHudNamedRequest), StructVersion = 1,
+            Screen = screen.View, Target = target.View, Name = name.View,
+        };
+        var output = new NativeVec3Result { StructSize = (uint)sizeof(NativeVec3Result), StructVersion = 1 };
+        var call = context.Bridge.Invoke(14017, ref input, ref output);
+        return new(call, new DlumaVec3(output.Value.X, output.Value.Y, output.Value.Z));
+    }
+
+    public DlumaXuiRegisteredDocumentResult GetRegisteredDocument(DlumaNamedRequest request)
+    {
+        var active = context.RequireActive(14018);
+        if (!active.Succeeded) return new(active, string.Empty);
+        using var name = new Utf8Lease(request.Name);
+        var input = new NativeNamedRequest
+        {
+            StructSize = (uint)sizeof(NativeNamedRequest), StructVersion = 1, Name = name.View,
+        };
+        byte* buffer = stackalloc byte[512];
+        var output = new NativeXuiRegisteredDocumentResult
+        {
+            StructSize = (uint)sizeof(NativeXuiRegisteredDocumentResult), StructVersion = 1,
+            ScriptName = new NativeStringBuffer { Data = buffer, Capacity = 512 },
+        };
+        var call = context.Bridge.Invoke(14018, ref input, ref output);
+        return new(call, call.Succeeded ? ScalarInterop.ReadNullTerminated(buffer, 512) : string.Empty);
+    }
+
+    public DlumaXuiTextResult GetText(DlumaHudVisibilityRequest request)
+    {
+        const int capacity = 4096;
+        var active = context.RequireActive(14021);
+        if (!active.Succeeded) return new(active, string.Empty);
+        using var screen = new Utf8Lease(request.Screen);
+        using var target = new Utf8Lease(request.Target);
+        var input = new NativeHudVisibilityRequest
+        {
+            StructSize = (uint)sizeof(NativeHudVisibilityRequest), StructVersion = 1,
+            Screen = screen.View, Target = target.View,
+        };
+        byte* buffer = stackalloc byte[capacity];
+        var output = new NativeXuiTextResult
+        {
+            StructSize = (uint)sizeof(NativeXuiTextResult), StructVersion = 1,
+            Text = new NativeStringBuffer { Data = buffer, Capacity = capacity },
+        };
+        var call = context.Bridge.Invoke(14021, ref input, ref output);
+        return new(call, call.Succeeded ? ScalarInterop.ReadNullTerminated(buffer, capacity) : string.Empty);
+    }
+
+    public DlumaXuiChildrenResult ListChildren(DlumaXuiChildrenRequest request)
+    {
+        const int capacity = 16 * 384 + 1;
+        var active = context.RequireActive(14019);
+        if (!active.Succeeded) return new(active, string.Empty, 0, 0);
+        using var screen = new Utf8Lease(request.Screen);
+        using var target = new Utf8Lease(request.Target);
+        var input = new NativeXuiChildrenRequest
+        {
+            StructSize = (uint)sizeof(NativeXuiChildrenRequest), StructVersion = 1,
+            Screen = screen.View, Target = target.View, Offset = request.Offset,
+        };
+        byte* buffer = stackalloc byte[capacity];
+        var output = new NativeXuiChildrenResult
+        {
+            StructSize = (uint)sizeof(NativeXuiChildrenResult), StructVersion = 1,
+            Ids = new NativeStringBuffer { Data = buffer, Capacity = capacity },
+        };
+        var call = context.Bridge.Invoke(14019, ref input, ref output);
+        return new(call, call.Succeeded ? ScalarInterop.ReadNullTerminated(buffer, capacity) : string.Empty,
+            output.Count, output.Total);
+    }
 
     public DlumaTokenResult SwapDocument(DlumaHudDocumentSwapRequest request)
     {
@@ -162,6 +276,24 @@ internal sealed unsafe class HudApi(NativeModContext context) : IHudApi
         var input=new NativeTokenRequest { StructSize=(uint)sizeof(NativeTokenRequest), StructVersion=1, Token=request.Token };
         var output=new NativeHudAssetStatusResult { StructSize=(uint)sizeof(NativeHudAssetStatusResult), StructVersion=1 };
         var call=context.Bridge.Invoke(14011,ref input,ref output); return new(call,output.Token,output.State,output.Reason);
+    }
+    public DlumaXuiDocumentSourceResult DocumentSource(DlumaTokenRequest request)
+    {
+        const int capacity = 2048;
+        var active = context.RequireActive(14020);
+        if (!active.Succeeded) return new(active, string.Empty);
+        var input = new NativeTokenRequest
+        {
+            StructSize = (uint)sizeof(NativeTokenRequest), StructVersion = 1, Token = request.Token,
+        };
+        byte* path = stackalloc byte[capacity];
+        var output = new NativeXuiDocumentSourceResult
+        {
+            StructSize = (uint)sizeof(NativeXuiDocumentSourceResult), StructVersion = 1,
+            Path = new NativeStringBuffer { Data = path, Capacity = capacity },
+        };
+        var call = context.Bridge.Invoke(14020, ref input, ref output);
+        return new(call, call.Succeeded ? ScalarInterop.ReadNullTerminated(path, capacity) : string.Empty);
     }
     public DlumaHudFlashbackTextureStatusResult FlashbackTextureStatus(DlumaTokenRequest request)
     {

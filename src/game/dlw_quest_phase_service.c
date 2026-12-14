@@ -110,7 +110,9 @@ static int dluma_qps_handler_declared(
     manifest = &endpoint->package->manifest;
     if (dluma_stricmp(manifest->id, endpoint->owner->stable_id) != 0 ||
         !dluma_mod_manifest_has_access(
-            manifest, DLUMA_ACCESS_QUEST_PHASE_HANDLE))
+            manifest, DLUMA_ACCESS_QUEST_PHASE_HANDLE) ||
+        !dluma_mod_owner_has_access(
+            endpoint->owner, DLUMA_ACCESS_QUEST_PHASE_HANDLE))
         return 0;
     return dluma_mod_manifest_declares_quest_phase_handler(
         manifest, handler);
@@ -146,6 +148,8 @@ static void dluma_qps_dispatch(
             return;
     } else if (registration->event_kind !=
                    DLUMA_MOD_EVENT_QUEST_PHASE_OBSERVER ||
+               !dluma_mod_owner_has_access(
+                   endpoint->owner, DLUMA_ACCESS_QUEST_PHASE_OBSERVE) ||
                !dluma_qps_equal(
                    registration->key, event_value->contract_id)) {
         return;
@@ -352,6 +356,11 @@ static DlumaStatus dluma_qps_register(
         return DLUMA_STATUS_INVALID_ARGUMENT;
     endpoint = dluma_qps_find_owner(owner->owner_id);
     if (!endpoint) return DLUMA_STATUS_UNAVAILABLE;
+    if (!dluma_mod_owner_has_access(owner,
+            event_kind == DLUMA_MOD_EVENT_QUEST_PHASE_PROVIDER
+                ? DLUMA_ACCESS_QUEST_PHASE_HANDLE
+                : DLUMA_ACCESS_QUEST_PHASE_OBSERVE))
+        return DLUMA_STATUS_ACCESS_DENIED;
     for (index = 0; index < request->key.size; ++index) {
         if (!request->key.data[index]) return DLUMA_STATUS_INVALID_ARGUMENT;
         key[index] = request->key.data[index];

@@ -483,3 +483,6 @@ String("DLUMA_Nightly_Ok", "Chiudi")
 String("DLUMA_Nightly_UpdateBody", "Installare la build notturna disponibile dopo la chiusura del gioco? Commit: ")
 String("DLUMA_Nightly_RestoreBody", "Ripristinare la versione precedente dopo la chiusura del gioco?")
 String("DLUMA_Nightly_ErrorBody", "Impossibile cercare o avviare l’aggiornamento. Riprova.")
+
+String("DLUMA_Crash_Open_Log_Folder", "Apri cartella dei registri")
+String("DLUMA_Crash_Open_Dump_Folder", "Apri cartella dei dump")

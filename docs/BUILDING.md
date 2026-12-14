@@ -34,11 +34,13 @@ Use `Debug` instead of `Release` for a debug build. The optional `Offline` argum
 
 You can also open `DLUMA.sln` in Visual Studio and build `Release | x64` or `Debug | x64`.
 
+The loader and package filenames use version `0.6.0`.
+
 The package includes:
 
 ```text
 build/package/Release/
-  DLUMA (0.5.1).mod
+  DLUMA (0.6.0).mod
   dluma.pak
   dluma_lua54.dll
   dluma_discord_presence.dll
@@ -72,7 +74,26 @@ After building Release, prepare the distributable archive and checksums:
 python tools/prepare_release.py --package-dir build/package/Release --output-dir release
 ```
 
-The output includes `DLUMA-0.5.1.zip` and `SHA256SUMS`. README files are omitted from the archive; licenses and third-party notices remain included. Release builds also create or refresh `release/workshop/content/mods/`. Existing upload metadata is preserved. See [Workshop publishing](WORKSHOP.md) for upload metadata and the publishing process.
+The output includes `DLUMA-0.6.0.zip` and `SHA256SUMS`. The archive retains licenses and third-party notices and omits README files. Release builds also create or refresh `release/workshop/content/mods/`. Existing upload metadata is preserved. See [Workshop publishing](WORKSHOP.md) for upload metadata and the publishing process.
+
+## Editing the embedded Lua standard library
+
+Edit `src/dlw_lua54_stdlib.lua` as UTF-8 text without a BOM. The Lua helper
+still loads it from the helper binary with an explicit byte count, not from
+a file at runtime. Regenerate and track the byte include along with the Lua:
+
+```sh
+python tools/generate_lua54_stdlib.py
+python tools/generate_lua54_stdlib.py --check
+```
+
+The generator preserves source bytes and adds one C storage NUL outside
+the Lua length. The MSVC and Clang helper build wrappers check the
+generated include before compiling. Numeric bytes avoid a large
+concatenated C string and do not use the compiler's execution encoding.
+On a Linux checkout with a local C compiler, run
+`python3 tests/run_lua_stdlib_packaging_offline.py` for deterministic output,
+byte/length equality and a real helper bootstrap beyond 64 KiB.
 
 ## Check a change
 
@@ -82,8 +103,8 @@ Run the checks relevant to the components you changed:
 python tools/generate_api.py --check
 python tools/generate_editor_theme.py --check
 python tools/validate_localization.py
-python tools/verify_pe.py --json "bin/x64/Release/DLUMA (0.5.1).mod"
-python tools/verify_package_manifest.py --package-dir build/package/Release --mod-name "DLUMA (0.5.1).mod"
+python tools/verify_pe.py --json "bin/x64/Release/DLUMA (0.6.0).mod"
+python tools/verify_package_manifest.py --package-dir build/package/Release --mod-name "DLUMA (0.6.0).mod"
 dotnet build sdk/dotnet/Dluma.Managed.slnx -c Release
 ```
 

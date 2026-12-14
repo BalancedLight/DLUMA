@@ -153,8 +153,11 @@ def test_frame_preparation_precedes_scope_and_quest_callbacks():
     second_tick = pump.index("dluma_native_gameplay_game_thread_tick();", transition)
     quest_callbacks = pump.index("dluma_quest_phase_player_game_thread_pump();")
     for name in ("dluma_native_mods", "dluma_managed_host"):
-        call = f"{name}_prepare_game_frame();"
-        first = pump.index(call)
-        second = pump.index(call, first + len(call))
-        assert first < transition < second_tick < second < quest_callbacks
+        call = f"{name}_prepare_game_frame(&g_dluma_frame_capabilities);"
+        pending = source.split("static void dluma_lua_runtime_take_pending(void)", 1)[1].split(
+            "static const char* dluma_lua_runtime_native_event_kind_name", 1)[0]
+        assert pending.index("if (globals_changed || context_changed)") < pending.index(call)
+        assert pending.index(call) < pending.index("dluma_lua_runtime_reconcile_globals();")
+        assert pending.index(call) < pending.index("dluma_lua_runtime_apply_context();")
+        assert transition < second_tick < pump.index(call) < quest_callbacks
         assert quest_callbacks < pump.index(f"{name}_game_thread_pump(delta);")

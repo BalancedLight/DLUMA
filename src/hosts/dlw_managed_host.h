@@ -132,7 +132,8 @@ int dluma_managed_host_enqueue_game_event(
     const char* exact_name,
     int state,
     double number);
-void dluma_managed_host_prepare_game_frame(void);
+struct DlumaGameCapabilitySample;
+void dluma_managed_host_prepare_game_frame(struct DlumaGameCapabilitySample* sample);
 void dluma_managed_host_game_thread_pump(double delta_seconds);
 int dluma_managed_host_config_changed(
     const char* registry_key,

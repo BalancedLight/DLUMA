@@ -483,3 +483,6 @@ String("DLUMA_Nightly_Ok", "关闭")
 String("DLUMA_Nightly_UpdateBody", "游戏关闭后安装可用的每日构建？提交：")
 String("DLUMA_Nightly_RestoreBody", "游戏关闭后恢复以前的版本？")
 String("DLUMA_Nightly_ErrorBody", "无法检查或启动更新。请重试。")
+
+String("DLUMA_Crash_Open_Log_Folder", "打开日志文件夹")
+String("DLUMA_Crash_Open_Dump_Folder", "打开转储文件夹")

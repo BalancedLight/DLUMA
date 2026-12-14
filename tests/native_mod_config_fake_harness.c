@@ -286,6 +286,27 @@ static int test_config_manifest_paths_are_canonical(void)
     return 1;
 }
 
+static int test_xui_keybind_example_schema(void)
+{
+    FILE* input = NULL;
+    char json[4096];
+    char diagnostic[96];
+    DlumaLuaConfigSchema schema;
+    size_t bytes;
+    int complete;
+    CHECK(fopen_s(&input, "examples/xui-keybind/config.dluma.json", "rb") == 0 && input);
+    bytes = fread(json, 1, sizeof(json), input);
+    complete = feof(input) && !ferror(input);
+    fclose(input);
+    CHECK(complete && bytes > 0);
+    CHECK(dluma_mod_config_parse_json(json, (unsigned int)bytes,
+        &schema, diagnostic, (unsigned int)sizeof(diagnostic)));
+    CHECK(schema.setting_count == 4U);
+    CHECK(schema.settings[0].editor == DLUMA_LUA_CONFIG_EDITOR_KEYBIND);
+    CHECK(schema.settings[0].default_integer == 119);
+    return 1;
+}
+
 int main(void)
 {
     unsigned int passed = 0U;
@@ -312,6 +333,9 @@ int main(void)
     if (!test_config_manifest_paths_are_canonical()) return 1;
     ++passed;
     puts("[PASS] native config paths are canonical");
+    if (!test_xui_keybind_example_schema()) return 1;
+    ++passed;
+    puts("[PASS] XUI keybind example uses the shared schema");
     printf("native mod config fake cases passed: %u\n", passed);
     return 0;
 }

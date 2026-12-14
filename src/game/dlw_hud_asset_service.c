@@ -46,6 +46,17 @@ DlumaStatus dluma_game_document_invoke(DlumaModOwner* owner,uint32_t operation,c
     }
     token=((const DlumaTokenRequest*)request)->token;
     if(!token || token>INT64_MAX) return DLUMA_STATUS_INVALID_ARGUMENT;
+    if(operation==14020U) {
+        char path[DLUMA_XUI_DOCUMENT_PATH_CAPACITY];
+        DlumaStringBuffer* out=&((DlumaXuiDocumentSourceResult*)result)->path;
+        reason=dluma_xui_document_service_source(owner->owner_id,owner->generation,map,token,path);
+        if(reason!=DLUMA_XUI_DOCUMENT_OK) return dluma_game_document_error(reason);
+        out->required=strlen(path)+1U;
+        if(!out->data || out->capacity<out->required) return DLUMA_STATUS_INSUFFICIENT_BUFFER;
+        __try { memcpy(out->data,path,(size_t)out->required); }
+        __except(1) { return DLUMA_STATUS_INVALID_ARGUMENT; }
+        return DLUMA_STATUS_OK;
+    }
     if(operation==14011U) {
         DlumaXuiDocumentStatus status; DlumaHudDocumentStatusResult* out=(DlumaHudDocumentStatusResult*)result;
         memset(&status,0,sizeof(status));
@@ -113,3 +124,4 @@ DlumaStatus dluma_game_texture_invoke(DlumaModOwner* owner,uint32_t operation,co
     }
     return dluma_game_texture_error(reason);
 }
+

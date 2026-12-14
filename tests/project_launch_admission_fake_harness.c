@@ -774,7 +774,7 @@ static int test_project_root_canonical_contract_and_live_shape(void)
     CHECK(dluma_project_root_identity_equal(
         raw_presenter, canonical_ledger));
     CHECK(!dluma_project_root_identity_equal(
-        raw_presenter, "X:\\different\\project"));
+        raw_presenter, "X:\\different\\DevToolsDefaultProject"));
     CHECK(!dluma_project_root_canonicalize(
         "X:\\FixtureLibrary\\..\\escape",
         rejected, sizeof(rejected)));

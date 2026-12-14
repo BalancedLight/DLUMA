@@ -205,6 +205,11 @@
           "$ref": "#/$defs/sha256"
         }
       }
+    },
+    "required": {
+      "type": "boolean",
+      "default": false,
+      "description": "Warns before Player launches the containing project or map while this native mod is unavailable."
     }
   },
   "allOf": [
@@ -275,6 +280,36 @@
             "contains": {
               "const": "quest.phase.handle"
             }
+          },
+          "hosts": {
+            "contains": {
+              "const": "player"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "required"
+        ],
+        "properties": {
+          "required": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "language": {
+            "const": "native"
+          },
+          "scope": {
+            "enum": [
+              "project",
+              "map"
+            ]
           },
           "hosts": {
             "contains": {

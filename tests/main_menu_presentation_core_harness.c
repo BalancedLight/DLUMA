@@ -269,6 +269,24 @@ static int test_seasonal_appearances(void)
     unsigned int i;
 
     CHECK(halloween && christmas && anniversary && parents_day && tanabata);
+    {
+        const DlumaMainMenuAppearanceSet *april =
+            dluma_main_menu_presentation_appearances(2027U, 4U, 1U);
+        unsigned int a, b;
+        CHECK(april && april->count >= 2U);
+        for (a = 0; a < april->count; ++a) {
+            const char *skin = april->appearances[a].skin;
+            size_t length = strlen(skin);
+            CHECK(strcmp(april->appearances[a].model, "player_zombie_tpp.msh") == 0);
+            CHECK(length >= 9U && strcmp(skin + length - 9U, "_no_veins") == 0);
+            for (b = 0; b < a; ++b)
+                CHECK(strcmp(skin, april->appearances[b].skin) != 0);
+        }
+        CHECK(!dluma_main_menu_presentation_appearances(2027U, 3U, 31U));
+        CHECK(!dluma_main_menu_presentation_appearances(2027U, 4U, 2U));
+        CHECK(dluma_main_menu_presentation_appearances(2028U, 4U, 1U) == april);
+        CHECK(!dluma_main_menu_presentation_appearances(1500U, 4U, 1U));
+    }
     CHECK(halloween->count == 4U && christmas->count == 3U);
     CHECK(anniversary->count == 1U && parents_day->count == 1U);
     CHECK(tanabata->count == 1U);

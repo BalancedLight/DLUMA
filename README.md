@@ -2,7 +2,7 @@
 
 DLUMA is a Windows mod loader and creator toolkit for Dying Light Player and Developer Tools (ChromEd). Players can manage and configure mods in game. Mod authors get a shared API for Lua, C#, C, and C++, along with SDKs, working examples, and packaging tools.
 
-**Status:** This branch documents the 0.5.1 release line. For 0.6 work in progress, see [the preview branch](https://github.com/BalancedLight/DLUMA/tree/0.6.0preview). Support varies by game build, host, and API operation. Check the [capability matrix](docs/api/1.0/CAPABILITY_MATRIX.md) before building around a feature.
+**Status:** This repository contains the DLUMA 0.6.0 source. The Steam Workshop package is updated separately. Support varies by game build, host, and API operation. Check the [capability matrix](docs/api/1.0/CAPABILITY_MATRIX.md) before building around a feature.
 
 ## Play with DLUMA
 
@@ -18,7 +18,8 @@ Only enable native or C# mods you trust: they run with the game's access. Lua mo
 | --- | --- |
 | Build and package my first mod | [Modding guide](docs/MODDING.md) and [working examples](examples/) |
 | Look up an API or check which host implements it | [API 1.0](docs/api/1.0/README.md) and [capability matrix](docs/api/1.0/CAPABILITY_MATRIX.md) |
-| Read about the preview project RPack loader | [RPack guide on the preview branch](https://github.com/BalancedLight/DLUMA/blob/0.6.0preview/docs/MODDING.md#load-project-rpacks-in-devtools) |
+| Use custom model or animation packs in ChromEd | [Project RPacks in DevTools](docs/MODDING.md#load-project-rpacks-in-devtools) |
+| Add progress and restart points to a custom map | [Custom-map chapters](docs/CUSTOM_MAP_CHAPTERS.md) |
 | Use the editor integrations | [Editor panels](docs/EDITOR_PANELS.md) and [editor source control](docs/EDITOR_SOURCE_CONTROL.md) |
 | Publish or update a Workshop item | [Workshop publishing guide](docs/WORKSHOP.md) |
 | Browse optional main-menu features | [Seasonal menu presentation](docs/SEASONAL_PRESENTATION.md) |

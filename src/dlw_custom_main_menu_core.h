@@ -24,6 +24,22 @@ extern "C" {
 #define DLUMA_CUSTOM_MENU_XUI_NAME_CAPACITY 128U
 #define DLUMA_CUSTOM_MENU_TEXTURE_DEF_NAME_CAPACITY 128U
 #define DLUMA_CUSTOM_MENU_DIAGNOSTIC_CAPACITY 192U
+#define DLUMA_CUSTOM_MENU_MAX_NEWS_ENTRIES 32U
+#define DLUMA_CUSTOM_MENU_NEWS_TEXT_CAPACITY 513U
+#define DLUMA_CUSTOM_MENU_NEWS_KEY_CAPACITY 129U
+
+typedef struct DlumaCustomMainMenuNewsEntry
+{
+    char key[DLUMA_CUSTOM_MENU_NEWS_KEY_CAPACITY];
+    char text[DLUMA_CUSTOM_MENU_NEWS_TEXT_CAPACITY];
+} DlumaCustomMainMenuNewsEntry;
+
+typedef struct DlumaCustomMainMenuNews
+{
+    DlumaCustomMainMenuNewsEntry entries[DLUMA_CUSTOM_MENU_MAX_NEWS_ENTRIES];
+    unsigned int count;
+    unsigned char override_base;
+} DlumaCustomMainMenuNews;
 
 typedef struct DlumaCustomMainMenuOverride
 {
@@ -82,6 +98,9 @@ typedef struct DlumaCustomMainMenuManifest
     DlumaCustomMainMenuTextureDef
         texture_defs[DLUMA_CUSTOM_MENU_MAX_TEXTURE_DEFS];
     unsigned int texture_def_count;
+    DlumaCustomMainMenuNewsEntry news[DLUMA_CUSTOM_MENU_MAX_NEWS_ENTRIES];
+    unsigned int news_count;
+    unsigned char override_base_news;
     unsigned char is_3d_menu_enabled;
     unsigned char does_use_3d_camera_movement;
     unsigned char use_custom_banks;

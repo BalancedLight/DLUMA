@@ -102,8 +102,8 @@ def test_git_archive_revision_is_embedded(tmp_path: Path) -> None:
     subprocess.run(["git", "config", "user.name", "DLUMA Tests"], cwd=repo, check=True)
     tools = repo / "tools"
     tools.mkdir()
-    for name in (".gitattributes", ".git_archival.txt"):
-        (tools / name).write_bytes((ROOT / "tools" / name).read_bytes())
+    (tools / ".gitattributes").write_bytes((ROOT / "tools/.gitattributes").read_bytes())
+    (tools / ".git_archival.txt").write_text("commit=$Format:%H$\n", encoding="ascii")
     subprocess.run(["git", "add", "tools"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "archive fixture"], cwd=repo, check=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()

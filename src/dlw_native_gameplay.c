@@ -4,6 +4,7 @@
 #include "dlw_native_mods.h"
 #include "dlw_quest_hud.h"
 #include "game/dlw_hud_visibility_service.h"
+#include "game/dlw_player_vector_read.h"
 #include "dlw_boss_actions.h"
 
 #include <math.h>
@@ -101,6 +102,7 @@
 #define DLUMA_NATIVE_RTTI_READABLE_SIZE 0x00A0UL
 
 #define DLUMA_NATIVE_MAX_INDEX 8192u
+#define DLUMA_NATIVE_AI_INDEX_SAMPLE_LIMIT 128u
 #define DLUMA_NATIVE_MAX_VISITED 8192u
 #define DLUMA_NATIVE_MAX_HANDLES 512u
 #define DLUMA_NATIVE_MAX_SUBSCRIPTIONS 192u
@@ -1232,6 +1234,81 @@ static int dluma_native_prod_world_get_forward(
     forward->y = raw.y / length;
     forward->z = raw.z / length;
     return 1;
+}
+
+static int dluma_native_capture_player_frame(void* user, DlumaPlayerActorFrame* frame)
+{
+    (void)user;
+    return dluma_player_actor_binding_current_frame(frame);
+}
+
+static int dluma_native_player_vector_context_current(
+    void* user, uint32_t expected_generation, void* expected_level)
+{
+    (void)user;
+    return g_dluma_native.started && g_dluma_native.production_backend &&
+        !dluma_atomic_compare_exchange(&g_dluma_native.stopping, 0, 0) &&
+        !g_dluma.stop_requested && g_dluma_native.generation == expected_generation &&
+        g_dluma_native.level == expected_level && g_dluma_native.map[0] &&
+        dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine);
+}
+
+typedef int (*DlumaNativePlayerVectorReader)(void*, void*, DlumaGameVec3*);
+typedef int (*DlumaNativePlayerVectorValidator)(const DlumaGameVec3*);
+
+static int dluma_native_gameplay_player_vector_supported(DlumaNativePlayerVectorReader accessor)
+{
+    return g_dluma_native.started && g_dluma_native.production_backend &&
+        (g_dluma_native.static_readiness & DLUMA_NATIVE_READY_WORLD_POSITION) &&
+        g_dluma_native.backend.user == &g_dluma_native.production &&
+        g_dluma_native.backend.control_object_interface == dluma_native_prod_control_object_interface &&
+        ((accessor == dluma_native_prod_world_get_position &&
+          g_dluma_native.backend.world_get_position == accessor) ||
+         (accessor == dluma_native_prod_world_get_forward &&
+          g_dluma_native.backend.world_get_forward == accessor)) &&
+        dluma_player_actor_binding_frame_ready();
+}
+
+static int dluma_native_gameplay_player_vector(uint32_t generation, DlumaGameVec3* output,
+    DlumaNativePlayerVectorReader accessor, DlumaNativePlayerVectorValidator validity)
+{
+    const DlumaPlayerVectorReadBackend backend = {
+        NULL, &g_dluma_native.production, dluma_native_capture_player_frame,
+        dluma_native_player_vector_context_current, dluma_native_prod_control_object_interface,
+        accessor, validity
+    };
+    DlumaGameVec3 result = {0};
+    int ok = 0;
+    if (!output || !dluma_native_gameplay_player_vector_supported(accessor)) return 0;
+    __try {
+        ok = dluma_player_vector_read(&backend, generation,
+            (uintptr_t)g_dluma_native.production.gamedll,
+            g_dluma_native.production.gamedll_image_size, g_dluma_native.level, &result);
+    } __except (1) { ok = 0; }
+    if (ok) *output = result;
+    return ok;
+}
+
+int dluma_native_gameplay_player_control_forward_supported(void)
+{
+    return dluma_native_gameplay_player_vector_supported(dluma_native_prod_world_get_forward);
+}
+
+int dluma_native_gameplay_player_control_forward(uint32_t generation, DlumaGameVec3* output)
+{
+    return dluma_native_gameplay_player_vector(generation, output,
+        dluma_native_prod_world_get_forward, dluma_player_forward_vector_valid);
+}
+
+int dluma_native_gameplay_player_position_supported(void)
+{
+    return dluma_native_gameplay_player_vector_supported(dluma_native_prod_world_get_position);
+}
+
+int dluma_native_gameplay_player_position(uint32_t generation, DlumaGameVec3* output)
+{
+    return dluma_native_gameplay_player_vector(generation, output,
+        dluma_native_prod_world_get_position, dluma_player_position_vector_valid);
 }
 
 static void* dluma_native_prod_sensor_area_interface(void* user, void* object)
@@ -4004,6 +4081,345 @@ int dluma_native_gameplay_subscription_remove_ex(
     dluma_native_error(error, "unknown_subscription", "subscription token is already absent or unknown",
                      "dluma.events", "", "", 0);
     return 0;
+}
+
+int dluma_native_gameplay_world_list_indexed(
+    uint32_t map_generation, const char* exact_class,
+    uint64_t index_epoch, uint32_t start_index, uint32_t limit,
+    DlumaGameWorldIndexPage* page, DlumaGameError* error)
+{
+    uint32_t i;
+    if (!page || page->struct_size < sizeof(*page) ||
+        !dluma_native_exact_name_valid(exact_class) ||
+        !limit || limit > DLUMA_LUA54_MAX_WORLD_INDEX_ROWS ||
+        (!!start_index != !!index_epoch) || start_index >= DLUMA_NATIVE_MAX_INDEX) {
+        dluma_native_error(error, "invalid_argument",
+            "invalid class, page bounds, or output record", "world.find", "world.query", "", 0);
+        return 0;
+    }
+    memset(page, 0, sizeof(*page));
+    page->struct_size = sizeof(*page);
+    if (!dluma_native_require_capability(DLUMA_NATIVE_READY_WORLD_FIND,
+            "world.find", "world.query", exact_class, error))
+        return 0;
+    dluma_native_lock(&g_dluma_native.match_lock);
+    if (map_generation != g_dluma_native.generation ||
+        (index_epoch && index_epoch != g_dluma_native.index_epoch)) {
+        dluma_native_unlock(&g_dluma_native.match_lock);
+        dluma_native_error(error, "world_index_stale",
+            "the map or published world index changed; start a new page",
+            "world.find", "world.query", exact_class, 1);
+        return 0;
+    }
+    if (!map_generation || !g_dluma_native.level || !g_dluma_native.map[0] ||
+        !g_dluma_native.index_epoch ||
+        g_dluma_native.index_phase != DLUMA_NATIVE_INDEX_COMPLETE) {
+        dluma_native_unlock(&g_dluma_native.match_lock);
+        dluma_native_error(error, "world_index_not_ready",
+            "the active map object index is not ready",
+            "world.find", "world.query", exact_class, 1);
+        return 0;
+    }
+    page->map_generation = map_generation;
+    page->index_epoch = g_dluma_native.index_epoch;
+    for (i = start_index; i < g_dluma_native.index_count; ++i) {
+        const DlumaNativeIndexEntry* entry = &g_dluma_native.index[i];
+        DlumaLua54WorldIndexRow* row;
+        if (!dluma_native_streq(entry->class_name, exact_class)) continue;
+        if (page->count == limit) {
+            page->next_index = i;
+            break;
+        }
+        row = &page->rows[page->count++];
+        row->object_id = entry->object_id;
+        memcpy(row->name, entry->name, sizeof(row->name));
+        memcpy(row->class_name, entry->class_name, sizeof(row->class_name));
+    }
+    dluma_native_unlock(&g_dluma_native.match_lock);
+    return 1;
+}
+
+static int dluma_native_position_context_current(uint64_t epoch, uint32_t generation, void* level)
+{
+    return g_dluma_native.started && !g_dluma.stop_requested &&
+        !dluma_atomic_compare_exchange(&g_dluma_native.stopping, 0, 0) &&
+        dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine) &&
+        g_dluma_native.level == level &&
+        g_dluma_native.generation == generation &&
+        g_dluma_native.index_epoch == epoch &&
+        g_dluma_native.index_phase == DLUMA_NATIVE_INDEX_COMPLETE;
+}
+
+static int dluma_native_world_marker_position_read(
+    uint32_t map_generation, const char* exact_name, const char* expected_class,
+    DlumaLua54Vec3* position, DlumaLua54Error* error)
+{
+    DlumaNativeIndexEntry entry;
+    DlumaLua54Vec3 value = {0};
+    void* interface_pointer;
+    void* level;
+    int known_class = 1;
+    int copied = 0;
+    if (!position || !dluma_native_exact_name_valid(exact_name) ||
+        (expected_class && expected_class[0] &&
+            !dluma_native_exact_name_valid(expected_class))) {
+        dluma_native_error(error, "invalid_argument", "expected valid exact name and optional class",
+            "world.position", "world.query", exact_name, 0);
+        return 0;
+    }
+    if (!dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine)) {
+        dluma_native_error(error, "wrong_thread", "marker position requires an active game frame",
+            "world.position", "world.query", exact_name, 1);
+        return 0;
+    }
+    if (!map_generation || map_generation != g_dluma_native.generation ||
+        g_dluma.stop_requested || dluma_atomic_compare_exchange(&g_dluma_native.stopping, 0, 0))
+        goto stale;
+    if (!dluma_native_require_capability(DLUMA_NATIVE_READY_WORLD_FIND,
+            "world.position", "world.query", exact_name, error) ||
+        !dluma_native_require_capability(DLUMA_NATIVE_READY_WORLD_POSITION,
+            "world.position", "world.query", exact_name, error)) return 0;
+    level = g_dluma_native.level;
+    if (!dluma_native_find_index(exact_name, NULL, &entry, error)) {
+        if (g_dluma_native.generation != map_generation || g_dluma_native.level != level) goto stale;
+        if (error && error->struct_size >= sizeof(*error)) {
+            if (dluma_native_streq(error->code, "object_not_found"))
+                dluma_native_error(error, "not_found", "no indexed object has the exact name",
+                    "world.position", "world.query", exact_name, 1);
+            else if (dluma_native_streq(error->code, "duplicate_object_name"))
+                dluma_native_error(error, "ambiguous", "multiple indexed objects have the exact name",
+                    "world.position", "world.query", exact_name, 0);
+            else if (dluma_native_streq(error->code, "stale_object")) goto stale;
+        }
+        return 0;
+    }
+    if (!dluma_native_position_context_current(entry.index_epoch, map_generation, level)) goto stale;
+    if (expected_class && expected_class[0]) {
+        known_class = g_dluma_native.backend.object_is_a &&
+            g_dluma_native.backend.object_is_a(
+                g_dluma_native.backend.user, entry.object, expected_class);
+    }
+    if (!dluma_native_position_context_current(entry.index_epoch, map_generation, level) ||
+        !dluma_native_revalidate_entry(&entry) ||
+        !dluma_native_position_context_current(entry.index_epoch, map_generation, level)) goto stale;
+    if (!known_class) {
+        dluma_native_error(error, "wrong_object_class", "object does not derive from the requested class",
+            "world.position", "world.query", exact_name, 0);
+        return 0;
+    }
+    interface_pointer = g_dluma_native.backend.control_object_interface
+        ? g_dluma_native.backend.control_object_interface(g_dluma_native.backend.user, entry.object) : 0;
+    if (interface_pointer && g_dluma_native.backend.world_get_position &&
+        dluma_native_position_context_current(entry.index_epoch, map_generation, level))
+        copied = g_dluma_native.backend.world_get_position(
+            g_dluma_native.backend.user, interface_pointer, &value);
+    if (!dluma_native_position_context_current(entry.index_epoch, map_generation, level) ||
+        !dluma_native_revalidate_entry(&entry) ||
+        !dluma_native_position_context_current(entry.index_epoch, map_generation, level)) goto stale;
+    if (!copied || value.struct_size != sizeof(value) ||
+        !dluma_native_position_is_sane(value.x) ||
+        !dluma_native_position_is_sane(value.y) ||
+        !dluma_native_position_is_sane(value.z)) {
+        dluma_native_error(error, "world_position_unavailable",
+            "object has no validated readable IControlObject position",
+            "world.position", "world.query", exact_name, 1);
+        return 0;
+    }
+    *position = value;
+    return 1;
+stale:
+    dluma_native_error(error, "stale_map_generation", "map or marker identity changed during the read",
+        "world.position", "world.query", exact_name, 1);
+    return 0;
+}
+
+int dluma_native_gameplay_world_marker_position(
+    uint32_t map_generation, const char* exact_name, const char* expected_class,
+    DlumaLua54Vec3* position, DlumaLua54Error* error)
+{
+    /* The index lock is released before any native object callbacks. Keep
+     * faults in a single read local, including identity and RTTI probes. */
+    __try {
+        return dluma_native_world_marker_position_read(
+            map_generation, exact_name, expected_class, position, error);
+    } __except (1) {
+        dluma_native_error(error, "world_position_unavailable",
+            "the marker could not be read on this frame", "world.position", "world.query", "", 1);
+        return 0;
+    }
+}
+
+static uint32_t dluma_native_indexed_ai_class(const char* name)
+{
+    if (dluma_native_streq(name, "AI")) return DLUMA_LUA54_AI_INDEX_AI;
+    if (dluma_native_streq(name, "HumanAI")) return DLUMA_LUA54_AI_INDEX_HUMAN;
+    return DLUMA_LUA54_AI_INDEX_ANY;
+}
+
+static int dluma_native_indexed_ai_current(
+    DlumaNativeIndexEntry* entry, uint64_t epoch, uint32_t generation, void* level)
+{
+    char current_class[DLUMA_LUA54_MAX_CLASS_NAME] = {0};
+    if (!dluma_native_position_context_current(epoch, generation, level) ||
+        !dluma_native_revalidate_entry(entry) ||
+        !dluma_native_position_context_current(epoch, generation, level) ||
+        !g_dluma_native.backend.object_class ||
+        !g_dluma_native.backend.object_class(g_dluma_native.backend.user,
+            entry->object, current_class, DLUMA_ARRAY_COUNT(current_class)) ||
+        current_class[sizeof(current_class) - 1] != 0 ||
+        !dluma_native_streq(current_class, entry->class_name))
+        return 0;
+    return dluma_native_position_context_current(epoch, generation, level);
+}
+
+static int dluma_native_ai_nearby_indexed_read(
+    const DlumaLua54IndexedAiRequest* request, const DlumaLua54Vec3* origin,
+    DlumaLua54IndexedAiResult* result, DlumaLua54Error* error)
+{
+    DlumaLua54IndexedAiResult out = {0};
+    DlumaNativeIndexEntry best[DLUMA_LUA54_AI_INDEX_MAX_ROWS];
+    uint32_t ordinals[DLUMA_NATIVE_AI_INDEX_SAMPLE_LIMIT];
+    uint32_t count = 0, i, j;
+    uint64_t epoch;
+    void* level;
+    const char* api = "ai.nearby_indexed";
+    if (!request || !origin || !result ||
+        !(request->radius > 0 && request->radius <= DLUMA_LUA54_AI_INDEX_MAX_RADIUS) ||
+        !request->limit || request->limit > DLUMA_LUA54_AI_INDEX_MAX_ROWS ||
+        request->exact_class > DLUMA_LUA54_AI_INDEX_HUMAN ||
+        origin->struct_size != sizeof(*origin) ||
+        !dluma_native_position_is_sane(origin->x) || !dluma_native_position_is_sane(origin->y) ||
+        !dluma_native_position_is_sane(origin->z)) {
+        dluma_native_error(error, "invalid_argument", "invalid indexed AI query or sampled player origin",
+            api, "world.query", "", 0);
+        return 0;
+    }
+    if (!dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine)) {
+        dluma_native_error(error, "wrong_thread", "indexed AI query requires a qualified game frame",
+            api, "world.query", "", 1);
+        return 0;
+    }
+    if (!request->map_generation || request->map_generation != g_dluma_native.generation ||
+        g_dluma.stop_requested || dluma_atomic_compare_exchange(&g_dluma_native.stopping, 0, 0))
+        goto stale;
+    if (!dluma_native_require_capability(DLUMA_NATIVE_READY_WORLD_FIND, api, "world.query", "", error) ||
+        !dluma_native_require_capability(DLUMA_NATIVE_READY_WORLD_POSITION, api, "world.query", "", error))
+        return 0;
+
+    /* Only walk already-copied index metadata; no new object-ID/native scan or
+     * engine callback while the index lock is held. Do not assume a child with
+     * the same map name also belongs to the exact active ILevel. */
+    dluma_native_lock(&g_dluma_native.match_lock);
+    level = g_dluma_native.level;
+    epoch = g_dluma_native.index_epoch;
+    if (!level || !epoch ||
+        !dluma_native_position_context_current(epoch, request->map_generation, level)) {
+        dluma_native_unlock(&g_dluma_native.match_lock);
+        goto stale;
+    }
+    for (i = 0; i < g_dluma_native.index_count; ++i) {
+        const DlumaNativeIndexEntry* entry = &g_dluma_native.index[i];
+        const uint32_t cls = dluma_native_indexed_ai_class(entry->class_name);
+        if (entry->level != level || !cls || (request->exact_class && request->exact_class != cls))
+            continue;
+        if (count == DLUMA_NATIVE_AI_INDEX_SAMPLE_LIMIT) {
+            dluma_native_unlock(&g_dluma_native.match_lock);
+            dluma_native_error(error, "ai_index_query_limit",
+                "too many matching indexed actors to determine the nearest results",
+                api, "world.query", "", 0);
+            return 0;
+        }
+        ordinals[count++] = i;
+    }
+    dluma_native_unlock(&g_dluma_native.match_lock);
+
+    for (i = 0; i < count; ++i) {
+        DlumaNativeIndexEntry entry;
+        DlumaLua54IndexedAiRow row = {0};
+        void* control;
+        double x, y, z;
+        uint32_t insert;
+        int copied = 0;
+        dluma_native_lock(&g_dluma_native.match_lock);
+        if (!dluma_native_position_context_current(epoch, request->map_generation, level)) {
+            dluma_native_unlock(&g_dluma_native.match_lock);
+            goto stale;
+        }
+        entry = g_dluma_native.index[ordinals[i]];
+        dluma_native_unlock(&g_dluma_native.match_lock);
+        if (!dluma_native_indexed_ai_current(&entry, epoch, request->map_generation, level))
+            goto changed;
+        row.position.struct_size = sizeof(row.position);
+        control = g_dluma_native.backend.control_object_interface ?
+            g_dluma_native.backend.control_object_interface(g_dluma_native.backend.user, entry.object) : 0;
+        if (!dluma_native_position_context_current(epoch, request->map_generation, level))
+            goto stale;
+        if (control && g_dluma_native.backend.world_get_position)
+            copied = g_dluma_native.backend.world_get_position(
+                g_dluma_native.backend.user, control, &row.position);
+        if (!dluma_native_indexed_ai_current(&entry, epoch, request->map_generation, level))
+            goto changed;
+        if (!copied || row.position.struct_size != sizeof(row.position) ||
+            !dluma_native_position_is_sane(row.position.x) || !dluma_native_position_is_sane(row.position.y) ||
+            !dluma_native_position_is_sane(row.position.z)) {
+            dluma_native_error(error, "world_position_unavailable",
+                "a matching indexed actor had no readable position this frame", api, "world.query", entry.name, 1);
+            return 0;
+        }
+
+        x = (double)row.position.x - origin->x;
+        y = (double)row.position.y - origin->y;
+        z = (double)row.position.z - origin->z;
+        row.distance_squared = x*x + y*y + z*z;
+        if (row.distance_squared > request->radius * request->radius) continue;
+        row.object_id = entry.object_id;
+        row.exact_class = dluma_native_indexed_ai_class(entry.class_name);
+        memcpy(row.name, entry.name, sizeof(row.name));
+        for (insert = 0; insert < out.count; ++insert) {
+            const DlumaLua54IndexedAiRow* next = &out.rows[insert];
+            if (row.distance_squared < next->distance_squared ||
+                (row.distance_squared == next->distance_squared && row.object_id < next->object_id))
+                break;
+        }
+        if (insert >= request->limit) continue;
+        if (out.count < request->limit) ++out.count;
+        for (j = out.count - 1; j > insert; --j) {
+            out.rows[j] = out.rows[j - 1];
+            best[j] = best[j - 1];
+        }
+        out.rows[insert] = row;
+        best[insert] = entry;
+    }
+    for (i = 0; i < out.count; ++i)
+        if (!dluma_native_indexed_ai_current(&best[i], epoch, request->map_generation, level))
+            goto changed;
+    if (!dluma_native_position_context_current(epoch, request->map_generation, level)) goto stale;
+    out.struct_size = sizeof(out);
+    out.map_generation = request->map_generation;
+    *result = out;
+    return 1;
+changed:
+    if (!dluma_native_position_context_current(epoch, request->map_generation, level)) goto stale;
+    dluma_native_error(error, "ai_index_entry_changed",
+        "a matching indexed actor changed or streamed out during the read", api, "world.query", "", 1);
+    return 0;
+stale:
+    dluma_native_error(error, "stale_map_generation", "the map or published index changed during the read",
+        api, "world.query", "", 1);
+    return 0;
+}
+
+int dluma_native_gameplay_ai_nearby_indexed(
+    const DlumaLua54IndexedAiRequest* request, const DlumaLua54Vec3* origin,
+    DlumaLua54IndexedAiResult* result, DlumaLua54Error* error)
+{
+    __try {
+        return dluma_native_ai_nearby_indexed_read(request, origin, result, error);
+    } __except (1) {
+        dluma_native_error(error, "world_position_unavailable",
+            "an indexed actor could not be read on this frame", "ai.nearby_indexed", "world.query", "", 1);
+        return 0;
+    }
 }
 
 int dluma_native_gameplay_world_find(

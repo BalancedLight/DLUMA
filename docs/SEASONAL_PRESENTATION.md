@@ -10,4 +10,6 @@ Thanksgiving uses an available chicken prop in place of the menu pipe, and Decem
 
 To test a seasonal date, add `-dluma_date_override=12/25` to Steam's launch options. Use `MM/DD`; DLUMA keeps the current year. This affects DLUMA's seasonal presentation only. Remove the option to use your local date again; invalid dates also use the local date.
 
+On April 1 only, DLUMA tries a randomly selected no-veins Night Hunter skin in the main menu.
+
 Back to [Using DLUMA](USING_DLUMA.md).

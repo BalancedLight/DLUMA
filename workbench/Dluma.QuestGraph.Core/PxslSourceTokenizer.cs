@@ -13,6 +13,8 @@ internal static class PxslSourceTokenizer
         var tokenStart = -1;
         var quoted = false;
         var angleDepth = 0;
+        var jsonDepth = 0;
+        var escaped = false;
         for (var index = 0; index < text.Length; ++index)
         {
             var character = text[index];
@@ -23,26 +25,43 @@ internal static class PxslSourceTokenizer
                 tokenStart = index;
             }
 
+            if (quoted && escaped)
+            {
+                escaped = false;
+                continue;
+            }
+            if (quoted && character == '\\')
+            {
+                escaped = true;
+                continue;
+            }
             if (character == '"' && angleDepth == 0)
             {
                 quoted = !quoted;
                 continue;
             }
-            if (!quoted && index + 1 < text.Length &&
+            if (!quoted && angleDepth == 0)
+            {
+                if (character == '{' || (character == '[' && jsonDepth > 0))
+                    jsonDepth++;
+                else if (jsonDepth > 0 && (character == '}' || character == ']'))
+                    jsonDepth--;
+            }
+            if (!quoted && jsonDepth == 0 && index + 1 < text.Length &&
                 character == '<' && text[index + 1] == '<')
             {
                 angleDepth++;
                 index++;
                 continue;
             }
-            if (!quoted && angleDepth > 0 && index + 1 < text.Length &&
+            if (!quoted && jsonDepth == 0 && angleDepth > 0 && index + 1 < text.Length &&
                 character == '>' && text[index + 1] == '>')
             {
                 angleDepth--;
                 index++;
                 continue;
             }
-            if (!quoted && angleDepth == 0 && char.IsWhiteSpace(character))
+            if (!quoted && angleDepth == 0 && jsonDepth == 0 && char.IsWhiteSpace(character))
             {
                 AddToken(tokens, text, tokenStart, index - tokenStart, lineSpan, encoding);
                 tokenStart = -1;

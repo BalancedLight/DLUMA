@@ -1,0 +1,2 @@
+,call-mod <<ring_bell>> -mod=example.workshop.marker.audio -handler=play-at-marker -arguments={"marker":"WorkshopBellMarker","cue":"Workshop_Bell","volume":0.75} -wait=0
+,call-mod <<play_gate_cue>> -mod=example.workshop.marker.audio -handler=play-at-marker -arguments={"marker":"WorkshopGateMarker","cue":"Workshop_Gate"} -wait=0

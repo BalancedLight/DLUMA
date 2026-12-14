@@ -3,7 +3,11 @@
 
 #include <stddef.h>
 
-extern const char g_dluma_lua54_stdlib_source[];
+/* Private, read-only text buffer; size excludes the trailing NUL. */
+extern const char* const g_dluma_lua54_stdlib_source;
 extern const size_t g_dluma_lua54_stdlib_source_size;
+
+/* Private bootstrap module loader. */
+int dluma_lua54_stdlib_module(unsigned int index, const char** source, size_t* size);
 
 #endif

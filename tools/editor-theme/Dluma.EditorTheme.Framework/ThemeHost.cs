@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -14,7 +17,35 @@ namespace Dluma.EditorTheme.Framework
         private static bool started, stopping, failed;
         private static int pending;
 
-        public static int Initialize(string argument) { return SetTheme(argument, true); }
+        public static int Initialize(string argument)
+        {
+            var result = SetTheme(argument, true);
+            if (result >= 0 && !string.Equals(Environment.GetEnvironmentVariable("DLUMA_EDITOR_MATERIAL_REFRESH"),
+                "off", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var editorDir = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
+                    var stockPath = Path.Combine(editorDir, "MEControl_x64_rwdi.dll");
+                    foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        if (assembly.IsDynamic || !string.Equals(assembly.GetName().Name, "MEControl_x64_rwdi", StringComparison.Ordinal)
+                            || !string.Equals(assembly.Location, stockPath, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        var installed = MaterialRefresh.Install(assembly, assembly.Location);
+                        Trace.WriteLine(installed ? "DLUMA Material Editor refresh optimization installed."
+                            : "DLUMA Material Editor refresh optimization unavailable: " + MaterialRefresh.LastError);
+                        break;
+                    }
+                }
+                catch (Exception error)
+                {
+                    // Compatibility failures must not stop the Editor or managed theming.
+                    Trace.WriteLine("DLUMA Material Editor refresh optimization unavailable: " + error.Message);
+                }
+            }
+            return result;
+        }
         public static int Apply(string argument) { return SetTheme(argument, false); }
 
         private static int SetTheme(string argument, bool initialize)

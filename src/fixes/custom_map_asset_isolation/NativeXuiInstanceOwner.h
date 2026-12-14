@@ -26,8 +26,14 @@ struct Instance {
     unsigned char sha256[32];std::uint32_t epoch;
     Life life;Origin origin;bool exact_input;bool birth_pending;
 };
+/* The summary is an optional acceleration. On exhaustion or inconsistency,
+ * collection falls back to scanning the authoritative records. */
+constexpr std::size_t kRetiredOwners=128;
+struct RetiredOwnerCount {xui_content::Key manager={};std::uint32_t count=0;};
 struct State {
     void* lock=nullptr;Instance records[kInstances]={};
+    RetiredOwnerCount retired_owners[kRetiredOwners]={};
+    bool retired_counts_incomplete=false;
     std::uintptr_t writer_addresses[128]={};
     std::uint32_t writer_threads[128]={};
     std::uint64_t concurrency_revision=0;

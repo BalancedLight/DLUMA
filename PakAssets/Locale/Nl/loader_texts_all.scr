@@ -483,3 +483,6 @@ String("DLUMA_Nightly_Ok", "Sluiten")
 String("DLUMA_Nightly_UpdateBody", "De beschikbare nachtelijke build installeren nadat het spel is gesloten? Commit: ")
 String("DLUMA_Nightly_RestoreBody", "De vorige build herstellen nadat het spel is gesloten?")
 String("DLUMA_Nightly_ErrorBody", "De update kon niet worden gecontroleerd of gestart. Probeer het opnieuw.")
+
+String("DLUMA_Crash_Open_Log_Folder", "Logboekmap openen")
+String("DLUMA_Crash_Open_Dump_Folder", "Dumpmap openen")

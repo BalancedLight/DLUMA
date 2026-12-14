@@ -5,11 +5,14 @@
  * only the two MenuSteamWorkshop lifecycle callbacks and public start/stop
  * entry points are wrapped.
  */
+static void dluma_ui_fix_restore_lifecycle_hooks(void);
+#define DLUMA_UI_RESTORE_WORKSHOP_WRAPPERS() dluma_ui_fix_restore_lifecycle_hooks()
 #define dluma_ui_start dluma_ui_start_base
 #define dluma_ui_stop dluma_ui_stop_base
 #define dluma_ui_workshop_post_hook dluma_ui_workshop_post_hook_base
 #define dluma_ui_workshop_show_hook dluma_ui_workshop_show_hook_base
 #include "dlw_ui.c"
+#undef DLUMA_UI_RESTORE_WORKSHOP_WRAPPERS
 #undef dluma_ui_start
 #undef dluma_ui_stop
 #undef dluma_ui_workshop_post_hook
@@ -781,7 +784,7 @@ static void dluma_ui_fix_refresh_workshop_after_capacity(
             g_dluma_workshop_menu_level, 1);
 }
 
-static void __fastcall dluma_ui_workshop_show_hook(
+static void dluma_ui_workshop_show_body(
     void *screen, void *ui_data)
 {
     /* ShowScreen can rebuild children while retaining the same screen
@@ -807,6 +810,8 @@ static void __fastcall dluma_ui_workshop_show_hook(
             DLUMA_UI_MOD_CONFIG_VISIBLE_ROWS);
     dluma_ui_workshop_show_hook_base(screen, ui_data);
 
+    if (dluma_atomic_compare_exchange(&g_dluma_registry_hooks_stopping, 0, 0))
+        return;
     if (dluma_ui_is_stock_workshop_screen(screen))
     {
         /* ShowScreen recreated row objects.  Rebuild once against the final
@@ -865,10 +870,12 @@ static void __fastcall dluma_ui_workshop_show_hook(
     }
 }
 
-static void __fastcall dluma_ui_workshop_post_hook(void *screen)
+static void dluma_ui_workshop_post_body(void *screen)
 {
     dluma_ui_workshop_post_hook_base(screen);
 
+    if (dluma_atomic_compare_exchange(&g_dluma_registry_hooks_stopping, 0, 0))
+        return;
     if (dluma_ui_is_loader_settings_screen(screen))
     {
         dluma_ui_fix_apply_settings_initial_focus();
@@ -917,6 +924,23 @@ static void __fastcall dluma_ui_workshop_post_hook(void *screen)
     }
 }
 
+static void __fastcall dluma_ui_workshop_show_hook(void *screen, void *ui_data)
+{
+    dluma_atomic_increment(&g_dluma_registry_active_calls);
+    if (dluma_atomic_compare_exchange(&g_dluma_registry_hooks_stopping, 0, 0))
+        dluma_ui_workshop_show_hook_base(screen, ui_data);
+    else
+        dluma_ui_workshop_show_body(screen, ui_data);
+    dluma_atomic_decrement(&g_dluma_registry_active_calls);
+}
+
+static void __fastcall dluma_ui_workshop_post_hook(void *screen)
+{
+    dluma_atomic_increment(&g_dluma_registry_active_calls);
+    dluma_ui_workshop_post_body(screen);
+    dluma_atomic_decrement(&g_dluma_registry_active_calls);
+}
+
 static VOID CALLBACK dluma_ui_fix_timer_proc(
     HWND window, unsigned int message, UINT_PTR timer_id, DWORD time_ms)
 {
@@ -924,7 +948,8 @@ static VOID CALLBACK dluma_ui_fix_timer_proc(
     (void)message;
     (void)timer_id;
     (void)time_ms;
-    if (!g_dluma.stop_requested && !g_dluma_ui_stopping)
+    if (!g_dluma.stop_requested && !g_dluma_ui_stopping &&
+        !dluma_atomic_compare_exchange(&g_dluma_registry_hooks_stopping, 0, 0))
         dluma_ui_fix_install_lifecycle_hooks();
 }
 
@@ -971,7 +996,9 @@ void dluma_ui_stop(void)
         KillTimer(0, g_dluma_ui_fix_timer_id);
         g_dluma_ui_fix_timer_id = 0;
     }
-    dluma_ui_fix_restore_lifecycle_hooks();
+    dluma_ui_stop_base();
+    if (!dluma_ui_stop_succeeded())
+        return;
     g_dluma_ui_fix_settings_initial_focus_pending = 0;
     g_dluma_ui_fix_logs_initial_focus_pending = 0;
     g_dluma_ui_fix_logs_navigation_sync_depth = 0;
@@ -984,7 +1011,6 @@ void dluma_ui_stop(void)
            sizeof(g_dluma_ui_fix_logs_message_controls));
     g_dluma_ui_fix_logs_message_screen = 0;
     g_dluma_ui_fix_logs_messages_ready = 0;
-    dluma_ui_stop_base();
     if (!native_stopped || !appearance_stopped)
     {
         /* The native subsystem retained its code/data after a hook ownership

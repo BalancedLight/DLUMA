@@ -13,6 +13,7 @@ int dluma_boss_actions_start(HMODULE gamedll);
  * caller thread and the shared strict bootstrap proof are required. Retail
  * and Editor cold profiles remain unsupported. Legacy start() refuses. */
 int dluma_boss_actions_start_cold(HMODULE gamedll, int before_original_initializer);
+void dluma_boss_actions_clock_frame(void* game_subobject);
 void dluma_boss_actions_on_map_generation_changed(unsigned int map_generation);
 /* Internal authoritative context publication only; never a mod-facing grant.
  * Ordinary builds are a no-op. Private diagnostics validate the configured

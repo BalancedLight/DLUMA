@@ -180,6 +180,28 @@ static int test_quest_phase_manifest(void)
     return 1;
 }
 
+static int test_required_native_manifest(void)
+{
+    static const char body[] =
+        "\"schema\":\"dluma.mod.v1\",\"api_version\":\"1.0\",\"id\":\"test.required\","
+        "\"name\":\"Required mod\",\"version\":\"1.0.0\",\"description\":\"\","
+        "\"author\":\"DLUMA\",\"language\":\"native\",\"entry\":\"main.mod\","
+        "\"load_priority\":0,\"access\":[]";
+    char document[512];
+    DlumaModManifest manifest;
+    DlumaModManifestDiagnostic diagnostic;
+    int length = snprintf(document, sizeof(document),
+        "{%s,\"scope\":\"project\",\"required\":true}", body);
+    CHECK(length > 0 && length < (int)sizeof(document));
+    CHECK(parse_manifest(document, (unsigned int)length, &manifest, &diagnostic));
+    CHECK(manifest.required_for_map == 1U);
+    length = snprintf(document, sizeof(document),
+        "{%s,\"scope\":\"global\",\"required\":true}", body);
+    CHECK(length > 0 && length < (int)sizeof(document));
+    CHECK(!parse_manifest(document, (unsigned int)length, &manifest, &diagnostic));
+    return 1;
+}
+
 static int test_manifest_rejections(void)
 {
     static const char duplicate[] =
@@ -455,6 +477,9 @@ int main(void)
     int passed = 0;
     if (!test_json_skip_numbers()) return 1;
     puts("[PASS] strict generic JSON number skipping");
+    ++passed;
+    if (!test_required_native_manifest()) return 1;
+    puts("[PASS] required native mod advisory manifest");
     ++passed;
     if (!test_valid_manifest()) return 1;
     puts("[PASS] shared manifest");

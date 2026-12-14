@@ -9,6 +9,8 @@ static DlumaPlayerVitalsSnapshot sample = {75.0f, 140.0f, 1U};
 static int replacement_state;
 static void* current_player_state = &sample;
 static DlumaModOwner* revoke_during_read;
+static DlumaModOwner* advance_during_read;
+static DlumaModOwner* retire_during_read;
 static const DlumaPlayerVariableDefinition variable_definition = {
     "camera_default_fov", 779U, 20.0f, 170.0f
 };
@@ -20,6 +22,8 @@ int dluma_player_actor_binding_read_vitals(DlumaPlayerVitalsSnapshot* out)
 {
     ++sample_calls;
     if (revoke_during_read) dluma_player_service_revoke_owner(revoke_during_read->owner_id);
+    if (advance_during_read) ++advance_during_read->map_generation;
+    if (retire_during_read) retire_during_read->state = DLUMA_MOD_OWNER_REVOKING;
     if (!sample_ready) return 0;
     *out = sample;
     return 1;
@@ -135,6 +139,47 @@ static int test_variable_reset_transaction(void)
     return 0;
 }
 
+static int test_grouped_vitals(void)
+{
+    DlumaModOwner owner = {0};
+    DlumaNoRequest request = {0};
+    DlumaPlayerVitalsResult result = {0};
+    owner.owner_id = 41;
+    owner.state = DLUMA_MOD_OWNER_ACTIVE;
+    owner.map_generation = 9;
+    request.struct_size = sizeof(request);
+    request.struct_version = 1U;
+    result.struct_size = sizeof(result);
+    result.struct_version = 1U;
+    sample.health = 10.0f;
+    sample.max_health = 140.0f;
+    sample.alive = 0U;
+    sample_calls = 0;
+    CHECK(dluma_player_service_invoke(&owner, 3016U, &request, &result) == DLUMA_STATUS_OK);
+    CHECK(sample_calls == 1 && owner.active_handles == 0);
+    CHECK(result.health == 10.0f && result.max_health == 140.0f && !result.alive && result.map_generation == 9U);
+    result.health = -100.0f;
+    sample_ready = 0;
+    CHECK(dluma_player_service_invoke(&owner, 3016U, &request, &result) == DLUMA_STATUS_UNAVAILABLE);
+    CHECK(result.health == -100.0f && sample_calls == 2);
+    sample_ready = 1;
+    advance_during_read = &owner;
+    CHECK(dluma_player_service_invoke(&owner, 3016U, &request, &result) == DLUMA_STATUS_STALE_HANDLE);
+    advance_during_read = NULL;
+    CHECK(result.health == -100.0f && sample_calls == 3);
+    retire_during_read = &owner;
+    CHECK(dluma_player_service_invoke(&owner, 3016U, &request, &result) == DLUMA_STATUS_OWNER_REVOKED);
+    retire_during_read = NULL;
+    CHECK(result.health == -100.0f && sample_calls == 4);
+    CHECK(dluma_player_service_invoke(&owner, 3016U, &request, &result) == DLUMA_STATUS_OWNER_REVOKED);
+    owner.state = DLUMA_MOD_OWNER_ACTIVE;
+    owner.map_generation = 0U;
+    CHECK(dluma_player_service_invoke(&owner, 3016U, &request, &result) == DLUMA_STATUS_UNAVAILABLE);
+    CHECK(result.health == -100.0f && sample_calls == 4);
+    puts("grouped player vitals service: ok");
+    return 0;
+}
+
 int main(void)
 {
     DlumaModOwner owner = {0}, other = {0};
@@ -185,6 +230,7 @@ int main(void)
     CHECK(!dluma_capability_registry_ready(&capabilities, DLUMA_CAPABILITY_PLAYER_VITALS));
     CHECK(test_variable_reset_transaction() == 0);
     CHECK(test_player_handle_retirement() == 0);
+    CHECK(test_grouped_vitals() == 0);
     puts("player vitals service: ok");
     return 0;
 }

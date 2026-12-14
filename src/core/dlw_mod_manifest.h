@@ -65,6 +65,7 @@ typedef struct DlumaModManifest {
     unsigned int companion_count;
     unsigned int host_flags;
     unsigned int hosts_explicit;
+    unsigned int required_for_map;
     DlumaModQuestPhaseHandlerDeclaration quest_phase_handlers[
         DLUMA_MOD_MANIFEST_MAX_QUEST_PHASE_HANDLERS];
     unsigned int quest_phase_handler_count;

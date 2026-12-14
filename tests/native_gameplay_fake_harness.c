@@ -1,5 +1,6 @@
 #include "../src/dlw_common.h"
 #include "../src/dlw_native_gameplay.h"
+#include "../src/bindings/dlw_player_actor_binding.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -41,6 +42,26 @@
  * bridge has its own copied-ABI contract tests and deliberately remains
  * unavailable without the exact Player PE. */
 static int g_fake_hud_available;
+static int g_fake_authoritative_frame;
+
+/* The general world fixture has no authoritative Player frame. Its fake
+ * objects must not qualify the production-only local control direction. */
+int dluma_engine_game_frame_dispatch_active_on_current_thread(const DlumaEngineState* state)
+{
+    (void)state;
+    return g_fake_authoritative_frame;
+}
+
+int dluma_player_actor_binding_frame_ready(void)
+{
+    return 0;
+}
+
+int dluma_player_actor_binding_current_frame(DlumaPlayerActorFrame* output)
+{
+    (void)output;
+    return 0;
+}
 
 int dluma_quest_hud_is_available(void)
 {
@@ -183,6 +204,7 @@ typedef struct FakeWorld {
     uint32_t local_set_calls;
     uint32_t sensor_inside_calls;
     uint32_t object_by_id_calls;
+    uint32_t world_position_calls;
     uint32_t subtitle_show_calls;
     uint32_t subtitle_hide_calls;
     uint32_t radio_dialog_calls;
@@ -194,6 +216,7 @@ typedef struct FakeWorld {
     FakeObject* last_action_chain;
     int action_chain_fail;
     uint32_t active_generation;
+    uint32_t marker_reload_during_read;
     int32_t alias_id;
     FakeObject* alias_object;
     int32_t promote_owner_on_lookup_id;
@@ -558,6 +581,12 @@ static int fake_world_get_position(
     position->x = value->position[0];
     position->y = value->position[1];
     position->z = value->position[2];
+    ++world->world_position_calls;
+    if (world->marker_reload_during_read) {
+        uint32_t generation = world->marker_reload_during_read;
+        world->marker_reload_during_read = 0;
+        fake_change_generation(world, generation);
+    }
     return 1;
 }
 
@@ -1362,6 +1391,13 @@ static int case_world_position_revalidates_handle_and_copies_vector(void)
     CHECK(dluma_native_gameplay_supported_capabilities() &
           DLUMA_LUA54_CAP_WORLD_POSITION);
     CHECK(dluma_native_gameplay_capabilities() & DLUMA_LUA54_CAP_WORLD_POSITION);
+    CHECK(!dluma_native_gameplay_player_control_forward_supported());
+    memset(&position, 0, sizeof(position));
+    position.x = 9.0f;
+    CHECK(!dluma_native_gameplay_player_control_forward(70, &position));
+    CHECK(!dluma_native_gameplay_player_position_supported());
+    CHECK(!dluma_native_gameplay_player_position(70, &position));
+    CHECK(position.x == 9.0f);
     CHECK(fake_find(44, 70, "DLUMA_LocalA", "ModelObject", &object, &error));
     memset(&position, 0, sizeof(position));
     fake_error(&error);
@@ -1391,6 +1427,210 @@ static int case_world_position_revalidates_handle_and_copies_vector(void)
     CHECK(!dluma_native_gameplay_world_get_position(
         44, object.handle_id, 70, &position, &error));
     CHECK(fake_streq(error.code, "stale_object_handle"));
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_marker_position_exact_name_class_and_copy(void)
+{
+    FakeWorld world;
+    DlumaLua54Vec3 position = {0};
+    DlumaLua54Object object = {0};
+    DlumaLua54Error error;
+    uint32_t i;
+    fake_init_world(&world);
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world,
+        DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 101));
+    fake_error(&error);
+    position.x = -99.0f;
+    CHECK(!dluma_native_gameplay_world_marker_position(
+        101, "DLUMA_LocalA", "", &position, &error));
+    CHECK(fake_streq(error.code, "wrong_thread") && error.retryable && position.x == -99.0f);
+    g_fake_authoritative_frame = 1;
+    for (i = 0; i < 600U; ++i)
+        CHECK(dluma_native_gameplay_world_marker_position(
+            101, "DLUMA_LocalA", "IGSObject", &position, &error));
+    CHECK(position.x == 12.0f && position.y == 12.25f && position.z == 12.5f);
+    CHECK(fake_find(44, 101, "DLUMA_LocalA", "ModelObject", &object, &error));
+    CHECK(object.handle_id == 1U);
+    position.x = -99.0f;
+    CHECK(!dluma_native_gameplay_world_marker_position(101, "dluma_locala", "", &position, &error));
+    CHECK(fake_streq(error.code, "not_found") && position.x == -99.0f);
+    CHECK(!dluma_native_gameplay_world_marker_position(101, "DLUMA_LocalA", "SensorArea", &position, &error));
+    CHECK(fake_streq(error.code, "wrong_object_class") && position.x == -99.0f);
+    world.objects[2].base_class_flags &= ~FAKE_BASE_CONTROL_OBJECT;
+    CHECK(!dluma_native_gameplay_world_marker_position(101, "DLUMA_LocalA", "", &position, &error));
+    CHECK(fake_streq(error.code, "world_position_unavailable") && position.x == -99.0f);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_marker_position_rejects_stale_and_duplicates(void)
+{
+    FakeWorld world;
+    DlumaLua54Vec3 position = {0};
+    DlumaLua54Error error;
+    fake_init_world(&world);
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world,
+        DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 103));
+    position.x = -99.0f;
+    fake_error(&error);
+    g_fake_authoritative_frame = 1;
+    world.marker_reload_during_read = 104;
+    CHECK(!dluma_native_gameplay_world_marker_position(103, "DLUMA_LocalA", "", &position, &error));
+    CHECK(fake_streq(error.code, "stale_map_generation") && position.x == -99.0f && error.retryable);
+    CHECK(!dluma_native_gameplay_world_marker_position(103, "DLUMA_LocalA", "", &position, &error));
+    CHECK(fake_streq(error.code, "stale_map_generation") && position.x == -99.0f);
+    CHECK(!dluma_native_gameplay_world_marker_position(104, "DLUMA_LocalA", "", &position, &error));
+    CHECK(fake_streq(error.code, "world_index_not_ready") && error.retryable && position.x == -99.0f);
+    world.objects[2].position[0] = 42.0f;
+    CHECK(fake_scan_to_terminal());
+    CHECK(dluma_native_gameplay_world_marker_position(104, "DLUMA_LocalA", "ModelObject", &position, &error));
+    CHECK(position.x == 42.0f);
+    world.objects[2].position[0] = 1000001.0f;
+    CHECK(!dluma_native_gameplay_world_marker_position(104,"DLUMA_LocalA","",&position,&error));
+    CHECK(fake_streq(error.code,"world_position_unavailable") && position.x == 42.0f);
+    dluma_native_gameplay_stop();
+
+    fake_init_world(&world);
+    world.objects[3].name = "DLUMA_LocalA";
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world,
+        DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 105));
+    CHECK(!dluma_native_gameplay_world_marker_position(105, "DLUMA_LocalA", "ModelObject", &position, &error));
+    CHECK(fake_streq(error.code, "ambiguous") && position.x == 42.0f);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+
+static int case_ai_nearby_indexed_scope_and_order(void)
+{
+    FakeWorld world;
+    DlumaLua54IndexedAiRequest request = { 201, DLUMA_LUA54_AI_INDEX_HUMAN, 3, 5.0 };
+    DlumaLua54Vec3 origin = { sizeof(origin), 0.0f, 0.0f, 0.0f };
+    DlumaLua54IndexedAiResult result = {0};
+    DlumaLua54Object handle = {0};
+    DlumaLua54Error error;
+    uint32_t i;
+    fake_init_world(&world);
+    /* Two tied identities with the same name; a closer AI of another class;
+     * a closer human in a same-name child level; a PlayerDI at the origin. */
+    fake_init_object(&world, 0, 20, "Duplicate", "HumanAI");
+    fake_init_object(&world, 1, 11, "Duplicate", "HumanAI");
+    fake_init_object(&world, 2, 12, "OtherClass", "AI");
+    fake_init_object(&world, 3, 13, "ChildActor", "HumanAI");
+    fake_init_object(&world, 4, 14, "Player", "PlayerDI");
+    world.objects[3].level = world.same_map_level;
+    world.objects[0].position[0] = 3.0f; world.objects[0].position[1] = 4.0f; world.objects[0].position[2] = 0.0f;
+    world.objects[1].position[0] = 0.0f; world.objects[1].position[1] = 0.0f; world.objects[1].position[2] = 5.0f;
+    for (i = 2; i < world.object_count; ++i)
+        world.objects[i].position[0] = world.objects[i].position[1] = world.objects[i].position[2] = 0.0f;
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world, DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 201));
+    fake_error(&error);
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code, "wrong_thread") && error.retryable);
+    g_fake_authoritative_frame = 1;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.struct_size == sizeof(result) && result.map_generation == 201 && result.count == 2);
+    CHECK(result.rows[0].object_id == 11 && result.rows[1].object_id == 20);
+    CHECK(result.rows[0].distance_squared == 25 && result.rows[1].distance_squared == 25);
+    CHECK(result.rows[0].position.z == 5.0f && result.rows[1].position.y == 4.0f);
+    CHECK(fake_streq(result.rows[0].name,"Duplicate") && fake_streq(result.rows[1].name,"Duplicate"));
+    CHECK(world.world_position_calls == 2U);
+    request.limit = 1;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.count == 1 && result.rows[0].object_id == 11);
+    request.radius = 4.999;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error) && result.count == 0);
+    request.exact_class = DLUMA_LUA54_AI_INDEX_ANY;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.count == 1 && result.rows[0].object_id == 12 && result.rows[0].distance_squared == 0);
+    for (i = 0; i < 600U; ++i)
+        CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_find(77, 201, "OtherClass", "", &handle, &error) && handle.handle_id == 1U);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_ai_nearby_indexed_stale_or_unreadable(void)
+{
+    FakeWorld world;
+    DlumaLua54IndexedAiRequest request = { 202, DLUMA_LUA54_AI_INDEX_ANY, 1, 200.0 };
+    DlumaLua54Vec3 origin = { sizeof(origin), 0.0f, 0.0f, 0.0f };
+    DlumaLua54IndexedAiResult result = {0};
+    DlumaLua54Error error;
+    fake_init_world(&world);
+    fake_init_object(&world, 2, 12, "ActorA", "AI");
+    fake_init_object(&world, 3, 13, "ActorB", "HumanAI");
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world, DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 202));
+    g_fake_authoritative_frame = 1;
+    fake_error(&error);
+    result.count = 99;
+    world.objects[3].world_position_fail = 1;
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"world_position_unavailable") && error.retryable && result.count == 99);
+    world.objects[3].world_position_fail = 0;
+    world.objects[3].dynamic_class = "PlayerDI";
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"ai_index_entry_changed") && error.retryable && result.count == 99);
+    world.objects[3].dynamic_class = "HumanAI";
+    world.marker_reload_during_read = 203;
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"stale_map_generation") && error.retryable && result.count == 99);
+    request.map_generation = 203;
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"world_index_not_ready") && result.count == 99);
+    world.objects[2].position[0] = 99.0f;
+    CHECK(fake_scan_to_terminal());
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.map_generation == 203 && result.count == 1 && result.rows[0].object_id == 13);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_ai_nearby_indexed_budget_no_sampling(void)
+{
+    static FakeObject objects[129];
+    FakeWorld world;
+    DlumaLua54IndexedAiRequest request = { 204, DLUMA_LUA54_AI_INDEX_ANY, 1, 200.0 };
+    DlumaLua54Vec3 origin = { sizeof(origin), 0.0f, 0.0f, 0.0f };
+    DlumaLua54IndexedAiResult result = {0};
+    DlumaLua54Error error;
+    uint32_t i;
+    fake_init_world(&world);
+    world.objects = objects;
+    world.object_count = DLUMA_ARRAY_COUNT(objects);
+    for (i = 0; i < world.object_count; ++i)
+        fake_init_object(&world, i, (int32_t)i, "IndexedActor", i ? "AI" : "HumanAI");
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world, DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_WORLD_POSITION, 204));
+    g_fake_authoritative_frame = 1;
+    fake_error(&error);
+    result.count = 99;
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"ai_index_query_limit") && !error.retryable);
+    CHECK(result.count == 99 && world.world_position_calls == 0);
+    request.exact_class = DLUMA_LUA54_AI_INDEX_AI;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.map_generation == 204 && result.count == 1 && result.rows[0].object_id == 1);
+    CHECK(world.world_position_calls == 128);
+    request.exact_class = DLUMA_LUA54_AI_INDEX_HUMAN;
+    CHECK(dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(result.count == 1 && result.rows[0].object_id == 0);
+    CHECK(world.world_position_calls == 129);
+    request.radius = 201.0;
+    CHECK(!dluma_native_gameplay_ai_nearby_indexed(&request, &origin, &result, &error));
+    CHECK(fake_streq(error.code,"invalid_argument") && world.world_position_calls == 129);
+    g_fake_authoritative_frame = 0;
     dluma_native_gameplay_stop();
     return 1;
 }
@@ -1480,6 +1720,55 @@ static int case_handle_capacity_fails_closed(void)
                         &object, &error));
     CHECK(!fake_find(513, 35, "HandleTarget", "", &object, &error));
     CHECK(fake_streq(error.code, "object_handle_limit"));
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_world_index_copies_exact_class_without_handles(void)
+{
+    FakeWorld world;
+    DlumaLua54WorldIndexPage page;
+    DlumaLua54Object object;
+    DlumaLua54Error error;
+    uint32_t calls, cursor, i;
+    uint64_t epoch;
+    unsigned int seen = 0;
+    fake_init_world(&world);
+    fake_link_linear(&world);
+    CHECK(fake_start_ready(&world, DLUMA_NATIVE_READY_WORLD_FIND, 54));
+    calls = world.object_by_id_calls;
+
+    memset(&page, 0, sizeof(page));
+    page.struct_size = sizeof(page); fake_error(&error);
+    CHECK(dluma_native_gameplay_world_list_indexed(54, "ModelObject", 0, 0, 1,
+        &page, &error));
+    CHECK(page.map_generation == 54 && page.count == 1 && page.next_index);
+    CHECK(page.rows[0].object_id >= 12 && page.rows[0].object_id <= 14);
+    CHECK(fake_streq(page.rows[0].class_name, "ModelObject"));
+    seen |= 1u << (unsigned int)(page.rows[0].object_id - 12);
+    cursor = page.next_index;
+    epoch = page.index_epoch;
+    fake_error(&error);
+    CHECK(dluma_native_gameplay_world_list_indexed(54, "ModelObject", epoch, cursor, 2,
+        &page, &error));
+    CHECK(page.count == 2 && !page.next_index);
+    for (i = 0; i < page.count; ++i) {
+        CHECK(page.rows[i].object_id >= 12 && page.rows[i].object_id <= 14);
+        CHECK(page.rows[i].name[0] && fake_streq(page.rows[i].class_name, "ModelObject"));
+        seen |= 1u << (unsigned int)(page.rows[i].object_id - 12);
+    }
+    CHECK(seen == 7 && world.object_by_id_calls == calls);
+    CHECK(dluma_native_gameplay_world_list_indexed(54, "modelobject", 0, 0, 1,
+        &page, &error));
+    CHECK(!page.count && !page.next_index && world.object_by_id_calls == calls);
+    CHECK(fake_find(12, 54, "DLUMA_LocalA", "", &object, &error));
+    CHECK(object.handle_id == 1u);
+    fake_change_generation(&world, 55);
+    CHECK(fake_scan_to_terminal());
+    fake_error(&error);
+    CHECK(!dluma_native_gameplay_world_list_indexed(55, "ModelObject", epoch, cursor, 2,
+        &page, &error));
+    CHECK(!page.count && fake_streq(error.code, "world_index_stale") && error.retryable);
     dluma_native_gameplay_stop();
     return 1;
 }
@@ -2711,11 +3000,17 @@ int main(void)
         {"duplicate_exact_names_rejected", case_duplicate_exact_names_rejected},
         {"handle_copies_metadata", case_handle_copies_metadata},
         {"world_position_revalidates_handle_and_copies_vector", case_world_position_revalidates_handle_and_copies_vector},
+        {"marker_position_exact_name_class_and_copy", case_marker_position_exact_name_class_and_copy},
+        {"marker_position_rejects_stale_and_duplicates", case_marker_position_rejects_stale_and_duplicates},
+        {"ai_nearby_indexed_scope_and_order", case_ai_nearby_indexed_scope_and_order},
+        {"ai_nearby_indexed_stale_or_unreadable", case_ai_nearby_indexed_stale_or_unreadable},
+        {"ai_nearby_indexed_budget_no_sampling", case_ai_nearby_indexed_budget_no_sampling},
         {"wrong_expected_class", case_wrong_expected_class},
         {"foreign_handle_rejected", case_foreign_handle_rejected},
         {"stale_generation_handle", case_stale_generation_handle},
         {"handle_revalidation_failure", case_handle_revalidation_failure},
         {"handle_capacity_fails_closed", case_handle_capacity_fails_closed},
+        {"world_index_copies_exact_class_without_handles", case_world_index_copies_exact_class_without_handles},
         {"world_find_epoch_change_rejects_handle_commit", case_world_find_epoch_change_rejects_handle_commit},
         {"derived_sensor_and_base_interface", case_derived_sensor_and_base_interface},
         {"wrong_sensor_class", case_wrong_sensor_class},

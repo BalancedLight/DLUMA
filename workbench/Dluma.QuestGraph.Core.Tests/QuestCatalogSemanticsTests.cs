@@ -14,8 +14,8 @@ public sealed class QuestCatalogSemanticsTests
     public void AuthoringMetadataKeepsNamedTemplatesAndInspectorBindings(string command, bool builtin)
     {
         var signature = $",{command} <<phase_name>> " +
-            (builtin ? "-mod=<<mod.id>> -handler=<<handler>> " : string.Empty) +
-            "-arguments=<<{}>> -wait=0";
+            (builtin ? "-mod=mod.id -handler=handler " : string.Empty) +
+            "-arguments={} -wait=0";
         var parameters = builtin ? "name mod handler arguments wait" : "name arguments wait";
         var edf = $"# DLUMA authoring: {signature}\n,{command} {parameters} =\n" +
             "  Phase -type=<<wait guard>> -name=<(,name)> -time=<(,wait)>\n";
@@ -27,7 +27,7 @@ public sealed class QuestCatalogSemanticsTests
         var arguments = Assert.Single(entry.InspectorFields, value => value.ParameterName == "arguments");
         Assert.Equal("arguments", arguments.NamedArgument);
         Assert.Null(arguments.Position);
-        Assert.True(arguments.RequiresAngleBrackets);
+        Assert.False(arguments.RequiresAngleBrackets);
         var wait = Assert.Single(entry.InspectorFields, value => value.ParameterName == "wait");
         Assert.Equal(QuestParameterEditorKind.Number, wait.EditorKind);
 
@@ -40,8 +40,24 @@ public sealed class QuestCatalogSemanticsTests
         var mutation = QuestInspectorMutationService.SetFieldValue(document, node.Id,
             arguments.Id, "{\"message\":\"hello world\"}");
         var result = QuestSourceEditService.Apply(source, mutation.Edits).Source;
-        Assert.Contains("-arguments=<<{\"message\":\"hello world\"}>>",
+        Assert.Contains("-arguments={\"message\":\"hello world\"}",
             Encoding.UTF8.GetString(result.Bytes.Span));
+    }
+
+    [Fact]
+    public void NestedJsonWithEscapesAndAnglesRemainsOneArgument()
+    {
+        const string signature = ",call-mod <<phase_name>> -mod=mod.id -handler=handler -arguments={} -wait=0";
+        var catalog = Extract(("extensions.edf", QuestCatalogFormat.Edf,
+            $"# DLUMA authoring: {signature}\n,call-mod name mod handler arguments wait =\n  Phase -type=<<wait guard>> -name=<(,name)> -time=<(,wait)>\n"));
+        const string json = "{\"nested\": {\"message\": \"hello \\\"world\\\" >>\"}, \"items\": [1, 2]}";
+        var text = signature.Replace("{}", json) + "\n";
+        var source = new QuestSourceSnapshot("json", "quests/example.pxsl", 1, Encoding.UTF8.GetBytes(text));
+        var document = PxslParser.Parse(source, catalog);
+        var node = Assert.Single(document.SemanticNodes);
+        Assert.Empty(QuestInspectorService.Inspect(document, node.Id).UnknownArguments);
+        var mutation = QuestInspectorMutationService.SetFieldValue(document, node.Id, "parameter:arguments", json);
+        Assert.Equal(text, Encoding.UTF8.GetString(QuestSourceEditService.Apply(source, mutation.Edits).Source.Bytes.Span));
     }
 
     [Fact]

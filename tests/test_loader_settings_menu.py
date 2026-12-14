@@ -1,6 +1,7 @@
 from pathlib import Path
 import re
 import zipfile
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -27,6 +28,22 @@ def xui_button(text: str, object_id: str) -> str:
     end = text.index("</UINaviButton>", position) + len("</UINaviButton>")
     assert start >= 0
     return text[start:end]
+
+
+def test_pause_options_contains_loader_settings_and_preserves_game_video_route():
+    source, = [p for p, entry in build_content_pack.SOURCES if entry == "data/menu/scr/MenuOptionsInGame.xui"]
+    scene = ET.parse(source).getroot().find("XuiScene")
+    assert scene.findtext("Properties/ClassOverride") == "MenuOptions"
+    buttons = {n.findtext("Properties/Id"): n.find("Properties") for n in scene.iter("UINaviButton")}
+    order = ["B_Game", "B_Controls", "B_Online", "B_Video", "B_DLUMALoaderSettings", "B_EyeTracking"]
+    assert set(buttons) == set(order)
+    for index, name in enumerate(order):
+        for direction in ("NavDown", "NavTabForward"):
+            assert buttons[name].findtext(direction) == order[(index + 1) % len(order)]
+        for direction in ("NavUp", "NavTabBackward"):
+            assert buttons[name].findtext(direction) == order[index - 1]
+    assert buttons["B_DLUMALoaderSettings"].findtext("PressPath") == "MenuDLUMALoaderSettings.xui"
+    assert buttons["B_Video"].findtext("PressPath") == "MenuOptionsVideoIngame.xui"
 
 
 def test_options_override_preserves_stock_controller_and_adds_loader_entry():
@@ -195,9 +212,11 @@ def test_settings_page_enables_the_native_background_name_rail_gate_safely():
         source.index("static int dluma_ui_install_registry_hooks") :
         source.index("static void dluma_ui_restore_registry_hooks_now")
     ]
-    assert re.search(r"void\s*\*\s*\*\s*slots\s*\[10\]", installer)
-    assert re.search(r"void\s*\*\s*expected\s*\[10\]", installer)
-    assert re.search(r"void\s*\*\s*hooks\s*\[10\]", installer)
+    assert re.search(r"void\s*\*\s*\*\s*slots\s*\[19\]", installer)
+    assert re.search(r"void\s*\*\s*expected\s*\[19\]", installer)
+    assert re.search(r"void\s*\*\s*hooks\s*\[19\]", installer)
+    assert "slots[9] = (void **)(base + DLUMA_DEVTOOLS_WORKSHOP_USES_BACKGROUND_SCREEN_NAME_SLOT_RVA)" in installer
+    assert re.search(r"hooks\[9\]\s*=\s*\(void \*\)dluma_ui_workshop_uses_background_screen_name_hook", installer)
     assert "FillMaps_descriptor_callback" not in installer
     assert "UsesBackgroundScreenName_slot" in installer
     assert "UsesBackgroundScreenName_prefix" in installer
@@ -218,6 +237,18 @@ def test_settings_page_enables_the_native_background_name_rail_gate_safely():
     assert "g_dluma_workshop_uses_background_screen_name_original" in restore
     assert "g_dluma_workshop_uses_background_screen_name_vtable_slot = 0" in restore
     assert "g_dluma_workshop_uses_background_screen_name_original = 0" in restore
+
+
+def test_workshop_modal_response_shares_the_existing_selection_slot():
+    ui = UI_PATH.read_text(encoding="utf-8")
+    native = (UI_PATH.parent / "dlw_restart_native.inl").read_text(encoding="utf-8")
+    assert "DLUMA_DEVTOOLS_WORKSHOP_SELECTION_SLOT_RVA 0x016F5CA0UL" in ui
+    assert 0x016F5388 + 0x918 == 0x016F5CA0
+    installer = ui[ui.index("static int dluma_ui_install_registry_hooks(void)\n{"):]
+    assert re.search(r"for\(i=1;i<8;\+\+i\)\s*\{\s*unsigned int kind=i/2", installer)
+    assert "for(slot=1;slot<8;++slot)" in installer
+    assert "dluma_ui_workshop_restart_response(screen, (unsigned int)selection)" in ui
+    assert "dluma_ui_restart_response(screen,operation,0,0)" in native
 
 
 def test_settings_screen_is_registered_for_native_presspath_navigation():
@@ -362,6 +393,8 @@ def test_settings_table_matches_supported_ini_contract_and_safe_bounds():
         "ui_overlay": "1",
         "audio_play": "1",
         "world_write": "1",
+        "quest_phase_handle": "1",
+        "quest_phase_observe": "1",
     }
     for key, fallback in local_defaults.items():
         row = re.search(
@@ -374,7 +407,7 @@ def test_settings_table_matches_supported_ini_contract_and_safe_bounds():
     sample_ini = (ROOT / "config" / "dluma.ini").read_text(
         encoding="utf-8"
     )
-    for key, fallback in local_defaults.items():
+    for key, fallback in {**local_defaults, "quest_write": "1", "events_enemy_killed": "1"}.items():
         assert f'DLUMA_READ_LOCAL_PERMISSION("{key}", {fallback},' in host
         assert f"{key}={fallback}" in sample_ini
     assert table.count("DLUMA_LOADER_CATEGORY_MOD_PERMISSIONS") == 10

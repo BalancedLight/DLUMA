@@ -483,3 +483,6 @@ String("DLUMA_Nightly_Ok", "Zavřít")
 String("DLUMA_Nightly_UpdateBody", "Nainstalovat dostupné noční sestavení po ukončení hry? Commit: ")
 String("DLUMA_Nightly_RestoreBody", "Obnovit předchozí verzi po ukončení hry?")
 String("DLUMA_Nightly_ErrorBody", "Aktualizaci nelze zkontrolovat ani spustit. Zkuste to znovu.")
+
+String("DLUMA_Crash_Open_Log_Folder", "Otevřít složku protokolů")
+String("DLUMA_Crash_Open_Dump_Folder", "Otevřít složku výpisů")

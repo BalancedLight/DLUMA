@@ -5,6 +5,7 @@
 
 #define DLUMA_XUI_DOCUMENT_PATH_CAPACITY 2048U
 #define DLUMA_XUI_DOCUMENT_COMPONENTS 137U
+#define DLUMA_XUI_LOCATION_LIMIT 4096U
 #define DLUMA_XUI_DOCUMENT_MAX_BYTES (8U*1024U*1024U)
 
 typedef enum DlumaXuiDocumentState {
@@ -27,7 +28,7 @@ typedef enum DlumaXuiDocumentError {
 typedef enum DlumaXuiDocumentRebuildResult {
     DLUMA_XUI_DOCUMENT_REBUILD_ENTERED_FAILURE=0,
     DLUMA_XUI_DOCUMENT_REBUILD_SUCCEEDED=1,
-    DLUMA_XUI_DOCUMENT_REBUILD_REFUSED=2
+    DLUMA_XUI_DOCUMENT_REBUILD_REFUSED=2, DLUMA_XUI_DOCUMENT_REBUILD_WAIT_LOCATION=3
 } DlumaXuiDocumentRebuildResult;
 typedef struct DlumaXuiDocumentIdentity {
     uint64_t owner, token;
@@ -52,6 +53,9 @@ typedef struct DlumaXuiDocumentSnapshot {
     uint32_t location_count;
     uint64_t location_identity;
     uint64_t location_bound[64];
+    /* Sorted opaque identities. Never dereference a saved value. */
+    uintptr_t required_locations[DLUMA_XUI_LOCATION_LIMIT];
+    uint32_t required_location_count;
 } DlumaXuiDocumentSnapshot;
 typedef struct DlumaXuiDocumentOps {
     void* user;
@@ -65,7 +69,12 @@ typedef struct DlumaXuiDocumentOps {
      * It returns failure after any uncertain entry; only rebuild(original) can
      * subsequently establish restoration. Never infer success from registration. */
     DlumaXuiDocumentRebuildResult (*rebuild)(void*,const DlumaXuiDocumentIdentity*,const DlumaXuiDocumentSource*,const DlumaXuiDocumentSnapshot*);
+    int (*prepare_restore)(void*,const DlumaXuiDocumentIdentity*,DlumaXuiDocumentSnapshot*);
+    DlumaXuiDocumentRebuildResult (*verify)(void*,const DlumaXuiDocumentIdentity*,const DlumaXuiDocumentSource*,const DlumaXuiDocumentSnapshot*);
 } DlumaXuiDocumentOps;
+typedef enum DlumaXuiConfirmedSource {
+    DLUMA_XUI_SOURCE_UNKNOWN, DLUMA_XUI_SOURCE_ORIGINAL, DLUMA_XUI_SOURCE_REPLACEMENT
+} DlumaXuiConfirmedSource;
 typedef struct DlumaXuiDocumentBackend {
     DlumaXuiDocumentOps ops;
     DlumaXuiDocumentIdentity identity;
@@ -74,6 +83,10 @@ typedef struct DlumaXuiDocumentBackend {
     DlumaXuiDocumentState state;
     DlumaXuiDocumentError error;
     unsigned char entered, cancel_requested, restore_requested, original_valid;
+    unsigned int verification_frames;
+    DlumaXuiConfirmedSource confirmed_source;
+    char original_name[DLUMA_XUI_DOCUMENT_PATH_CAPACITY];
+    char replacement_name[DLUMA_XUI_DOCUMENT_PATH_CAPACITY];
 } DlumaXuiDocumentBackend;
 
 #ifdef __cplusplus
@@ -86,6 +99,7 @@ DlumaXuiDocumentError dluma_xui_document_apply(DlumaXuiDocumentBackend*);
 DlumaXuiDocumentError dluma_xui_document_restore(DlumaXuiDocumentBackend*,DlumaXuiDocumentIdentity);
 DlumaXuiDocumentError dluma_xui_document_cancel(DlumaXuiDocumentBackend*,DlumaXuiDocumentIdentity);
 DlumaXuiDocumentError dluma_xui_document_release(DlumaXuiDocumentBackend*);
+DlumaXuiDocumentError dluma_xui_document_verify(DlumaXuiDocumentBackend*);
 int dluma_xui_document_map_destroyed(DlumaXuiDocumentBackend*,uint32_t);
 #ifdef __cplusplus
 }

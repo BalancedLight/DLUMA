@@ -20,8 +20,8 @@ def test_manifest_runtime_fake_harness():
         text=True,
         timeout=60,
     )
-    assert completed.stdout.count("[PASS]") == 7
-    assert "DLUMA manifest fake cases passed: 7" in completed.stdout
+    assert completed.stdout.count("[PASS]") == 8
+    assert "DLUMA manifest fake cases passed: 8" in completed.stdout
 
 
 def test_manifest_runtime_is_catalog_driven_and_length_aware():

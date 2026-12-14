@@ -30,14 +30,50 @@ only marks completion, and stock factory calls continue through the retained
 original factory.
 
 The loader recognizes `DLUMAPeriodicChoiceStart` with three authored names
-(flashback template phase, chatter template phase, and chatter group), and
+(flashback template phase, chatter template phase, and chatter group), an
+optional pair of duration strings (minimum and maximum seconds), and
 `DLUMAPeriodicChoiceStop` with no arguments. Names are 1–127 ASCII letters,
 digits, underscores, hyphens, or periods; the two phase names must differ.
-Periodic choice execution is **not available in this build**: valid commands
-log that status and complete without starting a scheduler. Invalid commands
-are logged and also complete, so they do not block a phase transition. Do not
-use these commands in a scenario expecting an effect yet. The offline scheduler
-and template checks are not evidence of an enabled game integration.
+Periodic choice execution is supported only after successful cold installation
+on the exact Developer Tools Player profile below. Other hosts or mismatched
+native entry points report unavailable and complete without starting work.
+Invalid commands are logged and also complete, so they do not block a phase.
+
+To choose a cadence, add **both** duration strings to Start. The three-argument
+form still defaults to 10–30 seconds for existing maps:
+
+```scr
+DLUMAPeriodicChoiceStart("FlashTemplate", "ChatterTemplate", "FinalAmbient", "6.25", "18");
+// Legacy default:
+DLUMAPeriodicChoiceStart("FlashTemplate", "ChatterTemplate", "FinalAmbient");
+```
+
+Durations use decimal seconds from 0.1 to 3600, with up to three digits after
+the decimal point. Use equal bounds for a fixed interval. Missing one bound,
+reversed bounds, or malformed values reject only this instruction, not the
+phase. A delay inside the inclusive range is drawn for the first choice and
+each subsequent choice. The scheduler counts known running game time only:
+pausing or losing the pause sample does not build a queue, and missed
+deadlines never produce catch-up effects. Each encounter can choose its own
+range without changing other maps.
+
+Start chooses one stock flashback or one-shot chatter at random. It uses the two
+real template phases named by the script; those phases
+must follow Start and must never be transition targets or otherwise activated.
+The chatter template must use `UseChatter("Play", group)` with a `Random(1)`
+group. Keep the finale pool as a separate survival-based copy so editing it
+does not change the survival encounter. A simultaneous `RandomLoop` would run
+independently of this chooser and must not be used for the selected group.
+
+Use Stop before leaving the encounter. Start reset/destruction, scenario cleanup,
+map changes and loader shutdown retire pending and active schedules. Each due
+deadline is consumed before one attempt; there is no fallback effect or immediate
+retry after an uncertain call. The borrowed native instruction is not retained
+between callbacks. General SDK infection calls have a separate actor-lifetime
+requirement and remain unavailable; this boss support does not enable them.
+
+Offline tests establish dispatch and cleanup contracts. Audible/visible results
+and reload behavior require acceptance on the matching Player build and assets.
 
 ## Windows adapter
 

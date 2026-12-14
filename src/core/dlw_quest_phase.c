@@ -542,22 +542,26 @@ static int dluma_qj_value(DlumaQuestJsonWriter* writer)
     return 0;
 }
 
-int dluma_quest_phase_json_canonicalize_object(
+static int dluma_qj_canonicalize_object(
     const void* bytes,
     unsigned int size,
     char* output,
     unsigned int output_capacity,
     unsigned int* output_size,
+    unsigned int* consumed,
     DlumaQuestPhaseDiagnostic* diagnostic)
 {
     DlumaQuestJsonWriter writer;
     if (diagnostic) dluma_qp_zero(diagnostic, (unsigned int)sizeof(*diagnostic));
     if (output_size) *output_size = 0;
-    if (!bytes || !size || size > DLUMA_QUEST_PHASE_MAX_ARGUMENT_BYTES ||
+    if (!bytes || !size ||
+        (!consumed && size > DLUMA_QUEST_PHASE_MAX_ARGUMENT_BYTES) ||
         !output || output_capacity < 3U || !output_size) {
         dluma_qp_diagnostic(diagnostic, 0U, "json_size", "JSON argument size is invalid");
         return 0;
     }
+    if (size > DLUMA_QUEST_PHASE_MAX_ARGUMENT_BYTES)
+        size = DLUMA_QUEST_PHASE_MAX_ARGUMENT_BYTES;
     dluma_qp_zero(&writer, (unsigned int)sizeof(writer));
     writer.begin = (const unsigned char*)bytes;
     writer.cursor = writer.begin;
@@ -571,15 +575,31 @@ int dluma_quest_phase_json_canonicalize_object(
         return 0;
     }
     if (!dluma_qj_value(&writer)) return 0;
-    dluma_qj_space(&writer);
-    if (writer.cursor != writer.end) {
-        dluma_qj_fail(&writer, "json_trailing", "trailing bytes follow the JSON object");
-        return 0;
+    if (consumed) {
+        *consumed = (unsigned int)(writer.cursor - writer.begin);
+    } else {
+        dluma_qj_space(&writer);
+        if (writer.cursor != writer.end) {
+            dluma_qj_fail(&writer, "json_trailing", "trailing bytes follow the JSON object");
+            return 0;
+        }
     }
     writer.output[writer.output_size] = 0;
     *output_size = writer.output_size;
     dluma_qp_diagnostic(diagnostic, 0U, "ok", "JSON arguments are valid");
     return 1;
+}
+
+int dluma_quest_phase_json_canonicalize_object(
+    const void* bytes,
+    unsigned int size,
+    char* output,
+    unsigned int output_capacity,
+    unsigned int* output_size,
+    DlumaQuestPhaseDiagnostic* diagnostic)
+{
+    return dluma_qj_canonicalize_object(
+        bytes, size, output, output_capacity, output_size, 0, diagnostic);
 }
 
 static int dluma_qp_identifier(const char* value, unsigned int maximum)
@@ -636,6 +656,25 @@ static int dluma_qp_expect(
         ++text;
     }
     return 1;
+}
+
+static int dluma_qp_named_id(
+    const unsigned char** cursor,
+    const unsigned char* end,
+    char* destination,
+    unsigned int capacity)
+{
+    const unsigned char* start = *cursor;
+    unsigned int size;
+    if (end - start >= 2 && start[0] == '<' && start[1] == '<') {
+        if (!dluma_qp_quoted(cursor, end, &start, &size)) return 0;
+    } else {
+        while (*cursor < end && **cursor != ' ' && **cursor != '\t') ++*cursor;
+        size = (unsigned int)(*cursor - start);
+    }
+    return dluma_qp_copy_n(destination, capacity, start, size) &&
+        dluma_qp_length(destination) == size &&
+        dluma_qp_identifier(destination, capacity - 1U);
 }
 
 static int dluma_qp_wait(
@@ -709,6 +748,9 @@ int dluma_quest_phase_parse_directive(
     char command[64];
     unsigned int command_size = 0;
     const unsigned char* wait_start;
+    const unsigned char* argument_start;
+    unsigned int argument_size;
+    int legacy_arguments;
     if (diagnostic) dluma_qp_zero(diagnostic, (unsigned int)sizeof(*diagnostic));
     if (!begin || !line_size || !output ||
         output->struct_size < sizeof(*output) ||
@@ -750,24 +792,30 @@ int dluma_quest_phase_parse_directive(
         goto syntax;
     if (!alias) {
         dluma_qp_skip_space(&cursor, end);
-        if (!dluma_qp_expect(&cursor, end, "-mod=" ) ||
-            !dluma_qp_quoted(&cursor, end, &value, &value_size) ||
-            !dluma_qp_copy_n(output->provider_mod, sizeof(output->provider_mod), value, value_size) ||
-            !dluma_qp_identifier(output->provider_mod, 127U)) goto syntax;
+        if (!dluma_qp_expect(&cursor, end, "-mod=") ||
+            !dluma_qp_named_id(&cursor, end, output->provider_mod,
+                (unsigned int)sizeof(output->provider_mod))) goto syntax;
         dluma_qp_skip_space(&cursor, end);
         if (!dluma_qp_expect(&cursor, end, "-handler=") ||
-            !dluma_qp_quoted(&cursor, end, &value, &value_size) ||
-            !dluma_qp_copy_n(output->handler_id, sizeof(output->handler_id), value, value_size) ||
-            !dluma_qp_identifier(output->handler_id, 127U)) goto syntax;
+            !dluma_qp_named_id(&cursor, end, output->handler_id,
+                (unsigned int)sizeof(output->handler_id))) goto syntax;
     }
     dluma_qp_skip_space(&cursor, end);
-    if (!dluma_qp_expect(&cursor, end, "-arguments=") ||
-        !dluma_qp_quoted(&cursor, end, &value, &value_size) ||
-        !dluma_quest_phase_json_canonicalize_object(
-            value, value_size, output->arguments,
+    if (!dluma_qp_expect(&cursor, end, "-arguments=")) goto syntax;
+    legacy_arguments = end - cursor >= 2 && cursor[0] == '<' && cursor[1] == '<';
+    if (legacy_arguments) cursor += 2;
+    argument_start = cursor;
+    if (!dluma_qj_canonicalize_object(
+            cursor, (unsigned int)(end - cursor), output->arguments,
             (unsigned int)sizeof(output->arguments),
-            &output->arguments_size, diagnostic))
+            &output->arguments_size, &argument_size, diagnostic))
         return 0;
+    cursor += argument_size;
+    if (legacy_arguments) {
+        dluma_qp_skip_space(&cursor, end);
+        if (cursor - argument_start > DLUMA_QUEST_PHASE_MAX_ARGUMENT_BYTES ||
+            !dluma_qp_expect(&cursor, end, ">>")) goto syntax;
+    }
     dluma_qp_skip_space(&cursor, end);
     if (!dluma_qp_expect(&cursor, end, "-wait=")) goto syntax;
     wait_start = cursor;
@@ -887,9 +935,9 @@ static int dluma_qp_append_macro(
         dluma_qp_append(output, capacity, size, command) &&
         dluma_qp_append(output, capacity, size, " <<phase_name>> ") &&
         (!builtin || dluma_qp_append(output, capacity, size,
-            "-mod=<<mod.id>> -handler=<<handler>> ")) &&
+            "-mod=mod.id -handler=handler ")) &&
         dluma_qp_append(output, capacity, size,
-            "-arguments=<<{}>> -wait=0\r\n") &&
+            "-arguments={} -wait=0\r\n") &&
         dluma_qp_append(output, capacity, size, ",") &&
         dluma_qp_append(output, capacity, size, command) &&
         dluma_qp_append(
@@ -932,13 +980,14 @@ int dluma_quest_phase_build_edf(
     return 1;
 }
 
-int dluma_quest_phase_build_compiler_line(
+static int dluma_qp_build_native_line(
     const char* command,
     const DlumaQuestPhaseDirective* directive,
     const char* wait_token,
     char* output,
     unsigned int output_capacity,
-    unsigned int* output_size)
+    unsigned int* output_size,
+    int for_validation)
 {
     unsigned int command_size = 0;
     unsigned int size = 0;
@@ -984,20 +1033,48 @@ int dluma_quest_phase_build_compiler_line(
         !dluma_qp_append(output, output_capacity, &size, ">> "))
         return 0;
     if (builtin_mod || builtin_lua || builtin_native) {
-        if (!dluma_qp_append(output, output_capacity, &size, "<<") ||
+        if (!dluma_qp_append(output, output_capacity, &size,
+                for_validation ? "-mod=" : "<<") ||
             !dluma_qp_append(
                 output, output_capacity, &size, directive->provider_mod) ||
-            !dluma_qp_append(output, output_capacity, &size, ">> <<") ||
+            !dluma_qp_append(output, output_capacity, &size,
+                for_validation ? " -handler=" : ">> <<") ||
             !dluma_qp_append(
                 output, output_capacity, &size, directive->handler_id) ||
-            !dluma_qp_append(output, output_capacity, &size, ">> "))
+            !dluma_qp_append(output, output_capacity, &size,
+                for_validation ? " " : ">> "))
             return 0;
     }
-    if (!dluma_qp_append(output, output_capacity, &size, "<<{}>> ") ||
+    if (!dluma_qp_append(output, output_capacity, &size,
+            for_validation ? "-arguments={} -wait=" : "<<{}>> ") ||
         !dluma_qp_append(output, output_capacity, &size, wait_token))
         return 0;
     *output_size = size;
     return 1;
+}
+
+int dluma_quest_phase_build_compiler_line(
+    const char* command,
+    const DlumaQuestPhaseDirective* directive,
+    const char* wait_token,
+    char* output,
+    unsigned int output_capacity,
+    unsigned int* output_size)
+{
+    return dluma_qp_build_native_line(
+        command, directive, wait_token, output, output_capacity, output_size, 0);
+}
+
+int dluma_quest_phase_build_validation_line(
+    const char* command,
+    const DlumaQuestPhaseDirective* directive,
+    const char* wait_token,
+    char* output,
+    unsigned int output_capacity,
+    unsigned int* output_size)
+{
+    return dluma_qp_build_native_line(
+        command, directive, wait_token, output, output_capacity, output_size, 1);
 }
 
 static int dluma_qp_registration_key(

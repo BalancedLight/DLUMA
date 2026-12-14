@@ -1,5 +1,6 @@
 #include "dlw_game_host_context.h"
 #include "dlw_player_service.h"
+#include "dlw_player_appearance.h"
 #include "dlw_media_service.h"
 #include "dlw_quest_phase_service.h"
 #include "dlw_quest_hud_service.h"
@@ -88,6 +89,7 @@ typedef struct DlumaGameHostState {
     DlumaGameHostSubscription* subscriptions;
     DlumaGameHostCompanion* companions;
     DlumaGameHostQuestHudOverride quest_hud[DLUMA_GAME_HOST_QUEST_HUD_LIMIT];
+    DlumaAppearanceDiagnosticState appearance_diagnostics;
     uint32_t timer_capacity;
     uint32_t subscription_capacity;
     uint32_t companion_capacity;
@@ -115,6 +117,40 @@ static DlumaGameHostState* dluma_game_host_state(
     state = (DlumaGameHostState*)context->state;
     return state->magic == DLUMA_GAME_HOST_STATE_MAGIC
         ? state : 0;
+}
+
+DlumaAppearanceDiagnosticState* dluma_game_host_context_appearance_diagnostics(
+    DlumaGameHostContext* context, const DlumaModOwner* owner)
+{
+    DlumaGameHostState* state = dluma_game_host_state(context);
+    return state && owner && state->owner == owner && !state->map_exit_suspended
+        ? &state->appearance_diagnostics : NULL;
+}
+
+int dluma_game_host_context_copy_local_config_schema(
+    DlumaGameHostContext* context, const DlumaModOwner* owner,
+    const DlumaModConfigIdentity* expected, DlumaLuaConfigSchema* out)
+{
+    const DlumaGameHostState* state = dluma_game_host_state(context);
+    const DlumaModConfigIdentity* current;
+    if (!state || !owner || state->owner != owner ||
+        owner->state != DLUMA_MOD_OWNER_ACTIVE ||
+        owner->language != DLUMA_MOD_LANGUAGE_LUA ||
+        (owner->scope != DLUMA_SCOPE_PROJECT && owner->scope != DLUMA_SCOPE_MAP) ||
+        !expected || !out || !state->config_schema)
+        return 0;
+    current = &state->config_identity;
+    if (!current->config_available || !expected->config_available ||
+        current->owner_kind != DLUMA_MOD_CONFIG_OWNER_LUA ||
+        expected->owner_kind != DLUMA_MOD_CONFIG_OWNER_LUA ||
+        dluma_stricmp(current->registry_key, expected->registry_key) != 0 ||
+        dluma_stricmp(current->storage_key, expected->storage_key) != 0 ||
+        dluma_stricmp(current->metadata_fingerprint, expected->metadata_fingerprint) != 0 ||
+        dluma_stricmp(current->config_schema_fingerprint, expected->config_schema_fingerprint) != 0 ||
+        dluma_stricmp(state->config_schema->fingerprint, expected->config_schema_fingerprint) != 0)
+        return 0;
+    memcpy(out, state->config_schema, sizeof(*out));
+    return 1;
 }
 
 static int dluma_game_host_copy_view(
@@ -1634,6 +1670,7 @@ void dluma_game_host_context_advance_scope(
     uint32_t index;
     int media_drained;
     if (!state) return;
+    memset(&state->appearance_diagnostics, 0, sizeof(state->appearance_diagnostics));
     dluma_game_host_quest_hud_clear(state);
     if (state->owner) {
         dluma_hud_surface_revoke_owner(state->owner->owner_id);
@@ -1696,6 +1733,7 @@ int dluma_game_host_context_suspend_map_for_exit(DlumaGameHostContext* context)
     int complete=1;
     if (!state) return context && !context->state;
     if (!state->owner) return 0;
+    memset(&state->appearance_diagnostics, 0, sizeof(state->appearance_diagnostics));
     state->map_exit_suspended=1U;
     dluma_mod_owner_begin_revoke(state->owner);
     dluma_game_host_quest_hud_clear(state);
@@ -1753,6 +1791,7 @@ void dluma_game_host_context_rebind_map(
         dluma_game_host_state(context);
     uint32_t index;
     if (!state || !state->owner) return;
+    memset(&state->appearance_diagnostics, 0, sizeof(state->appearance_diagnostics));
     dluma_game_host_quest_hud_clear(state);
     dluma_hud_surface_revoke_owner(state->owner->owner_id);
     dluma_xui_document_service_revoke(state->owner->owner_id,0U);

@@ -8,12 +8,18 @@ constexpr std::size_t kInputs=4096,kOwners=256,kPathBytes=512,kActiveLoads=64;
 enum class Route : std::uint8_t { Xml, BinaryPack, BinaryFile };
 enum class Realm : std::uint8_t { Unknown, Global, Project };
 struct Key {std::uintptr_t manager;std::uint64_t generation;};
+// Derivation is an origin edge; the generated native file keeps its own provider.
+struct Derivation {
+    Key manager;std::uint64_t load_serial;std::uint32_t load_epoch;
+    file_lifetime::FileRecord source_file;file_lifetime::SourceKey selected_source;
+    unsigned char source_sha256[32];std::uint64_t source_bytes;bool active;
+};
 struct Input {
     file_lifetime::FileRecord file;
     file_lifetime::SourceKey selected_source;
     char path[kPathBytes];unsigned char sha256[32];std::uint64_t bytes;
     Realm realm;std::uint32_t source_epoch;
-    bool complete;
+    bool complete;Derivation derivation;
 };
 struct BaselineInput {
     file_lifetime::SourceKey source;

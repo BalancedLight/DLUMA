@@ -1,0 +1,4 @@
+,call-mod <<show_overlay>> -mod=example.workshop.overlay -handler=show-static -arguments={} -wait=0
+,call-mod <<play_overlay>> -mod=example.workshop.overlay -handler=play -arguments={} -wait=0
+,call-mod <<hide_overlay>> -mod=example.workshop.overlay -handler=hide -arguments={} -wait=0
+,call-mod <<release_overlay>> -mod=example.workshop.overlay -handler=release -arguments={} -wait=0

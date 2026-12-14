@@ -1,0 +1,15 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.marker.distance.arrival",
+  "name": "Marker Distance and Arrival",
+  "version": "1.0.0",
+  "description": "Log the nearest authored marker and one bridge arrival per map.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": ["player"],
+  "access": ["game.read", "player.read", "world.query"],
+  "load_priority": 0
+}

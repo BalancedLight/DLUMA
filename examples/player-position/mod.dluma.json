@@ -1,0 +1,15 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.player.position",
+  "name": "Local Player Position",
+  "version": "1.0.0",
+  "description": "Log one copied local player position per map.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": ["player"],
+  "access": ["game.read", "player.read"],
+  "load_priority": 0
+}

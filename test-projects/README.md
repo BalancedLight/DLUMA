@@ -31,7 +31,7 @@ Open the new project in the Editor and build/play its authored map normally. Ena
 and approve **DLUMA Feature Probe A** and **B**. Their stable IDs are
 `probe.hud.asset-a` and `probe.hud.asset-b`; both expose the handler `shared`.
 The `probe.hud.asset-a` handlers are `shared`, `document`, `textures`,
-`controls`, and `reset`; B exposes `shared`. Do not install another copy of
+`controls`, and `reset`; B exposes `shared`. They intentionally reuse the acceptance probe IDs: do not install another copy of
 those IDs in the same project. A needs `ui.overlay`, `quest.phase.handle`, and
 `configuration.read`; B needs `quest.phase.handle`. Each build contains exactly one DLUMA quest scenario. It may start automatically
 on map load; the in-game pause menu may not expose mod settings. The project-scoped
@@ -72,6 +72,48 @@ Set-Content -LiteralPath (Join-Path $project "unrelated-test.txt") -Value "leave
 The test identity is local to that disposable repository. Open the project in
 the Editor, then follow the Git row below.
 
+## Finale dialogue and flashback acceptance
+
+The `callbacks` scenario reuses the native boss chooser and both mod-scoped
+`shared` handlers. For project-specific voices, generate a **new staging folder**:
+
+```powershell
+python test-projects/finale.py --chatters "<project-chatter-source.scr>" --out "<new-staging-folder>" --map "<exact-unique-map-name>" --preview-id "<existing-dialogue-event>" --audio-script "<authored-audio-loader.scr>" --audio-proc "<existing-loading-procedure>" --audio-bank "<compiled-dialogue-bank.csb>"
+```
+
+Repeat `--preview-id` or `--audio-bank` for additional owned inputs. Install the
+two probes with `setup.py --scenario callbacks` in the disposable project first,
+then copy the generated `data/` files into that fixture. Compile its staged PXSL
+with F7 if the quest has not already been compiled. Generated files contain only
+project-relative resource paths; no Python is needed by Player. Keep
+`finale-inputs.json` with the fixture for input/output hashes. Audio banks must
+already be valid exports; copying them does not prove they loaded or played.
+
+The selected `FinalAmbient` group is copied independently. Its `RandomLoop`
+becomes `Random(1)` and its loop delay is removed; survival source remains
+untouched. Player-bound voice aliases other than the native default `player`
+are registered with the stock `AddPlayerTarget` instruction before previews;
+NPC-bound chatter needs its own authored actor scenario. The generated audio
+loader preserves its original procedures and
+adds a map alias when needed. The output directory must be new, so rerunning
+never overwrites a project or a prior staging result.
+
+On map entry, the quest calls both scoped handlers, previews each selected line
+for 12 seconds, then runs the unified flashback-or-chatter chooser for 110
+seconds. The native chooser selects a new 10–30-second delay each time. Stop
+then cancels the schedule and chatter, with 35 seconds to observe silence before
+Finish. The flashback/chatter template phases remain passive and are never
+transition targets.
+
+Pass/fail: both handler names must log independently; every selected preview
+must be audible; randomized flashbacks and chatter must actually occur; nothing
+may replay after Stop. Restart the map and test another uniquely owned authored
+map to check cleanup and reuse. Keep a disposable save and retain the runtime
+logs. Native method returns and a successful build do not prove sound or pixels.
+The generator records `live_verified=false`; ordinary-build acceptance must be
+recorded separately. Stop before switching fixtures and confirm normal HUD/state
+restoration using the reset instructions below.
+
 ## Local HUD inputs
 
 For a visible document test, append `--original-hud "<complete-local-hud.xui>"`
@@ -108,7 +150,9 @@ retain your compiler receipt and check the visual result. Raw DDS alone is
 insufficient. The resource compiler's output routing depends on its staging, so
 setup does not invoke an arbitrary compiler executable.
 
-Game-derived HUDs, definitions and texture files
+A separate live diagnostic reached all 22 assets ready and then stopped cleanly;
+no image binding was observed in that test, so this is resource evidence only,
+not a visual replacement pass. Game-derived HUDs, definitions and texture files
 stay local and are subject to their own rights.
 
 To stage one authored boss scenario add `--boss-map <exact-map-name>` and
@@ -121,9 +165,13 @@ quests in parallel. Every mode retains the root quest ID `DlumaBossProbe` and ma
 `-final=true`, following the local Editor example; its entry name and boss
 script identify the chosen mode. It writes quest source under `data/quests/<map>/` and
 boss scripts under `data/scripts/boss/`. Choose **Document > Open**, open the staged `dluma_boss_probe.pxsl`, and
-press **F7**; run the map on a disposable save. The quest may start automatically.
-The chatter references require The Following voice resources; ordinary builds do not expose the
-periodic scheduler. Do not count source staging or a compiler exit as a pass.
+press **F7**; run the map on a disposable save. The quest may start automatically. A private
+bench compile produced the expected wait and boss phases with no validator
+errors or warnings; live activation remains unverified. The chatter references require The Following voice
+resources and audibility remains unverified. The ordinary scheduler requires the
+qualified Developer Tools Player profile and successful cold installation;
+other profiles report unavailable. Do not count source staging or a compiler
+exit as a pass.
 
 To switch scenarios later, close the Editor and Player, then use a new backup
 folder outside the project:
@@ -159,12 +207,20 @@ alone cannot pass it.
 | Feature | Trigger and expected observation | Reset and pass/fail |
 | --- | --- | --- |
 | Git | In a new disposable project repository, edit a small tracked text file. In Editor source control select it, Stage, Unstage, Stage, review and Commit. | Check the commit contains only that file and an unrelated dirty file remains unchanged. A refused operation or wrong contents fails; no remote is needed. Initialize the copy using `git init`, configure a local test identity, and make an initial commit before opening the Editor. |
-| Boss scoped callbacks | A compatible authored boss scenario calls `CallMod("probe.hud.asset-a", "shared", "{}")` and the same call for B. | Log must show both `handler=A shared` and `handler=B shared` from the boss scenario. Restart/unload the disposable map. The authored scenario must first pass Editor F7 compilation; direct invocation is not boss-script proof. |
-| Flashback or chatter every 10–30 seconds | Requires a supported boss scheduler and a compiled authored scenario. | Observe actual effect times and stop after the scenario ends. **Unavailable in ordinary builds**; no mock or timer log constitutes a pass. A short run may sample only one branch. |
+| Boss scoped callbacks | A compatible authored boss scenario calls `CallMod("probe.hud.asset-a", "shared", "{}")` and the same call for B. | Log must show both `handler=A shared` and `handler=B shared` from the boss scenario. Restart/unload the disposable map. The authored scenario must first pass Editor F7 compilation; direct invocation is not boss-script proof. A private bench run observed both callbacks from the original compiled boss scenario. |
+| Flashback or chatter every 10–30 seconds | Requires the qualified Developer Tools Player profile, successful cold scheduler installation, and a stock-compiled authored scenario. | Observe real sound/pixels and event timing, then confirm no replay after Stop/Finish and on reload. Ordinary-build source support is enabled; audible/visual acceptance remains separate. No mock or return log constitutes that pass. A short run may sample only one branch. |
 | Eleven textures | Build the `textures` scenario and start the map. After entry it requests all eleven aliases, waits eight seconds, then triggers a boss flashback. | After 20 seconds it requests reset and triggers another flashback 10 seconds later. Pass requires visibly changed and restored images and successful terminal status. Ready alone is not a visual pass; failures/timeouts are inconclusive or fail. |
 | Complete HUD document | Build the `document` scenario and start the map. After a five-second entry wait it requests the altered HUD and holds it for 20 seconds. | It requests reset, then waits 20 seconds. Pass requires the visible original HUD and terminal restored status. Missing input and backend refusal must report failure safely. |
-| Generic controls | Build the `controls` scenario and start the map. After the test HUD loads, the panel appears at its baseline, moves right and changes color/opacity after about two seconds, hides after another two, then shows again after two more. | The panel returns to its authored position, color, and opacity after another two seconds; the scenario then resets visibility and restores the original HUD. Observe each step. A failed or uncertain call stops the sequence and requires explicit reset. Text and animation remain unavailable pending native qualification. |
-| Character state transitions | Native transition and save-writer support is not available in ordinary builds. | Do not reset the player or simulate success. |
+| Generic controls | Build the `controls` scenario and start the map. After the test HUD loads, the panel appears at its baseline, moves right and changes color/opacity after about two seconds, hides after another two, then shows again after two more. | The panel returns to its authored position, color, and opacity after another two seconds; the scenario then resets visibility and restores the original HUD. Observe each step. A failed or uncertain call stops the sequence and requires explicit reset. Use the messages scenario to exercise localization and the animation scenario for supported leaf timelines. |
+| Crane/Mesmer separate state | No native transition or save-writer boundary is qualified yet. | **Not testable**; do not reset Crane or simulate success. |
+
+On builds with `hud.document_source`, the document scenario also logs the project-relative `.xui` path. Check for `hud_red.xui`, `hud_normal.xui`, `hud_green.xui`, then `hud_normal.xui` as the two swaps and restores complete. A request cancelled before its first rebuild has no confirmed path.
+
+Select `--scenario animation` and compile the disposable quest as above. Its boss callbacks play `ShowHud` on `StackObjectives/HudTrackQuest/G_ContentSeparator`, stop during playback, sample again one second later, and replay. Pass when the stop log shows `was_playing=true`, equal before and after ticks, and `playing=false`. The repeat stop must succeed, the next sample must hold that tick, and the replay must advance the timeline again. A hidden objective panel can obscure the effect, so use the tick and playing logs to verify it. On a custom HUD, the selector and authored frames must exist. Re-enter the disposable map to reset.
+
+Select `--scenario animation-speed` to compare playback rates on the same stock timeline. Start the disposable quest, then check the `animation speed` lines. The slow pass should read back `0.25`, advance from its start tick, and restore the original rate. The replay should advance further over the same 0.4-second sample window. The fixture stops each pass and leaves the map open for inspection. Re-enter to repeat.
+
+For a boss-selected localized label, stage the stock HUD using `--original-hud`, select `--scenario messages`, and compile the disposable quest. The extra panel opens, its label switches from `DLUMA TEST` to one randomly chosen stock localization key, then the normal HUD returns. Check the log for `message text before=DLUMA TEST after=&…&` and the visible translated label on screen. The callback uses the live text GET before and after setting the key. On a read or write error it requests restoration. Replace the two entries in `message_keys` with keys defined by your project. The boss target is the pair `probe.hud.asset-a` and `random-message`. Re-enter the disposable map to repeat.
 
 Document and texture requests are mutually exclusive in the probe. A successful
 request may remain pending until the game reaches the relevant resource; terminal

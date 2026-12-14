@@ -32,6 +32,8 @@ DlumaStatus dluma_mod_handler_service_enqueue_boss(const char* mod_id,
 /* Notify after a named-route mutation, including quest-provider fallback routes.
  * Does not inspect a registry or invoke a callback; safe for nested producers. */
 void dluma_mod_handler_service_registry_changed(void);
+/* Called on the authoritative game thread; no callback is invoked. */
+int dluma_mod_handler_service_route_is_registered(const char *mod_id, const char *handler_id, uint32_t map_generation);
 void dluma_mod_handler_service_pump(void);
 /* A zero generation closes the queue during shutdown. */
 void dluma_mod_handler_service_queue_map_changed(uint32_t map_generation);

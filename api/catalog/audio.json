@@ -288,6 +288,162 @@
       "documentation": "Restores and releases an exclusive stock-music lease with bounded delayed resume.",
       "adapters": {"core": "dluma_game_audio_music_release", "lua": "dluma.audio.music.release", "csharp": "IModContext.Audio.MusicRelease", "c": "DlumaAudioV1.music_release", "cpp": "context.audio().music_release"},
       "tests": ["audio_music_release_contract", "audio_music_restore_failure"]
+    },
+    {
+      "id": "audio.music.define_track",
+      "ordinal": 14,
+      "managed_optional": true,
+      "status": "gated",
+      "capability": "audio.music_sequence",
+      "access": [
+        "audio.play"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaMusicDefineTrackRequest",
+      "result": "DlumaBoolResult",
+      "limits": {},
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "limit_exceeded",
+        "not_found",
+        "not_ready"
+      ],
+      "documentation": "Defines an INTRO (1), MAIN (2), or END (3) cue in a DLUMA preset.",
+      "adapters": {
+        "core": "dluma_media_music_define_track",
+        "lua": "dluma.audio.music.define_track",
+        "csharp": "IModContext.Audio.MusicDefineTrack",
+        "c": "DlumaAudioV1.music_define_track",
+        "cpp": "context.audio().music_define_track"
+      },
+      "tests": [
+        "music_sequence_lifecycle"
+      ]
+    },
+    {
+      "id": "audio.music.command",
+      "ordinal": 15,
+      "managed_optional": true,
+      "status": "gated",
+      "capability": "audio.music_sequence",
+      "access": [
+        "audio.play"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaMusicSequenceCommandRequest",
+      "result": "DlumaBoolResult",
+      "limits": {},
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "limit_exceeded",
+        "not_found",
+        "not_ready"
+      ],
+      "documentation": "Starts (1), enters (2), leaves (3), changes phase (4), stops (5), or cancels only the one-shot (6).",
+      "adapters": {
+        "core": "dluma_media_music_command",
+        "lua": "dluma.audio.music.command",
+        "csharp": "IModContext.Audio.MusicCommand",
+        "c": "DlumaAudioV1.music_command",
+        "cpp": "context.audio().music_command"
+      },
+      "tests": [
+        "music_sequence_lifecycle"
+      ]
+    },
+    {
+      "id": "audio.music.sequence_state",
+      "ordinal": 16,
+      "managed_optional": true,
+      "status": "gated",
+      "capability": "audio.music_sequence",
+      "access": [
+        "audio.play"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaNoRequest",
+      "result": "DlumaMusicSequenceStateResult",
+      "limits": {},
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "limit_exceeded",
+        "not_found",
+        "not_ready"
+      ],
+      "documentation": "Reports owner playback state for the game-frame polling backend.",
+      "adapters": {
+        "core": "dluma_media_music_sequence_state",
+        "lua": "dluma.audio.music.sequence_state",
+        "csharp": "IModContext.Audio.MusicSequenceState",
+        "c": "DlumaAudioV1.music_sequence_state",
+        "cpp": "context.audio().music_sequence_state"
+      },
+      "tests": [
+        "music_sequence_lifecycle"
+      ]
+    },
+    {
+      "id": "audio.music.one_shot",
+      "ordinal": 17,
+      "managed_optional": true,
+      "status": "gated",
+      "capability": "audio.music_sequence",
+      "access": [
+        "audio.play"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaMusicOneShotRequest",
+      "result": "DlumaBoolResult",
+      "limits": {},
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "limit_exceeded",
+        "not_found",
+        "not_ready"
+      ],
+      "documentation": "Plays a single cue and restores interrupted music.",
+      "adapters": {
+        "core": "dluma_media_music_one_shot",
+        "lua": "dluma.audio.music.one_shot",
+        "csharp": "IModContext.Audio.MusicOneShot",
+        "c": "DlumaAudioV1.music_one_shot",
+        "cpp": "context.audio().music_one_shot"
+      },
+      "tests": [
+        "music_sequence_lifecycle"
+      ]
     }
   ]
 }

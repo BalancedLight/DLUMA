@@ -483,3 +483,6 @@ String("DLUMA_Nightly_Ok", "닫기")
 String("DLUMA_Nightly_UpdateBody", "게임을 종료한 후 사용 가능한 나이틀리 빌드를 설치하시겠습니까? 커밋: ")
 String("DLUMA_Nightly_RestoreBody", "게임을 종료한 후 이전 빌드를 복원하시겠습니까?")
 String("DLUMA_Nightly_ErrorBody", "업데이트를 확인하거나 시작하지 못했습니다. 다시 시도하세요.")
+
+String("DLUMA_Crash_Open_Log_Folder", "로그 폴더 열기")
+String("DLUMA_Crash_Open_Dump_Folder", "덤프 폴더 열기")

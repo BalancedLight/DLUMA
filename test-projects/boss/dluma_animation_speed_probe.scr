@@ -1,0 +1,23 @@
+sub main()
+{
+    Phase("Warmup") {
+        PhaseTransition() { Conditions() { TimePassed(8.0); } Target("Slow"); }
+    }
+    Phase("Slow") {
+        CallMod("probe.hud.asset-a", "animation-speed-slow", "{}");
+        PhaseTransition() { Conditions() { TimePassed(0.4); } Target("SampleSlow"); }
+    }
+    Phase("SampleSlow") {
+        CallMod("probe.hud.asset-a", "animation-speed-sample", "{}");
+        PhaseTransition() { Conditions() { TimePassed(0.5); } Target("Normal"); }
+    }
+    Phase("Normal") {
+        CallMod("probe.hud.asset-a", "animation-speed-normal", "{}");
+        PhaseTransition() { Conditions() { TimePassed(0.4); } Target("SampleNormal"); }
+    }
+    Phase("SampleNormal") {
+        CallMod("probe.hud.asset-a", "animation-speed-sample", "{}");
+        PhaseTransition() { Conditions() { TimePassed(1.0); } Target("End"); }
+    }
+    Phase("End") {}
+}

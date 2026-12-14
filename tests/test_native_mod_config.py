@@ -36,8 +36,8 @@ def test_native_config_parser_fake_harness_executes_production_parser():
         text=True,
         timeout=90,
     )
-    assert completed.stdout.count("[PASS]") == 3
-    assert "native mod config fake cases passed: 3" in completed.stdout
+    assert completed.stdout.count("[PASS]") == 4
+    assert "native mod config fake cases passed: 4" in completed.stdout
 
 
 def block(source: str, start: str, end: str) -> str:

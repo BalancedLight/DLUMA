@@ -15,6 +15,12 @@ typedef struct DlumaQuestPhaseBindingSnapshot {
     char handler_id[128];
     char contract_id[257];
     char binding_hash[DLUMA_SHA256_HEX_CAPACITY];
+    WCHAR output_path[DLUMA_MAX_WPATH];
+    char output_sha256[DLUMA_SHA256_HEX_CAPACITY];
+    WCHAR sidecar_path[DLUMA_MAX_WPATH];
+    char sidecar_sha256[DLUMA_SHA256_HEX_CAPACITY];
+    WCHAR source_path[DLUMA_MAX_WPATH];
+    char source_sha256[DLUMA_SHA256_HEX_CAPACITY];
     char arguments[DLUMA_QUEST_PHASE_MAX_ARGUMENT_BYTES + 1U];
     unsigned int arguments_size;
 } DlumaQuestPhaseBindingSnapshot;

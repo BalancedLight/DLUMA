@@ -1,0 +1,8 @@
+#define IDD_DLUMA_CRASH             601
+#define IDR_DLUMA_CRASH_LIGHT       602
+#define IDR_DLUMA_CRASH_DARK        603
+#define IDC_DLUMA_CRASH_HEADER     1601
+#define IDC_DLUMA_CRASH_HEADING    1602
+#define IDC_DLUMA_CRASH_REPORT     1603
+#define IDC_DLUMA_CRASH_LOG        1604
+#define IDC_DLUMA_CRASH_DUMP       1605

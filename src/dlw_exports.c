@@ -23,6 +23,7 @@ extern "C" {
 #include "dlw_quest_phase_player.h"
 #include "dlw_boss_actions.h"
 #include "game/dlw_media_service.h"
+#include "game/dlw_music_scr_native.h"
 #include "game/dlw_hud_visibility_service.h"
 #include "game/dlw_xui_document_native.h"
 #include "game/dlw_texture_swap_native.h"
@@ -605,6 +606,7 @@ static void* dluma_player_initialize(void)
     if (!dluma_boss_actions_start_cold(g_original_game_dll, 1))
         dluma_log_line("WARN", "Boss scenario mod actions are unavailable for this game build.");
     dluma_media_service_start();
+    dluma_music_scr_native_start(g_original_game_dll);
     /* Closed draft installer: no cells are changed until its independent
      * native identity and cold-bootstrap review gates are qualified. */
     (void)dluma_player_infection_callbacks_prepare_cold((uintptr_t)g_original_game_dll);
@@ -737,6 +739,10 @@ static __int64 dluma_player_shutdown(void)
 
     int document_stopped=dluma_xui_document_service_shutdown();
     int texture_stopped=dluma_texture_service_shutdown();
+    dluma_log_pair(document_stopped ? "INFO" : "WARN", "shutdown_hud_document",
+                   document_stopped ? "drained" : "retained");
+    dluma_log_pair(texture_stopped ? "INFO" : "WARN", "shutdown_hud_texture",
+                   texture_stopped ? "drained" : "retained");
     if (!document_stopped || !texture_stopped || !dluma_boss_actions_stop() || !dluma_hud_visibility_shutdown()) {
         dluma_editor_model_animation_fix_retain();
         dluma_log_line("WARN", "HUD or boss action callbacks remain active; retaining loader dependencies.");
@@ -849,4 +855,9 @@ extern "C" __declspec(dllexport) __int64 __cdecl ShutdownGameScriptDLL(void)
 extern "C" __declspec(dllexport) const char* __cdecl DLUMA_GetVersion(void)
 {
     return DLUMA_VERSION;
+}
+
+extern "C" const char* __cdecl dluma_get_display_version(void)
+{
+    return DLUMA_DISPLAY_VERSION;
 }

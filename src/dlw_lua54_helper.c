@@ -1,6 +1,7 @@
 #define DLUMA_LUA54_HELPER_BUILD 1
 
 #include "dlw_lua54_api.h"
+#include "game/dlw_audio_positional.h"
 #include "../sdk/c/dluma_api.h"
 
 #include <math.h>
@@ -31,9 +32,11 @@
 #define DLUMA_HELPER_DISABLE_AFTER_VIOLATIONS 3u
 #define DLUMA_HELPER_PUMP_BUDGET_MULTIPLIER 4u
 #define DLUMA_HELPER_OBJECT_METATABLE "DLUMA.Object.v2"
+#define DLUMA_HELPER_INDEX_CURSOR_METATABLE "DLUMA.WorldIndexCursor"
 #define DLUMA_HELPER_QUEST_HUD_OVERRIDE_METATABLE \
     "DLUMA.QuestHudOverride.v1"
 #define DLUMA_HELPER_EVENT_QUEST_CHANGED 0xD100u
+#define DLUMA_HELPER_EVENT_GAME_PAUSE_CHANGED 0xD101u
 
 typedef struct DlumaHelperCallback {
     int ref;
@@ -52,6 +55,7 @@ typedef struct DlumaHelperCallback {
 typedef struct DlumaHelperObject {
     struct DlumaHelperScript* script;
     DlumaLua54Object object;
+    uint32_t map_lifetime;
 } DlumaHelperObject;
 
 typedef struct DlumaHelperQuestHudOverride {
@@ -71,6 +75,9 @@ typedef struct DlumaHelperTimer {
     int is_rule;
     double period_seconds;
     uint64_t due_ms;
+    uint64_t game_remaining_ms;
+    uint64_t game_observed_ms;
+    uint32_t game_generation; /* zero for legacy wall-clock timers */
 } DlumaHelperTimer;
 
 #if defined(_MSC_VER)
@@ -83,6 +90,11 @@ typedef struct DlumaHelperScript {
     void* host_user;
     uint32_t scope;
     uint32_t map_generation;
+    int last_update_pause;
+    int map_scope_closed;
+    int positional_audio_owner_retiring;
+    int game_timer_context_observed;
+    uint32_t game_timer_lifetime;
     uint32_t approved_permissions;
     uint32_t capabilities;
     uint64_t owner_id;
@@ -812,6 +824,22 @@ static int dluma_helper_host_config_get(
         value_capacity, error);
     dluma_helper_resume_after_host(script);
     return result;
+}
+
+/* Charge Lua work to the script. Shared native API work follows the same
+ * budget accounting as the direct host services above. */
+static int dluma_helper_host_api_invoke(
+    DlumaHelperScript* script, uint32_t operation_id, const void* request,
+    uint32_t request_size, void* result, uint32_t result_size,
+    DlumaLua54Error* error)
+{
+    int status;
+    if (!script || !script->host.api_invoke) return 0;
+    dluma_helper_pause_for_host(script);
+    status = script->host.api_invoke(script->host_user, operation_id,
+        request, request_size, result, result_size, error);
+    dluma_helper_resume_after_host(script);
+    return status;
 }
 
 static int dluma_helper_host_module_load(
@@ -1736,6 +1764,12 @@ static int dluma_helper_push_quest_phase(
     lua_setfield(state, table_index, "completion");
     lua_pushinteger(state, (lua_Integer)phase->sequence);
     lua_setfield(state, table_index, "sequence");
+    lua_pushinteger(state, (lua_Integer)phase->map_generation);
+    lua_setfield(state, table_index, "map_generation");
+    lua_pushinteger(state, (lua_Integer)phase->runtime_kind);
+    lua_setfield(state, table_index, "runtime_kind");
+    lua_pushboolean(state, shared_context != 0);
+    lua_setfield(state, table_index, "shared_context");
     lua_pushboolean(state, 1);
     lua_setfield(state, table_index, "local_peer");
     if (!dluma_helper_push_json_arguments(state, phase->arguments_json)) {
@@ -1785,7 +1819,7 @@ static int dluma_helper_push_mod_handler(lua_State* state, const DlumaLua54Event
     return 1;
 }
 
-static void dluma_helper_push_context(lua_State* state, DlumaHelperScript* script)
+static void dluma_helper_push_context(lua_State* state, DlumaHelperScript* script, int pause)
 {
     lua_newtable(state);
     dluma_helper_set_field_string(state, "api_version", "1.0");
@@ -1802,6 +1836,12 @@ static void dluma_helper_push_context(lua_State* state, DlumaHelperScript* scrip
     lua_setfield(state, -2, "is_editor");
     lua_pushboolean(state, script->is_player);
     lua_setfield(state, -2, "is_player");
+    if ((script->approved_permissions & DLUMA_LUA54_PERMISSION_GAME_READ) &&
+        (pause == DLUMA_LUA54_UPDATE_PAUSE_RUNNING ||
+         pause == DLUMA_LUA54_UPDATE_PAUSE_PAUSED)) {
+        lua_pushboolean(state, pause == DLUMA_LUA54_UPDATE_PAUSE_PAUSED);
+        lua_setfield(state, -2, "game_paused");
+    }
     dluma_helper_make_readonly(state);
 }
 
@@ -2177,7 +2217,10 @@ static int dluma_helper_call_ref(
         return 0;
     }
     if (extra_kind != DLUMA_LUA54_EVENT_UPDATE || callback_name) {
-        dluma_helper_push_context(state, script);
+        int pause = (extra_kind == DLUMA_LUA54_EVENT_UPDATE ||
+                     extra_kind == DLUMA_HELPER_EVENT_GAME_PAUSE_CHANGED)
+            ? state_value : DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN;
+        dluma_helper_push_context(state, script, pause);
         ++nargs;
     }
     if (extra_kind == DLUMA_LUA54_EVENT_UPDATE) {
@@ -2185,6 +2228,9 @@ static int dluma_helper_call_ref(
         ++nargs;
     } else if (extra_kind == DLUMA_LUA54_EVENT_KEY) {
         lua_pushboolean(state, state_value);
+        ++nargs;
+    } else if (extra_kind == DLUMA_HELPER_EVENT_GAME_PAUSE_CHANGED) {
+        lua_pushboolean(state, state_value == DLUMA_LUA54_UPDATE_PAUSE_PAUSED);
         ++nargs;
     } else if (extra_kind == DLUMA_LUA54_EVENT_SENSOR_ENTER ||
                extra_kind == DLUMA_LUA54_EVENT_SENSOR_LEAVE ||
@@ -2267,7 +2313,7 @@ static int dluma_helper_call_quest_phase_ref(
         lua_settop(state, stack_top);
         return 0;
     }
-    dluma_helper_push_context(state, script);
+    dluma_helper_push_context(state, script, DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN);
     if (event && event->kind == DLUMA_LUA54_EVENT_MOD_HANDLER) {
         if (!dluma_helper_push_mod_handler(state, event)) {
             lua_settop(state, stack_top);
@@ -2353,6 +2399,101 @@ static int dluma_helper_current_map(lua_State* state)
     if (script->map[0]) lua_pushstring(state, script->map);
     else lua_pushnil(state);
     return 1;
+}
+
+static int dluma_helper_has_current_map(const DlumaHelperScript* script)
+{
+    return script->map[0] && script->map_generation && !script->map_scope_closed;
+}
+
+/* Private ready-wait admission uses the actual helper map identity, not
+ * a previously copied callback context from a same-name map. */
+static int dluma_helper_readiness_generation(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    if (dluma_helper_has_current_map(script)) {
+        lua_pushinteger(state, (lua_Integer)script->map_generation);
+        lua_pushinteger(state, (lua_Integer)script->game_timer_lifetime);
+        return 2;
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
+/* Expose only metadata the Lua owner already receives in callbacks. No
+ * host dispatch, capability grant, object lookup, or engine reference. */
+static int dluma_helper_map_context_available(lua_State* state, DlumaHelperScript* script)
+{
+    if (!script || !script->owner_id || !script->alive || script->disabled) {
+        dluma_helper_push_error(state, "script_owner_inactive",
+            "the Lua map context owner is no longer active", "lua.runtime", NULL, NULL, 0);
+        return 0;
+    }
+    if (!script->is_player || script->is_editor) {
+        dluma_helper_push_error(state, "unsupported_context",
+            "current map identity requires Dying Light Player", "lua.runtime", NULL, NULL, 0);
+        return 0;
+    }
+    return 1;
+}
+
+static int dluma_helper_map_current(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    if (!dluma_helper_map_context_available(state, script)) return 2;
+    if (!dluma_helper_has_current_map(script))
+        return dluma_helper_push_error(state, "not_ready", "there is no active Player map",
+            "lua.runtime", NULL, NULL, 1);
+    lua_createtable(state, 0, 3);
+    lua_pushstring(state, script->map); lua_setfield(state, -2, "map");
+    lua_pushstring(state, script->project); lua_setfield(state, -2, "project");
+    lua_pushinteger(state, (lua_Integer)script->map_generation); lua_setfield(state, -2, "map_generation");
+    return 1;
+}
+
+/* -1 represents malformed input. Use raw lookups to avoid invoking caller
+ * code while comparing an identity. An empty project is valid on stock maps. */
+static int dluma_helper_map_stamp_name(lua_State* state, const char* key,
+    const char* current, size_t capacity, int allow_empty)
+{
+    const char* text;
+    size_t length;
+    int equal = -1;
+    lua_pushstring(state, key);
+    lua_rawget(state, 1);
+    if (lua_type(state, -1) == LUA_TSTRING) {
+        text = lua_tolstring(state, -1, &length);
+        if ((allow_empty || length) && length < capacity && !memchr(text, 0, length))
+            equal = length == strlen(current) && !memcmp(text, current, length);
+    }
+    lua_pop(state, 1);
+    return equal;
+}
+
+static int dluma_helper_map_is_current(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    lua_Integer generation;
+    int names_match = 1;
+    if (!dluma_helper_map_context_available(state, script)) return 2;
+    if (lua_gettop(state) != 1) goto invalid;
+    if (lua_istable(state, 1)) {
+        int map = dluma_helper_map_stamp_name(state, "map", script->map, sizeof(script->map), 0);
+        int project = dluma_helper_map_stamp_name(state, "project", script->project, sizeof(script->project), 1);
+        if (map < 0 || project < 0) goto invalid;
+        names_match = map && project;
+        lua_pushliteral(state, "map_generation");
+        lua_rawget(state, 1);
+    }
+    if (!lua_isinteger(state, -1)) goto invalid;
+    generation = lua_tointeger(state, -1);
+    if (generation <= 0 || (uint64_t)generation > UINT32_MAX) goto invalid;
+    lua_pushboolean(state, names_match && dluma_helper_has_current_map(script) &&
+        (uint32_t)generation == script->map_generation);
+    return 1;
+invalid:
+    return dluma_helper_push_error(state, "invalid_argument",
+        "expected one map snapshot or positive map generation", "lua.runtime", NULL, NULL, 0);
 }
 
 static int dluma_helper_current_project(lua_State* state)
@@ -2549,6 +2690,273 @@ static int dluma_helper_object_position(lua_State* state)
     return 1;
 }
 
+/* Select within caller-supplied owner-bound handles, not a world/AI scan.
+ * Runtime class is copied RTTI, never an inferred gameplay archetype. */
+static int dluma_helper_tracked_read_info(
+    lua_State* state, DlumaHelperScript* script, const DlumaLua54Object* original,
+    uint32_t generation, int confirm_id, DlumaLua54Object* object)
+{
+    DlumaLua54Error error;
+    memset(object, 0, sizeof(*object));
+    object->struct_size = sizeof(*object);
+    memset(&error, 0, sizeof(error));
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_world_get_info(
+            script, original->handle_id, original->owner_id, generation,
+            object, &error)) {
+        dluma_helper_push_host_error(state, &error,
+            "stale_object_handle", "candidate could not be revalidated",
+            "world.find", "world.query", original->name);
+        return 0;
+    }
+    if (script->map_generation != generation ||
+        object->struct_size < sizeof(*object) || object->map_generation != generation ||
+        object->owner_id != original->owner_id || object->handle_id != original->handle_id ||
+        (confirm_id && object->object_id != original->object_id) ||
+        !memchr(object->name, 0, sizeof(object->name)) ||
+        !memchr(object->class_name, 0, sizeof(object->class_name)) ||
+        strcmp(object->name, original->name) != 0 ||
+        strcmp(object->class_name, original->class_name) != 0) {
+        dluma_helper_push_error(state, "stale_object_handle",
+            "candidate identity or map generation changed",
+            "world.find", "world.query", original->name, 1);
+        return 0;
+    }
+    return 1;
+}
+
+/* Read back tracked identity through the existing owner-aware world index.
+ * This never queries health, death, gameplay archetype, or a native actor. */
+static int dluma_helper_ai_inspect(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    const DlumaHelperObject* value = (DlumaHelperObject*)luaL_testudata(
+        state, 1, DLUMA_HELPER_OBJECT_METATABLE);
+    DlumaLua54Object refreshed = {0};
+    DlumaLua54Error error = {0};
+    uint32_t generation;
+    int tracked;
+    if (!script)
+        return dluma_helper_push_error(state, "script_owner_inactive",
+            "the script owner is no longer active", "world.find", "world.query", NULL, 0);
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_WORLD_QUERY,
+            "world.find", "world.query")) return 2;
+    if (!value || lua_gettop(state) != 1 || !value->object.handle_id)
+        return dluma_helper_push_error(state, "invalid_argument",
+            "expected one DLUMA world object handle", "world.find", "world.query", NULL, 0);
+    if (value->script != script || !script->alive || value->object.owner_id != script->owner_id)
+        return dluma_helper_push_error(state, "foreign_object_handle",
+            "the object handle is not owned by this active script",
+            "world.find", "world.query", NULL, 0);
+    generation = value->object.map_generation;
+    if (!dluma_helper_has_current_map(script) || generation != script->map_generation ||
+        value->map_lifetime != script->game_timer_lifetime)
+        goto stale;
+    if (!memchr(value->object.name, 0, sizeof(value->object.name)) ||
+        !memchr(value->object.class_name, 0, sizeof(value->object.class_name)))
+        goto invalid_snapshot;
+    if (!script->host.world_get_info)
+        return dluma_helper_push_error(state, "host_adapter_unavailable",
+            "the copied world identity adapter is unavailable",
+            "world.find", "world.query", value->object.name, 0);
+    refreshed.struct_size = sizeof(refreshed);
+    error.struct_size = sizeof(error);
+    tracked = dluma_helper_host_world_get_info(script,
+        value->object.handle_id, script->owner_id, generation, &refreshed, &error);
+    if (!dluma_helper_has_current_map(script) || generation != script->map_generation ||
+        value->map_lifetime != script->game_timer_lifetime)
+        goto stale;
+    if (!tracked) {
+        if (!strcmp(error.code, "stale_object_handle") || !strcmp(error.code, "unknown_object_handle"))
+            return dluma_helper_push_error(state, "ai_entity_not_tracked",
+                "the NPC handle no longer has a verifiable world-index identity",
+                "world.find", "world.query", value->object.name, error.retryable != 0);
+        return dluma_helper_push_host_error(state, &error, "ai_inspection_unavailable",
+            "the world index could not verify this handle", "world.find", "world.query", value->object.name);
+    }
+    /* Legacy world.find leaves the native ID zero. When it is known, also
+     * require that ID to agree; adoption of a missing ID never mutates the handle. */
+    if (refreshed.struct_size != sizeof(refreshed) ||
+        refreshed.handle_id != value->object.handle_id || refreshed.owner_id != script->owner_id ||
+        refreshed.map_generation != generation || refreshed.object_id < 0 ||
+        (value->object.object_id && refreshed.object_id != value->object.object_id) ||
+        !memchr(refreshed.name, 0, sizeof(refreshed.name)) ||
+        !memchr(refreshed.class_name, 0, sizeof(refreshed.class_name)) ||
+        strcmp(refreshed.name, value->object.name) != 0 ||
+        strcmp(refreshed.class_name, value->object.class_name) != 0)
+        goto invalid_snapshot;
+    if (strcmp(refreshed.class_name, "AI") != 0 && strcmp(refreshed.class_name, "HumanAI") != 0)
+        return dluma_helper_push_error(state, "wrong_object_class",
+            "only indexed AI and HumanAI objects are supported",
+            "world.find", "world.query", refreshed.name, 0);
+    lua_createtable(state, 0, 5);
+    lua_pushboolean(state, 1);
+    lua_setfield(state, -2, "tracked");
+    dluma_helper_set_field_string(state, "name", refreshed.name);
+    dluma_helper_set_field_string(state, "class_name", refreshed.class_name);
+    lua_pushinteger(state, (lua_Integer)refreshed.object_id);
+    lua_setfield(state, -2, "id");
+    lua_pushinteger(state, (lua_Integer)generation);
+    lua_setfield(state, -2, "map_generation");
+    dluma_helper_make_readonly(state);
+    return 1;
+invalid_snapshot:
+    return dluma_helper_push_error(state, "invalid_host_snapshot",
+        "the copied identity does not match the supplied handle", "world.find", "world.query", NULL, 0);
+stale:
+    return dluma_helper_push_error(state, "stale_map_generation",
+        "this handle belongs to a map that is closing or no longer active",
+        "world.find", "world.query", NULL, 0);
+}
+
+static int dluma_helper_tracked_number(double value)
+{
+    return isfinite(value) && fabs(value) <= 1000000.0;
+}
+
+static int dluma_helper_tracked_coordinate(
+    lua_State* state, int table, const char* key, double* result)
+{
+    int ok;
+    lua_pushstring(state, key);
+    lua_rawget(state, table);
+    *result = lua_tonumber(state, -1);
+    ok = lua_type(state, -1) == LUA_TNUMBER && dluma_helper_tracked_number(*result);
+    lua_pop(state, 1);
+    return ok;
+}
+
+static int dluma_helper_world_nearest_tracked_class(lua_State* state)
+{
+    enum { max_candidates = 16 };
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaLua54Object handles[max_candidates];
+    DlumaLua54Object selected = {0};
+    DlumaLua54Vec3 point = {0};
+    const char* class_name = NULL;
+    size_t class_size = 0;
+    size_t count, supplied = 0, i;
+    uint32_t generation;
+    double x, y, z, radius, selected_sq = 0.0;
+    if (!dluma_helper_check_gate(state, script, DLUMA_LUA54_CAP_WORLD_POSITION,
+            DLUMA_LUA54_PERMISSION_WORLD_QUERY, "world.position", "world.query"))
+        return 2;
+    generation = script->map_generation;
+    if (!generation || !script->alive)
+        return dluma_helper_push_error(state, "map_not_ready",
+            "a current map generation is required", "world.find", "world.query", NULL, 1);
+    if (lua_type(state, 3) == LUA_TSTRING)
+        class_name = lua_tolstring(state, 3, &class_size);
+    radius = lua_tonumber(state, 4);
+    if (!class_name || !class_size || class_size >= DLUMA_LUA54_MAX_CLASS_NAME ||
+        memchr(class_name, 0, class_size) || lua_type(state, 4) != LUA_TNUMBER ||
+        !dluma_helper_tracked_number(radius) || radius < 0.0 ||
+        lua_type(state, 2) != LUA_TTABLE ||
+        !dluma_helper_tracked_coordinate(state, 2, "x", &x) ||
+        !dluma_helper_tracked_coordinate(state, 2, "y", &y) ||
+        !dluma_helper_tracked_coordinate(state, 2, "z", &z))
+        return dluma_helper_push_error(state, "invalid_tracked_query",
+            "expected an XYZ point, exact runtime class and radius in 0..1000000",
+            "world.position", "world.query", NULL, 0);
+    count = lua_type(state, 1) == LUA_TTABLE ? (size_t)lua_rawlen(state, 1) : max_candidates + 1U;
+    if (count > max_candidates) goto invalid_candidates;
+    lua_pushnil(state);
+    while (lua_next(state, 1)) {
+        if (!lua_isinteger(state, -2) || lua_tointeger(state, -2) < 1 ||
+            lua_tointeger(state, -2) > (lua_Integer)count)
+            goto invalid_candidates;
+        ++supplied;
+        lua_pop(state, 1);
+    }
+    if (supplied != count) goto invalid_candidates;
+    for (i = 0; i < count; ++i) {
+        DlumaHelperObject* value;
+        lua_rawgeti(state, 1, (lua_Integer)i + 1);
+        value = (DlumaHelperObject*)luaL_testudata(state, -1, DLUMA_HELPER_OBJECT_METATABLE);
+        lua_pop(state, 1);
+        if (!value || value->script != script ||
+            value->object.owner_id != script->owner_id || !value->object.handle_id ||
+            !memchr(value->object.name, 0, sizeof(value->object.name)) ||
+            !memchr(value->object.class_name, 0, sizeof(value->object.class_name)))
+            goto invalid_candidates;
+        if (value->object.map_generation != generation)
+            return dluma_helper_push_error(state, "stale_object_handle",
+                "candidate belongs to another map generation",
+                "world.find", "world.query", value->object.name, 1);
+        handles[i] = value->object;
+    }
+    if (count && (!script->host.world_get_info || !script->host.world_get_position))
+        return dluma_helper_push_error(state, "host_adapter_unavailable",
+            "validated world info and position are required",
+            "world.position", "world.query", NULL, 0);
+    /* world.find may omit the engine object ID until its first refresh. */
+    for (i = 0; i < count; ++i) {
+        DlumaLua54Object object;
+        DlumaLua54Vec3 current;
+        DlumaLua54Error error;
+        double dx, dy, dz, distance_sq;
+        if (!dluma_helper_tracked_read_info(
+                state, script, &handles[i], generation, handles[i].object_id != 0, &object)) return 2;
+        if (strcmp(object.class_name, class_name) != 0) continue;
+        memset(&current, 0, sizeof(current));
+        current.struct_size = sizeof(current);
+        memset(&error, 0, sizeof(error));
+        error.struct_size = sizeof(error);
+        if (!dluma_helper_host_world_get_position(
+                script, object.handle_id, object.owner_id, generation, &current, &error))
+            return dluma_helper_push_host_error(state, &error,
+                "world_position_unavailable", "candidate has no validated readable world position",
+                "world.position", "world.query", object.name);
+        if (current.struct_size < sizeof(current) ||
+            !dluma_helper_tracked_number(current.x) ||
+            !dluma_helper_tracked_number(current.y) ||
+            !dluma_helper_tracked_number(current.z))
+            return dluma_helper_push_error(state, "invalid_world_position",
+                "candidate returned an invalid copied position",
+                "world.position", "world.query", object.name, 1);
+        dx = (double)current.x - x;
+        dy = (double)current.y - y;
+        dz = (double)current.z - z;
+        distance_sq = dx * dx + dy * dy + dz * dz;
+        if (distance_sq <= radius * radius &&
+            (!selected.handle_id || distance_sq < selected_sq ||
+             (distance_sq == selected_sq && object.object_id < selected.object_id))) {
+            selected = object;
+            point = current;
+            selected_sq = distance_sq;
+        }
+    }
+    if (script->map_generation != generation)
+        return dluma_helper_push_error(state, "stale_map_generation",
+            "map changed during candidate selection", "world.find", "world.query", NULL, 1);
+    if (!selected.handle_id) {
+        lua_pushnil(state);
+        return 1;
+    }
+    {
+        DlumaLua54Object confirmed;
+        if (!dluma_helper_tracked_read_info(
+                state, script, &selected, generation, 1, &confirmed)) return 2;
+    }
+    lua_createtable(state, 0, 6);
+    dluma_helper_set_field_string(state, "name", selected.name);
+    dluma_helper_set_field_string(state, "class_name", selected.class_name);
+    lua_pushinteger(state, selected.object_id); lua_setfield(state, -2, "id");
+    lua_pushinteger(state, generation); lua_setfield(state, -2, "map_generation");
+    lua_pushnumber(state, sqrt(selected_sq)); lua_setfield(state, -2, "distance");
+    lua_createtable(state, 0, 3);
+    lua_pushnumber(state, point.x); lua_setfield(state, -2, "x");
+    lua_pushnumber(state, point.y); lua_setfield(state, -2, "y");
+    lua_pushnumber(state, point.z); lua_setfield(state, -2, "z");
+    lua_setfield(state, -2, "position");
+    return 1;
+
+invalid_candidates:
+    return dluma_helper_push_error(state, "invalid_tracked_candidates",
+        "expected a dense list of up to 16 current world object handles",
+        "world.find", "world.query", NULL, 0);
+}
+
 static int dluma_helper_object_forward_direction(lua_State* state)
 {
     DlumaHelperObject* value = dluma_helper_check_object(state, 1);
@@ -2667,6 +3075,7 @@ static int dluma_helper_world_find(lua_State* state)
     DlumaLua54Object object;
     DlumaLua54Error error;
     DlumaHelperObject* userdata;
+    const uint32_t lifetime = script->game_timer_lifetime;
     if (!dluma_helper_check_gate(state, script, DLUMA_LUA54_CAP_WORLD_FIND,
             DLUMA_LUA54_PERMISSION_WORLD_QUERY, "world.find", "world.query"))
         return 2;
@@ -2697,8 +3106,302 @@ static int dluma_helper_world_find(lua_State* state)
     memset(userdata, 0, sizeof(*userdata));
     userdata->script = script;
     userdata->object = object;
+    userdata->map_lifetime = lifetime;
     luaL_getmetatable(state, DLUMA_HELPER_OBJECT_METATABLE);
     lua_setmetatable(state, -2);
+    return 1;
+}
+
+typedef struct DlumaHelperIndexCursor {
+    uint64_t epoch;
+    uint32_t generation;
+    uint32_t index;
+    char class_name[DLUMA_LUA54_MAX_CLASS_NAME];
+} DlumaHelperIndexCursor;
+
+static int dluma_helper_index_class_valid(const char* value, size_t length)
+{
+    size_t i;
+    if (!value || !length || length >= DLUMA_LUA54_MAX_CLASS_NAME) return 0;
+    for (i = 0; i < length; ++i)
+        if ((unsigned char)value[i] < 32u || value[i] == 127) return 0;
+    return 1;
+}
+
+static int dluma_helper_ai_nearby_indexed(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaLua54IndexedAiRequest request = {0};
+    DlumaLua54IndexedAiResult result = {0};
+    DlumaLua54Error error = {0};
+    const char* api = "ai.nearby_indexed";
+    size_t class_size = 0;
+    const char* cls;
+    lua_Integer limit = 8;
+    uint32_t i, lifetime;
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_WORLD_QUERY, api, "world.query") ||
+        !dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_PLAYER_READ, api, "player.read"))
+        return 2;
+    if (script->scope != DLUMA_LUA54_SCOPE_PROJECT && script->scope != DLUMA_LUA54_SCOPE_MAP)
+        return dluma_helper_push_error(state, "scope_denied", "indexed AI is for project and map Lua",
+            api, "world.query", NULL, 0);
+    request.radius = lua_type(state, 1) == LUA_TNUMBER ? lua_tonumber(state, 1) : 0;
+    if (lua_gettop(state) > 3 || !(request.radius > 0 && request.radius <= DLUMA_LUA54_AI_INDEX_MAX_RADIUS))
+        goto invalid;
+    if (!lua_isnoneornil(state, 2)) {
+        cls = lua_type(state, 2) == LUA_TSTRING ? lua_tolstring(state, 2, &class_size) : NULL;
+        if (cls && class_size == 2 && memcmp(cls, "AI", 2) == 0)
+            request.exact_class = DLUMA_LUA54_AI_INDEX_AI;
+        else if (cls && class_size == 7 && memcmp(cls, "HumanAI", 7) == 0)
+            request.exact_class = DLUMA_LUA54_AI_INDEX_HUMAN;
+        else goto invalid;
+    }
+    if (!lua_isnoneornil(state, 3)) {
+        if (!lua_isinteger(state, 3)) goto invalid;
+        limit = lua_tointeger(state, 3);
+        if (limit < 1 || limit > DLUMA_LUA54_AI_INDEX_MAX_ROWS) goto invalid;
+    }
+    if (!script->is_player || script->is_editor || !script->host.api_invoke)
+        return dluma_helper_push_error(state, "unsupported_capability",
+            "indexed AI needs a compatible DevTools Player host", api, "world.query", NULL, 0);
+    if (!dluma_helper_has_current_map(script))
+        return dluma_helper_push_error(state, "not_ready", "indexed AI needs an active map",
+            api, "world.query", NULL, 1);
+    request.limit = (uint32_t)limit;
+    request.map_generation = script->map_generation;
+    lifetime = script->game_timer_lifetime;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, DLUMA_PRIVATE_LUA_AI_NEARBY_INDEXED,
+            &request, sizeof(request), &result, sizeof(result), &error)) {
+        if (strcmp(error.code, "invalid_argument") == 0 && !error.capability[0] && !error.permission[0])
+            return dluma_helper_push_error(state, "unsupported_capability",
+                "this loader does not expose indexed AI proximity", api, "world.query", NULL, 0);
+        return dluma_helper_push_host_error(state, &error, "ai_index_query_unavailable",
+            "indexed AI query was unavailable", api, "world.query", NULL);
+    }
+    if (!dluma_helper_has_current_map(script) || request.map_generation != script->map_generation ||
+        lifetime != script->game_timer_lifetime)
+        return dluma_helper_push_error(state, "stale_map_generation", "map changed during the indexed AI read",
+            api, "world.query", NULL, 1);
+    if (result.struct_size != sizeof(result) || result.map_generation != request.map_generation ||
+        result.count > request.limit) goto invalid_result;
+    for (i = 0; i < result.count; ++i) {
+        const DlumaLua54IndexedAiRow* row = &result.rows[i];
+        const DlumaLua54Vec3* p = &row->position;
+        const char* end = memchr(row->name, 0, sizeof(row->name));
+        if (!end || !dluma_helper_index_class_valid(row->name, (size_t)(end - row->name)) ||
+            row->object_id < 0 || row->exact_class < DLUMA_LUA54_AI_INDEX_AI ||
+            row->exact_class > DLUMA_LUA54_AI_INDEX_HUMAN ||
+            (request.exact_class && row->exact_class != request.exact_class) ||
+            p->struct_size != sizeof(*p) ||
+            !(p->x >= -1000000.0f && p->x <= 1000000.0f && p->y >= -1000000.0f &&
+              p->y <= 1000000.0f && p->z >= -1000000.0f && p->z <= 1000000.0f) ||
+            !(row->distance_squared >= 0 && row->distance_squared <= request.radius * request.radius))
+            goto invalid_result;
+        if (i) {
+            const DlumaLua54IndexedAiRow* prev = &result.rows[i - 1];
+            if (row->distance_squared < prev->distance_squared ||
+                (row->distance_squared == prev->distance_squared && row->object_id <= prev->object_id))
+                goto invalid_result;
+        }
+    }
+
+    lua_createtable(state, 0, 2);
+    lua_pushinteger(state, result.map_generation); lua_setfield(state, -2, "map_generation");
+    lua_createtable(state, (int)result.count, 0);
+    for (i = 0; i < result.count; ++i) {
+        const DlumaLua54IndexedAiRow* row = &result.rows[i];
+        lua_createtable(state, 0, 5);
+        lua_pushstring(state, row->name); lua_setfield(state, -2, "name");
+        lua_pushstring(state, row->exact_class == DLUMA_LUA54_AI_INDEX_AI ? "AI" : "HumanAI");
+        lua_setfield(state, -2, "class_name");
+        lua_pushinteger(state, row->object_id); lua_setfield(state, -2, "id");
+        lua_pushnumber(state, sqrt(row->distance_squared)); lua_setfield(state, -2, "distance");
+        lua_createtable(state, 0, 3);
+        lua_pushnumber(state, row->position.x); lua_setfield(state, -2, "x");
+        lua_pushnumber(state, row->position.y); lua_setfield(state, -2, "y");
+        lua_pushnumber(state, row->position.z); lua_setfield(state, -2, "z");
+        dluma_helper_make_readonly(state);
+        lua_setfield(state, -2, "position");
+        dluma_helper_make_readonly(state);
+        lua_rawseti(state, -2, i + 1);
+    }
+    lua_setfield(state, -2, "items");
+    dluma_helper_make_readonly(state);
+    return 1;
+invalid:
+    return dluma_helper_push_error(state, "invalid_argument",
+        "expected radius >0 and <=200, optional exact AI/HumanAI class and limit 1-16",
+        api, "world.query", NULL, 0);
+invalid_result:
+    return dluma_helper_push_error(state, "invalid_host_result", "indexed AI host returned invalid copied rows",
+        api, "world.query", NULL, 0);
+}
+
+static int dluma_helper_world_marker_position(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaLua54MarkerPositionRequest request = {0};
+    DlumaLua54Vec3 value = {0};
+    DlumaLua54Error error = {0};
+    size_t name_length = 0, class_length = 0;
+    const char* exact_name = lua_type(state, 1) == LUA_TSTRING ?
+        lua_tolstring(state, 1, &name_length) : NULL;
+    const char* expected_class = lua_type(state, 2) == LUA_TSTRING ?
+        lua_tolstring(state, 2, &class_length) : NULL;
+    uint32_t lifetime;
+    if (!script)
+        return dluma_helper_push_error(state, "script_owner_inactive", "marker script owner is inactive",
+            "world.position", "world.query", NULL, 0);
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_WORLD_QUERY,
+            "world.position", "world.query")) return 2;
+    if (lua_gettop(state) > 2 || name_length >= sizeof(request.exact_name) ||
+        !dluma_helper_index_class_valid(exact_name, name_length) ||
+        (!lua_isnoneornil(state, 2) && !dluma_helper_index_class_valid(expected_class, class_length)))
+        return dluma_helper_push_error(state, "invalid_argument",
+            "marker_position requires a bounded exact name and optional class",
+            "world.position", "world.query", NULL, 0);
+    if (!dluma_helper_has_current_map(script))
+        return dluma_helper_push_error(state, "not_ready", "marker position requires an active map",
+            "world.position", "world.query", exact_name, 1);
+    if (!script->host.api_invoke)
+        return dluma_helper_push_error(state, "host_adapter_unavailable",
+            "named marker position requires a compatible loader host",
+            "world.position", "world.query", exact_name, 0);
+    request.map_generation = script->map_generation;
+    lifetime = script->game_timer_lifetime;
+    memcpy(request.exact_name, exact_name, name_length);
+    if (expected_class) memcpy(request.expected_class, expected_class, class_length);
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, DLUMA_PRIVATE_LUA_WORLD_MARKER_POSITION,
+            &request, sizeof(request), &value, sizeof(value), &error)) {
+        if (!strcmp(error.code, "invalid_argument") && !error.capability[0] && !error.permission[0])
+            return dluma_helper_push_error(state, "unsupported_capability",
+                "this loader does not expose the named marker adapter",
+                "world.position", "world.query", exact_name, 0);
+        return dluma_helper_push_host_error(state, &error, "world_position_unavailable",
+            "no validated named marker position", "world.position", "world.query", exact_name);
+    }
+    if (!dluma_helper_has_current_map(script) || request.map_generation != script->map_generation ||
+        lifetime != script->game_timer_lifetime)
+        return dluma_helper_push_error(state, "stale_map_generation", "map changed during the marker read",
+            "world.position", "world.query", exact_name, 1);
+    if (value.struct_size != sizeof(value) ||
+        !(value.x >= -1000000.0f && value.x <= 1000000.0f &&
+          value.y >= -1000000.0f && value.y <= 1000000.0f &&
+          value.z >= -1000000.0f && value.z <= 1000000.0f))
+        return dluma_helper_push_error(state, "invalid_host_result", "invalid copied marker position",
+            "world.position", "world.query", exact_name, 0);
+    lua_createtable(state, 0, 4);
+    lua_pushnumber(state, value.x); lua_setfield(state, -2, "x");
+    lua_pushnumber(state, value.y); lua_setfield(state, -2, "y");
+    lua_pushnumber(state, value.z); lua_setfield(state, -2, "z");
+    lua_pushinteger(state, request.map_generation); lua_setfield(state, -2, "map_generation");
+    dluma_helper_make_readonly(state);
+    return 1;
+}
+
+static int dluma_helper_world_list_indexed(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    size_t class_length = 0;
+    const char* class_name = lua_type(state, 1) == LUA_TSTRING
+        ? lua_tolstring(state, 1, &class_length) : NULL;
+    const DlumaHelperIndexCursor* cursor = NULL;
+    lua_Integer limit = DLUMA_LUA54_MAX_WORLD_INDEX_ROWS;
+    const uint32_t generation = script->map_generation;
+    DlumaLua54WorldIndexPage page;
+    DlumaLua54Error error;
+    uint32_t i;
+    int result;
+    if (!dluma_helper_check_gate(state, script, 0,
+            DLUMA_LUA54_PERMISSION_WORLD_QUERY, "world.find", "world.query"))
+        return 2;
+    if (!dluma_helper_index_class_valid(class_name, class_length) ||
+        (!lua_isnoneornil(state, 2) && !(cursor = (const DlumaHelperIndexCursor*)
+            luaL_testudata(state, 2, DLUMA_HELPER_INDEX_CURSOR_METATABLE))) ||
+        (!lua_isnoneornil(state, 3) &&
+            (!lua_isinteger(state, 3) || (limit = lua_tointeger(state, 3)) < 1 ||
+             limit > DLUMA_LUA54_MAX_WORLD_INDEX_ROWS)))
+        return dluma_helper_push_error(state, "invalid_argument",
+            "world.list_indexed requires an exact runtime class, a cursor or nil, and a limit from 1 to 16",
+            "world.find", "world.query", NULL, 0);
+    if (cursor && strcmp(cursor->class_name, class_name) != 0)
+        return dluma_helper_push_error(state, "invalid_argument",
+            "world index cursor belongs to a different class",
+            "world.find", "world.query", class_name, 0);
+    if (cursor && cursor->generation != generation)
+        return dluma_helper_push_error(state, "world_index_stale",
+            "world index cursor belongs to a previous map generation; start a new page",
+            "world.find", "world.query", class_name, 1);
+    if (!script->host.world_list_indexed)
+        return dluma_helper_push_error(state, "host_adapter_unavailable",
+            "world index paging requires a compatible loader host",
+            "world.find", "world.query", class_name, 0);
+    if (!generation || !script->map[0])
+        return dluma_helper_push_error(state, "world_index_not_ready",
+            "the active map object index is not ready",
+            "world.find", "world.query", class_name, 1);
+    memset(&page, 0, sizeof(page));
+    page.struct_size = sizeof(page);
+    memset(&error, 0, sizeof(error));
+    error.struct_size = sizeof(error);
+    dluma_helper_pause_for_host(script);
+    result = script->host.world_list_indexed(script->host_user, generation,
+        class_name, cursor ? cursor->epoch : 0, cursor ? cursor->index : 0,
+        (uint32_t)limit, &page, &error);
+    dluma_helper_resume_after_host(script);
+    if (!result)
+        return dluma_helper_push_host_error(state, &error, "world_index_not_ready",
+            "world index page could not be read", "world.find", "world.query", class_name);
+    if (generation != script->map_generation ||
+        (cursor && page.index_epoch != cursor->epoch))
+        return dluma_helper_push_error(state, "world_index_stale",
+            "the map or published index changed; start a new page",
+            "world.find", "world.query", class_name, 1);
+    if (page.struct_size != sizeof(page) || page.map_generation != generation ||
+        !page.index_epoch || page.count > (uint32_t)limit ||
+        (page.next_index && (page.count != (uint32_t)limit ||
+                             (cursor && page.next_index <= cursor->index))))
+        return dluma_helper_push_error(state, "invalid_host_result",
+            "the world index page has invalid bounds or scope",
+            "world.find", "world.query", class_name, 0);
+    for (i = 0; i < page.count; ++i) {
+        const DlumaLua54WorldIndexRow* row = &page.rows[i];
+        if (!row->name[0] || !memchr(row->name, 0, sizeof(row->name)) ||
+            !memchr(row->class_name, 0, sizeof(row->class_name)) ||
+            strcmp(row->class_name, class_name) != 0)
+            return dluma_helper_push_error(state, "invalid_host_result",
+                "the world index page has an invalid copied name or class",
+                "world.find", "world.query", class_name, 0);
+    }
+    lua_createtable(state, 0, 3);
+    lua_pushinteger(state, (lua_Integer)generation);
+    lua_setfield(state, -2, "map_generation");
+    lua_createtable(state, (int)page.count, 0);
+    for (i = 0; i < page.count; ++i) {
+        const DlumaLua54WorldIndexRow* row = &page.rows[i];
+        lua_createtable(state, 0, 3);
+        lua_pushstring(state, row->name);
+        lua_setfield(state, -2, "name");
+        lua_pushstring(state, row->class_name);
+        lua_setfield(state, -2, "class_name");
+        lua_pushinteger(state, (lua_Integer)row->object_id);
+        lua_setfield(state, -2, "object_id");
+        lua_rawseti(state, -2, (lua_Integer)i + 1);
+    }
+    lua_setfield(state, -2, "items");
+    if (page.next_index) {
+        DlumaHelperIndexCursor* next = (DlumaHelperIndexCursor*)
+            lua_newuserdatauv(state, sizeof(*next), 0);
+        next->epoch = page.index_epoch;
+        next->generation = generation;
+        next->index = page.next_index;
+        memcpy(next->class_name, class_name, class_length + 1u);
+        luaL_getmetatable(state, DLUMA_HELPER_INDEX_CURSOR_METATABLE);
+        lua_setmetatable(state, -2);
+        lua_setfield(state, -2, "next_cursor");
+    }
     return 1;
 }
 
@@ -2875,6 +3578,7 @@ static int dluma_helper_register_callback(lua_State* state)
          kind == DLUMA_LUA54_EVENT_QUEST_PHASE_OBSERVER)
             ? "quests.phase_handlers" : "lua.runtime";
     const char* permission_name =
+        permission == DLUMA_LUA54_PERMISSION_GAME_READ ? "game.read" :
         permission == DLUMA_LUA54_PERMISSION_EVENTS_SENSOR ? "events.sensor" :
         permission == DLUMA_LUA54_PERMISSION_EVENTS_INTERACT ? "events.interact" :
         permission == DLUMA_LUA54_PERMISSION_EVENTS_ENEMY_KILLED
@@ -3060,6 +3764,9 @@ static int dluma_helper_mod(lua_State* state)
     dluma_helper_set_mod_method(state, -1, "on_map_load", script, DLUMA_LUA54_EVENT_MAP_LOAD, 0, 0);
     dluma_helper_set_mod_method(state, -1, "on_map_unload", script, DLUMA_LUA54_EVENT_MAP_UNLOAD, 0, 0);
     dluma_helper_set_mod_method(state, -1, "on_update", script, DLUMA_LUA54_EVENT_UPDATE, 0, 0);
+    dluma_helper_set_mod_method(
+        state, -1, "on_game_pause_changed", script,
+        DLUMA_HELPER_EVENT_GAME_PAUSE_CHANGED, 0, DLUMA_LUA54_PERMISSION_GAME_READ);
     dluma_helper_set_mod_method(state, -1, "on_key", script, DLUMA_LUA54_EVENT_KEY, 0, 0);
     dluma_helper_set_mod_method(
         state, -1, "on_config_changed", script,
@@ -3096,7 +3803,8 @@ static int dluma_helper_mod(lua_State* state)
     return 1;
 }
 
-static int dluma_helper_timer_create(lua_State* state, int repeating, int is_rule)
+static int dluma_helper_timer_create(
+    lua_State* state, int repeating, int is_rule, int game_time)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
     double seconds = luaL_checknumber(state, 1);
@@ -3105,6 +3813,20 @@ static int dluma_helper_timer_create(lua_State* state, int repeating, int is_rul
     if (!isfinite(seconds) || seconds < 0.01 || seconds > 86400.0)
         return luaL_error(state, "timer seconds must be finite and in 0.01..86400");
     luaL_checktype(state, 2, LUA_TFUNCTION);
+    if (game_time) {
+        if (!dluma_helper_check_gate(
+                state, script, 0, DLUMA_LUA54_PERMISSION_GAME_READ,
+                "core.timers", "game.read"))
+            return 2;
+        if (!script->is_player || script->is_editor)
+            return dluma_helper_push_error(
+                state, "unsupported_context", "game timers require Dying Light Player",
+                "core.timers", "game.read", NULL, 0);
+        if (!dluma_helper_has_current_map(script))
+            return dluma_helper_push_error(
+                state, "not_ready", "game timers require an active map",
+                "core.timers", "game.read", NULL, 1);
+    }
     if (is_rule && script->rule_count >= script->max_rules)
         return dluma_helper_push_error(state, "rule_limit", "active rule limit reached",
                                      "lua.runtime", NULL, NULL, 0);
@@ -3133,7 +3855,13 @@ static int dluma_helper_timer_create(lua_State* state, int repeating, int is_rul
     timer->repeating = repeating;
     timer->is_rule = is_rule;
     timer->period_seconds = seconds;
-    timer->due_ms = dluma_helper_now(script) + (uint64_t)(seconds * 1000.0);
+    if (game_time) {
+        timer->game_generation = script->map_generation;
+        timer->game_observed_ms = dluma_helper_now(script);
+        timer->game_remaining_ms = (uint64_t)(seconds * 1000.0);
+    } else {
+        timer->due_ms = dluma_helper_now(script) + (uint64_t)(seconds * 1000.0);
+    }
     ++script->timer_count;
     if (is_rule) ++script->rule_count;
     lua_pushinteger(state, (lua_Integer)timer->id);
@@ -3142,17 +3870,27 @@ static int dluma_helper_timer_create(lua_State* state, int repeating, int is_rul
 
 static int dluma_helper_timer_after(lua_State* state)
 {
-    return dluma_helper_timer_create(state, 0, 0);
+    return dluma_helper_timer_create(state, 0, 0, 0);
 }
 
 static int dluma_helper_timer_every(lua_State* state)
 {
-    return dluma_helper_timer_create(state, 1, 0);
+    return dluma_helper_timer_create(state, 1, 0, 0);
+}
+
+static int dluma_helper_timer_after_game(lua_State* state)
+{
+    return dluma_helper_timer_create(state, 0, 0, 1);
+}
+
+static int dluma_helper_timer_every_game(lua_State* state)
+{
+    return dluma_helper_timer_create(state, 1, 0, 1);
 }
 
 static int dluma_helper_rule_every(lua_State* state)
 {
-    return dluma_helper_timer_create(state, 1, 1);
+    return dluma_helper_timer_create(state, 1, 1, 0);
 }
 
 static int dluma_helper_timer_cancel(lua_State* state)
@@ -3428,6 +4166,171 @@ static int dluma_helper_config_get(lua_State* state)
     return 1;
 }
 
+static int dluma_helper_config_desc_string(
+    const char* value, size_t capacity, int allow_empty)
+{
+    const char* end = (const char*)memchr(value, 0, capacity);
+    return end && (allow_empty || end != value) &&
+        dluma_helper_valid_utf8(value, (size_t)(end - value));
+}
+
+static int dluma_helper_config_desc_integer(
+    const DlumaLua54ConfigOptionDescription* desc, const char* text)
+{
+    int32_t number;
+    return dluma_helper_parse_config_integer(text, &number) &&
+        number >= desc->minimum && number <= desc->maximum &&
+        (uint64_t)((int64_t)number - desc->minimum) % desc->step == 0;
+}
+
+/* Once scalar UTF-8 has been validated, non-continuation bytes correspond
+ * exactly to the character count used by the approved text option schema. */
+static int dluma_helper_config_desc_text_length(const char* value, uint32_t limit)
+{
+    const unsigned char* cursor = (const unsigned char*)value;
+    uint32_t count = 0;
+    for (; *cursor; ++cursor) {
+        if (*cursor < 32u || *cursor == 127u) return 0;
+        if ((*cursor & 0xc0u) != 0x80u && ++count > limit) return 0;
+    }
+    return 1;
+}
+
+static int dluma_helper_config_desc_valid(
+    const DlumaLua54ConfigOptionDescription* desc,
+    const char** kind, uint32_t* value_type)
+{
+    uint32_t i;
+    int default_seen = 0, value_seen = 0;
+    if (desc->struct_size != sizeof(*desc) || desc->has_saved_override > 1u ||
+        !dluma_helper_config_desc_string(desc->label, sizeof(desc->label), 0) ||
+        !dluma_helper_config_desc_string(desc->description, sizeof(desc->description), 1) ||
+        !memchr(desc->value, 0, sizeof(desc->value)) ||
+        !memchr(desc->default_value, 0, sizeof(desc->default_value)))
+        return 0;
+    switch (desc->kind) {
+    case DLUMA_LUA54_CONFIG_BOOLEAN:
+        *kind = "boolean";
+        *value_type = DLUMA_LUA54_VALUE_BOOLEAN;
+        break;
+    case DLUMA_LUA54_CONFIG_KEYBIND:
+        if (desc->minimum != 1 || desc->maximum != 254 || desc->step != 1u)
+            return 0;
+        *kind = "keybind";
+        *value_type = DLUMA_LUA54_VALUE_INTEGER;
+        break;
+    case DLUMA_LUA54_CONFIG_INTEGER:
+        *kind = "integer";
+        *value_type = DLUMA_LUA54_VALUE_INTEGER;
+        break;
+    case DLUMA_LUA54_CONFIG_ENUM:
+        *kind = "enum";
+        *value_type = DLUMA_LUA54_VALUE_STRING;
+        break;
+    case DLUMA_LUA54_CONFIG_TEXT:
+        *kind = "text";
+        *value_type = DLUMA_LUA54_VALUE_STRING;
+        break;
+    default:
+        return 0;
+    }
+    if (*value_type == DLUMA_LUA54_VALUE_INTEGER &&
+        (!desc->step || !dluma_helper_config_desc_integer(desc, desc->value) ||
+         !dluma_helper_config_desc_integer(desc, desc->default_value)))
+        return 0;
+    if (!dluma_helper_config_scalar_valid(*value_type, desc->value) ||
+        !dluma_helper_config_scalar_valid(*value_type, desc->default_value))
+        return 0;
+    if (desc->kind == DLUMA_LUA54_CONFIG_TEXT &&
+        (!desc->max_length || desc->max_length > DLUMA_LUA54_MAX_CONFIG_TEXT_CHARS ||
+         !dluma_helper_config_desc_text_length(desc->value, desc->max_length) ||
+         !dluma_helper_config_desc_text_length(desc->default_value, desc->max_length)))
+        return 0;
+    if (desc->kind != DLUMA_LUA54_CONFIG_ENUM) return desc->option_count == 0;
+    if (desc->option_count < 2 || desc->option_count > DLUMA_LUA54_MAX_CONFIG_OPTIONS)
+        return 0;
+    for (i = 0; i < desc->option_count; ++i) {
+        const DlumaLua54ConfigOptionChoice* option = &desc->options[i];
+        const char* end = (const char*)memchr(option->value, 0, sizeof(option->value));
+        uint32_t j;
+        if (!end || !dluma_helper_config_key_valid(option->value, (size_t)(end - option->value)) ||
+            !dluma_helper_config_desc_string(option->label, sizeof(option->label), 0))
+            return 0;
+        for (j = 0; j < i; ++j)
+            if (strcmp(desc->options[j].value, option->value) == 0) return 0;
+        if (strcmp(option->value, desc->value) == 0) value_seen = 1;
+        if (strcmp(option->value, desc->default_value) == 0) default_seen = 1;
+    }
+    return default_seen && value_seen;
+}
+
+static int dluma_helper_config_describe(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    size_t key_length = 0;
+    const char* key = lua_type(state, 1) == LUA_TSTRING
+        ? lua_tolstring(state, 1, &key_length) : NULL;
+    DlumaLua54ConfigOptionDescription desc;
+    DlumaLua54Error error;
+    const char* kind;
+    uint32_t i, value_type;
+    int result;
+    if (!dluma_helper_config_key_valid(key, key_length))
+        return dluma_helper_push_error(state, "config_key_invalid",
+            "config keys must be bounded ASCII identifiers",
+            "configuration.mod", "configuration.read", NULL, 0);
+    if (!script->host.config_describe)
+        return dluma_helper_push_error(state, "host_adapter_unavailable",
+            "option descriptions require a compatible loader host",
+            "configuration.mod", "configuration.read", key, 0);
+    memset(&desc, 0, sizeof(desc));
+    desc.struct_size = sizeof(desc);
+    memset(&error, 0, sizeof(error));
+    error.struct_size = sizeof(error);
+    dluma_helper_pause_for_host(script);
+    result = script->host.config_describe(script->host_user, key, &desc, &error);
+    dluma_helper_resume_after_host(script);
+    if (!result)
+        return dluma_helper_push_host_error(state, &error, "config_read_failed",
+            "the declared option could not be read", "configuration.mod", "configuration.read", key);
+    if (!dluma_helper_config_desc_valid(&desc, &kind, &value_type))
+        return dluma_helper_push_error(state, "invalid_host_result",
+            "the loader returned an invalid option description",
+            "configuration.mod", "configuration.read", key, 0);
+
+    lua_createtable(state, 0, 11);
+    dluma_helper_set_field_string(state, "key", key);
+    dluma_helper_set_field_string(state, "type", kind);
+    dluma_helper_set_field_string(state, "label", desc.label);
+    /* Even an empty description is an explicit schema string. */
+    lua_pushstring(state, desc.description);
+    lua_setfield(state, -2, "description");
+    (void)dluma_helper_push_config_scalar(state, value_type, desc.value);
+    lua_setfield(state, -2, "value");
+    (void)dluma_helper_push_config_scalar(state, value_type, desc.default_value);
+    lua_setfield(state, -2, "default");
+    lua_pushboolean(state, desc.has_saved_override != 0);
+    lua_setfield(state, -2, "has_saved_override");
+    if (value_type == DLUMA_LUA54_VALUE_INTEGER) {
+        lua_pushinteger(state, desc.minimum); lua_setfield(state, -2, "minimum");
+        lua_pushinteger(state, desc.maximum); lua_setfield(state, -2, "maximum");
+        lua_pushinteger(state, (lua_Integer)desc.step); lua_setfield(state, -2, "step");
+    } else if (desc.kind == DLUMA_LUA54_CONFIG_TEXT) {
+        lua_pushinteger(state, (lua_Integer)desc.max_length);
+        lua_setfield(state, -2, "max_length");
+    } else if (desc.kind == DLUMA_LUA54_CONFIG_ENUM) {
+        lua_createtable(state, (int)desc.option_count, 0);
+        for (i = 0; i < desc.option_count; ++i) {
+            lua_createtable(state, 0, 2);
+            dluma_helper_set_field_string(state, "value", desc.options[i].value);
+            dluma_helper_set_field_string(state, "label", desc.options[i].label);
+            lua_rawseti(state, -2, (lua_Integer)i + 1);
+        }
+        lua_setfield(state, -2, "options");
+    }
+    return 1;
+}
+
 static int dluma_helper_storage_get(lua_State* state)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
@@ -3624,8 +4527,7 @@ static int dluma_helper_companion_open(lua_State* state)
     result.sha256.capacity = (uint64_t)sizeof(sha256);
     memset(&error, 0, sizeof(error));
     error.struct_size = (uint32_t)sizeof(error);
-    if (!script->host.api_invoke(
-            script->host_user,
+    if (!dluma_helper_host_api_invoke(script,
             11001U,
             &request, (uint32_t)sizeof(request),
             &result, (uint32_t)sizeof(result),
@@ -3656,6 +4558,263 @@ static int dluma_helper_public_api_unavailable(
         capability, permission, NULL, 1);
 }
 
+static int dluma_helper_appearance_json(lua_State* state, const char* json,
+    uint64_t required, char first)
+{
+    DlumaHelperJsonReader reader;
+    int top = lua_gettop(state);
+    size_t size;
+    if (!required || required > 65536U) return 0;
+    size = (size_t)required - 1U;
+    if (!size || json[size] != '\0' || json[0] != first ||
+        !dluma_helper_valid_utf8(json, size)) return 0;
+    memset(&reader, 0, sizeof(reader));
+    reader.state = state;
+    reader.cursor = (const unsigned char*)json;
+    reader.end = reader.cursor + size;
+    if (!dluma_helper_json_value(&reader)) { lua_settop(state, top); return 0; }
+    dluma_helper_json_space(&reader);
+    if (reader.cursor != reader.end || reader.depth != 0U) {
+        lua_settop(state, top); return 0;
+    }
+    return 1;
+}
+
+static int dluma_helper_appearance_error(lua_State* state,
+    const DlumaLua54Error* error, uint32_t reason, const char* capability,
+    const char* permission)
+{
+    static const char* names[] = { "none", "not_ready", "malformed_key", "not_found",
+        "wrong_character", "ambiguous", "locked", "unavailable_entry",
+        "unsupported_session", "stale_catalog", "uncertain" };
+    if (reason && reason < sizeof(names) / sizeof(names[0]))
+        return dluma_helper_push_error(state, names[reason],
+            "the appearance operation could not be completed", capability,
+            permission, NULL, reason == 1U || reason == 9U);
+    return dluma_helper_push_host_error(state, error, "appearance_failed",
+        "the appearance operation could not be completed", capability, permission, NULL);
+}
+
+static int dluma_helper_player_list_appearances(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaAppearanceListRequest request;
+    DlumaAppearanceListResult result;
+    DlumaLua54Error error;
+    char rows[65536];
+    lua_Integer number;
+    if (!script || !script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, "player.appearance", "player.read");
+    memset(&request, 0, sizeof(request));
+    request.struct_size = (uint32_t)sizeof(request); request.struct_version = 1U;
+    if (!lua_isnoneornil(state, 1)) {
+        luaL_checktype(state, 1, LUA_TTABLE);
+        lua_getfield(state, 1, "offset");
+        if (!lua_isnil(state, -1)) {
+            number = luaL_checkinteger(state, -1);
+            if (number < 0 || (uint64_t)number > UINT32_MAX) return luaL_error(state, "offset out of range");
+            request.offset = (uint32_t)number;
+        }
+        lua_pop(state, 1);
+        lua_getfield(state, 1, "include_unavailable");
+        if (!lua_isnil(state, -1)) {
+            luaL_checktype(state, -1, LUA_TBOOLEAN);
+            request.include_unavailable = lua_toboolean(state, -1) != 0;
+        }
+        lua_pop(state, 1);
+        lua_getfield(state, 1, "revision");
+        if (!lua_isnil(state, -1)) {
+            number = luaL_checkinteger(state, -1);
+            if (number < 0) return luaL_error(state, "revision out of range");
+            request.revision = (uint64_t)number;
+        }
+        lua_pop(state, 1);
+    }
+    memset(&result, 0, sizeof(result)); result.struct_size = (uint32_t)sizeof(result); result.struct_version = 1U;
+    result.rows.data = rows; result.rows.capacity = sizeof(rows);
+    memset(&error, 0, sizeof(error)); error.struct_size = (uint32_t)sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, 3013U, &request, sizeof(request), &result, sizeof(result), &error))
+        return dluma_helper_appearance_error(state, &error, result.reason, "player.appearance", "player.read");
+    lua_newtable(state);
+    if (!dluma_helper_appearance_json(state, rows, result.rows.required, '[')) {
+        lua_pop(state, 1);
+        return dluma_helper_push_error(state, "invalid_host_snapshot", "invalid appearance catalog JSON", "player.appearance", "player.read", NULL, 0);
+    }
+    lua_setfield(state, -2, "rows");
+    lua_pushinteger(state, (lua_Integer)result.revision); lua_setfield(state, -2, "revision");
+    lua_pushinteger(state, (lua_Integer)result.next_offset); lua_setfield(state, -2, "next_offset");
+    lua_pushboolean(state, result.has_more != 0); lua_setfield(state, -2, "has_more");
+    dluma_helper_make_readonly(state); return 1;
+}
+
+static int dluma_helper_player_get_appearance(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaNoRequest request;
+    DlumaAppearanceStateResult result;
+    DlumaLua54Error error;
+    char json[65536];
+    if (!script || !script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, "player.appearance", "player.read");
+    memset(&request, 0, sizeof(request)); request.struct_size = sizeof(request); request.struct_version = 1U;
+    memset(&result, 0, sizeof(result)); result.struct_size = sizeof(result); result.struct_version = 1U;
+    result.state.data = json; result.state.capacity = sizeof(json);
+    memset(&error, 0, sizeof(error)); error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, 3014U, &request, sizeof(request), &result, sizeof(result), &error))
+        return dluma_helper_appearance_error(state, &error, result.reason, "player.appearance", "player.read");
+    if (!dluma_helper_appearance_json(state, json, result.state.required, '{'))
+        return dluma_helper_push_error(state, "invalid_host_snapshot", "invalid appearance state JSON", "player.appearance", "player.read", NULL, 0);
+    return 1;
+}
+
+static int dluma_helper_player_set_appearance(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaAppearanceSetRequest request;
+    DlumaAppearanceSetResult result;
+    DlumaLua54Error error;
+    size_t length;
+    if (!script || !script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, "player.appearance_write", "world.write");
+    luaL_checktype(state, 1, LUA_TTABLE);
+    memset(&request, 0, sizeof(request)); request.struct_size = sizeof(request); request.struct_version = 1U;
+    lua_getfield(state, 1, "character");
+    request.character.data = luaL_checklstring(state, -1, &length); request.character.size = (uint64_t)length;
+    lua_getfield(state, 1, "name");
+    request.name.data = luaL_checklstring(state, -1, &length); request.name.size = (uint64_t)length;
+    memset(&result, 0, sizeof(result)); result.struct_size = sizeof(result); result.struct_version = 1U;
+    memset(&error, 0, sizeof(error)); error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, 3015U, &request, sizeof(request), &result, sizeof(result), &error))
+        return dluma_helper_appearance_error(state, &error, result.reason, "player.appearance_write", "world.write");
+    lua_newtable(state); lua_pushboolean(state, result.changed != 0); lua_setfield(state, -2, "changed");
+    dluma_helper_make_readonly(state); return 1;
+}
+
+static int dluma_helper_player_vitals(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaNoRequest request = {0};
+    DlumaPlayerVitalsResult result = {0};
+    DlumaLua54Error error = {0};
+    uint32_t generation;
+    if (!script) return dluma_helper_public_api_unavailable(state, "player.vitals", "player.read");
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_PLAYER_READ,
+            "player.vitals", "player.read")) return 2;
+    if (!script->is_player || script->is_editor)
+        return dluma_helper_push_error(state, "unsupported_capability",
+            "local player vitals require a supported Player build", "player.vitals", "player.read", NULL, 0);
+    if (!script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, "player.vitals", "player.read");
+    generation = script->map_generation;
+    if (!generation || !script->map[0])
+        return dluma_helper_push_error(state, "not_ready", "local player vitals require an active map",
+            "player.vitals", "player.read", NULL, 1);
+    request.struct_size = sizeof(request);
+    request.struct_version = 1U;
+    result.struct_size = sizeof(result);
+    result.struct_version = 1U;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, 3016U,
+            &request, sizeof(request), &result, sizeof(result), &error)) {
+        if (!strcmp(error.code, "stale_handle"))
+            return dluma_helper_push_error(state, "stale_map_generation",
+                "the map changed while reading local player vitals", "player.vitals", "player.read", NULL, 1);
+        /* Older shared dispatchers don't know this ordinal and return an
+         * invalid-argument status without operation metadata. */
+        if (!strcmp(error.code, "invalid_argument") && !error.capability[0] && !error.permission[0])
+            return dluma_helper_public_api_unavailable(state, "player.vitals", "player.read");
+        return dluma_helper_push_host_error(state, &error, "player_vitals_unavailable",
+            "no validated local player vitals are available", "player.vitals", "player.read", NULL);
+    }
+    if (result.struct_size != sizeof(result) || result.struct_version != 1U ||
+        result.alive > 1U || !isfinite(result.health) || result.health < 0.0f ||
+        !isfinite(result.max_health) || result.max_health <= 0.0f)
+        return dluma_helper_push_error(state, "invalid_host_result", "the loader returned invalid vitals",
+            "player.vitals", "player.read", NULL, 0);
+    if (result.map_generation != generation || script->map_generation != generation)
+        return dluma_helper_push_error(state, "stale_map_generation",
+            "the map changed while reading local player vitals", "player.vitals", "player.read", NULL, 1);
+    lua_createtable(state, 0, 4);
+    lua_pushnumber(state, result.health); lua_setfield(state, -2, "health");
+    lua_pushnumber(state, result.max_health); lua_setfield(state, -2, "max_health");
+    lua_pushboolean(state, result.alive != 0U); lua_setfield(state, -2, "alive");
+    lua_pushinteger(state, generation); lua_setfield(state, -2, "map_generation");
+    return 1;
+}
+
+static int dluma_helper_player_vector(lua_State* state, int position)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaLua54Vec3 value = {0};
+    DlumaLua54Error error = {0};
+    uint32_t generation;
+    uint32_t lifetime;
+    const char* capability = position ? "player.position" : "player.control_forward";
+    int valid;
+    if (lua_gettop(state))
+        return dluma_helper_push_error(state, "invalid_argument",
+            "local player vector read takes no arguments", capability, "player.read", NULL, 0);
+    if (!script) return dluma_helper_public_api_unavailable(state, capability, "player.read");
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_PLAYER_READ,
+            capability, "player.read")) return 2;
+    if (!script->is_player || script->is_editor)
+        return dluma_helper_push_error(state, "unsupported_capability",
+            "local player vector read requires a supported Player build", capability, "player.read", NULL, 0);
+    if (!script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, capability, "player.read");
+    if (!dluma_helper_has_current_map(script))
+        return dluma_helper_push_error(state, "not_ready", "local player vector read requires an active map",
+            capability, "player.read", NULL, 1);
+    generation = script->map_generation;
+    lifetime = script->game_timer_lifetime;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, position ? DLUMA_PRIVATE_LUA_PLAYER_POSITION :
+            DLUMA_PRIVATE_LUA_PLAYER_CONTROL_FORWARD,
+            &generation, sizeof(generation), &value, sizeof(value), &error)) {
+        /* An older loader understands the unchanged helper ABI but not this operation. */
+        if (!strcmp(error.code, "invalid_argument") && !error.capability[0] && !error.permission[0])
+            return dluma_helper_push_error(state, "unsupported_capability",
+                "this loader does not expose the requested player adapter",
+                capability, "player.read", NULL, 0);
+        return dluma_helper_push_host_error(state, &error,
+            position ? "player_position_unavailable" : "player_control_forward_unavailable",
+            "no validated local player vector sample", capability, "player.read", NULL);
+    }
+    if (!dluma_helper_has_current_map(script) || generation != script->map_generation ||
+        lifetime != script->game_timer_lifetime)
+        return dluma_helper_push_error(state, "stale_map_generation", "map changed during the player vector read",
+            capability, "player.read", NULL, 1);
+    if (position) {
+        valid = value.x >= -1000000.0f && value.x <= 1000000.0f &&
+            value.y >= -1000000.0f && value.y <= 1000000.0f &&
+            value.z >= -1000000.0f && value.z <= 1000000.0f;
+    } else {
+        const double squared = (double)value.x * value.x + (double)value.y * value.y +
+            (double)value.z * value.z;
+        valid = squared >= 0.999 && squared <= 1.001;
+    }
+    if (value.struct_size != sizeof(value) || !valid)
+        return dluma_helper_push_error(state, "invalid_host_result", "invalid copied local player vector",
+            capability, "player.read", NULL, 0);
+    lua_createtable(state, 0, 4);
+    lua_pushnumber(state, value.x); lua_setfield(state, -2, "x");
+    lua_pushnumber(state, value.y); lua_setfield(state, -2, "y");
+    lua_pushnumber(state, value.z); lua_setfield(state, -2, "z");
+    lua_pushinteger(state, generation); lua_setfield(state, -2, "map_generation");
+    dluma_helper_make_readonly(state);
+    return 1;
+}
+
+static int dluma_helper_player_control_forward(lua_State* state)
+{
+    return dluma_helper_player_vector(state, 0);
+}
+
+static int dluma_helper_player_position(lua_State* state)
+{
+    return dluma_helper_player_vector(state, 1);
+}
+
 static int dluma_helper_player_vehicle_state(lua_State* state)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
@@ -3681,8 +4840,7 @@ static int dluma_helper_player_vehicle_state(lua_State* state)
     result.class_name.capacity = (uint64_t)sizeof(class_name);
     memset(&error, 0, sizeof(error));
     error.struct_size = (uint32_t)sizeof(error);
-    if (!script->host.api_invoke(
-            script->host_user, 3012U,
+    if (!dluma_helper_host_api_invoke(script, 3012U,
             &request, (uint32_t)sizeof(request),
             &result, (uint32_t)sizeof(result), &error))
         return dluma_helper_push_host_error(
@@ -3759,8 +4917,7 @@ static int dluma_helper_companion_read_entry(lua_State* state)
     result.sha256.capacity = (uint64_t)sizeof(sha256);
     memset(&error, 0, sizeof(error));
     error.struct_size = (uint32_t)sizeof(error);
-    if (!script->host.api_invoke(
-            script->host_user, 11002U,
+    if (!dluma_helper_host_api_invoke(script, 11002U,
             &request, (uint32_t)sizeof(request),
             &result, (uint32_t)sizeof(result), &error)) {
         free(bytes);
@@ -3801,8 +4958,7 @@ static int dluma_helper_audio_token_result(
     result.struct_version = 1U;
     memset(&error, 0, sizeof(error));
     error.struct_size = (uint32_t)sizeof(error);
-    if (!script->host.api_invoke(
-            script->host_user, operation_id,
+    if (!dluma_helper_host_api_invoke(script, operation_id,
             request, request_size,
             &result, (uint32_t)sizeof(result), &error))
         return dluma_helper_push_host_error(
@@ -3827,8 +4983,7 @@ static int dluma_helper_audio_bool_result(
     result.struct_version = 1U;
     memset(&error, 0, sizeof(error));
     error.struct_size = (uint32_t)sizeof(error);
-    if (!script->host.api_invoke(
-            script->host_user, operation_id,
+    if (!dluma_helper_host_api_invoke(script, operation_id,
             request, request_size,
             &result, (uint32_t)sizeof(result), &error))
         return dluma_helper_push_host_error(
@@ -3868,7 +5023,7 @@ static int dluma_helper_hud_result(
     boolean.struct_version = 1U;
     output = token_result ? (void*)&token : (void*)&boolean;
     output_size = token_result ? (uint32_t)sizeof(token) : (uint32_t)sizeof(boolean);
-    if (!script->host.api_invoke(script->host_user, operation, request,
+    if (!dluma_helper_host_api_invoke(script, operation, request,
                                  request_size, output, output_size, &error))
         return dluma_helper_push_host_error(state, &error, "hud_surface_failed",
             "the HUD surface operation failed", "ui.surface", "ui.overlay", NULL);
@@ -3982,8 +5137,7 @@ static int dluma_helper_audio_cue_duration(lua_State* state)
     result.struct_version = 1U;
     memset(&error, 0, sizeof(error));
     error.struct_size = (uint32_t)sizeof(error);
-    if (!script->host.api_invoke(
-            script->host_user, 6005U,
+    if (!dluma_helper_host_api_invoke(script, 6005U,
             &request, (uint32_t)sizeof(request),
             &result, (uint32_t)sizeof(result), &error))
         return dluma_helper_push_host_error(
@@ -4034,8 +5188,7 @@ static int dluma_helper_audio_cue_state(lua_State* state)
     result.struct_version = 1U;
     memset(&error, 0, sizeof(error));
     error.struct_size = (uint32_t)sizeof(error);
-    if (!script->host.api_invoke(
-            script->host_user, 6006U,
+    if (!dluma_helper_host_api_invoke(script, 6006U,
             &request, (uint32_t)sizeof(request),
             &result, (uint32_t)sizeof(result), &error))
         return dluma_helper_push_host_error(
@@ -4143,8 +5296,7 @@ static int dluma_helper_audio_music_state(lua_State* state)
     result.struct_version = 1U;
     memset(&error, 0, sizeof(error));
     error.struct_size = (uint32_t)sizeof(error);
-    if (!script->host.api_invoke(
-            script->host_user, 6011U,
+    if (!dluma_helper_host_api_invoke(script, 6011U,
             &request, (uint32_t)sizeof(request),
             &result, (uint32_t)sizeof(result), &error))
         return dluma_helper_push_host_error(
@@ -4172,6 +5324,158 @@ static int dluma_helper_audio_music_release(lua_State* state)
     return dluma_helper_audio_bool_result(
         state, dluma_helper_from_upvalue(state, 1), 6013U,
         &request, (uint32_t)sizeof(request), "audio.music_exclusive");
+}
+
+static lua_Integer dluma_helper_music_integer(
+    lua_State* state, int index, lua_Integer default_value,
+    lua_Integer minimum, lua_Integer maximum)
+{
+    lua_Integer value = luaL_optinteger(state, index, default_value);
+    luaL_argcheck(state, value >= minimum && value <= maximum,
+        index, "value out of range");
+    return value;
+}
+
+static int dluma_helper_audio_music_define_track(lua_State* state)
+{
+    DlumaMusicDefineTrackRequest request = {0};
+    size_t length;
+    request.struct_size = sizeof(request);
+    request.struct_version = 1U;
+    request.preset.data = luaL_checklstring(state, 1, &length);
+    request.preset.size = length;
+    request.phase = (uint32_t)dluma_helper_music_integer(state, 2, 0, 1, 3);
+    request.bank_token = (uint64_t)luaL_checkinteger(state, 3);
+    request.cue.data = luaL_checklstring(state, 4, &length);
+    request.cue.size = length;
+    request.fade_in_ms = (uint32_t)dluma_helper_music_integer(state, 5, 0, 0, 60000);
+    request.fade_out_ms = (uint32_t)dluma_helper_music_integer(state, 6, 0, 0, 60000);
+    request.loop_delay_ms = (int32_t)dluma_helper_music_integer(state, 7, 0, -1, INT32_MAX);
+    request.gain = (float)luaL_optnumber(state, 8, 1.0);
+    request.repeats = (int32_t)dluma_helper_music_integer(state, 9, 0, -1, INT32_MAX);
+    request.random_start = lua_toboolean(state, 10) ? 1U : 0U;
+    return dluma_helper_audio_bool_result(
+        state, dluma_helper_from_upvalue(state, 1), 6014U,
+        &request, sizeof(request), "audio.music_sequence");
+}
+
+static int dluma_helper_audio_music_command(lua_State* state)
+{
+    DlumaMusicSequenceCommandRequest request = {0};
+    size_t length;
+    request.struct_size = sizeof(request);
+    request.struct_version = 1U;
+    request.command = (uint32_t)dluma_helper_music_integer(state, 1, 0, 1, 6);
+    request.preset.data = luaL_optlstring(state, 2, "", &length);
+    request.preset.size = length;
+    request.phase = (uint32_t)dluma_helper_music_integer(state, 3, 0, 0, 3);
+    request.fade_out_ms = (uint32_t)dluma_helper_music_integer(state, 4, 0, 0, 60000);
+    return dluma_helper_audio_bool_result(
+        state, dluma_helper_from_upvalue(state, 1), 6015U,
+        &request, sizeof(request), "audio.music_sequence");
+}
+
+static int dluma_helper_audio_music_sensor_status(lua_State* state)
+{
+    static const char* const reasons[DLUMA_SENSOR_REASON_COUNT] = {
+        "", "idle", "active", "api_music_owned", "selector_pending",
+        "waiting_for_stock", "waiting_for_ambient_hold", "main_cue_unavailable",
+        "manager_unavailable", "transition_pending", "sequence_failed",
+    };
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaMusicSensorSample sample = {0};
+    DlumaLua54Error error = {0};
+    const uint32_t generation = script->map_generation;
+    int ok;
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_AUDIO_PLAY,
+            "audio.music_sequence", "audio.play")) return 2;
+    if (!script->is_player || (script->scope != DLUMA_LUA54_SCOPE_PROJECT &&
+        script->scope != DLUMA_LUA54_SCOPE_MAP))
+        return dluma_helper_push_error(state, "scope_denied",
+            "sensor music status requires a Player project or map script",
+            "audio.music_sequence", "audio.play", NULL, 0);
+    if (!script->host.music_sensor_status)
+        return dluma_helper_push_error(state, "host_adapter_unavailable",
+            "sensor music status requires a compatible loader host",
+            "audio.music_sequence", "audio.play", NULL, 0);
+    if (!generation || !script->map[0])
+        return dluma_helper_push_error(state, "not_ready", "sensor music status requires an active map",
+            "audio.music_sequence", "audio.play", NULL, 1);
+    sample.struct_size = sizeof(sample);
+    error.struct_size = sizeof(error);
+    dluma_helper_pause_for_host(script);
+    ok = script->host.music_sensor_status(script->host_user, generation, &sample, &error);
+    dluma_helper_resume_after_host(script);
+    if (!ok)
+        return dluma_helper_push_host_error(state, &error, "sensor_music_unavailable",
+            "the current sensor music status is unavailable", "audio.music_sequence", "audio.play", NULL);
+    if (sample.map_generation != generation || script->map_generation != generation)
+        return dluma_helper_push_error(state, "stale_map_generation",
+            "the map changed while reading sensor music status",
+            "audio.music_sequence", "audio.play", NULL, 1);
+    if (sample.struct_size != sizeof(sample) ||
+        !sample.reason || sample.reason >= DLUMA_SENSOR_REASON_COUNT ||
+        sample.phase > 3u || sample.playback > 5u || sample.main_probe_attempts > 3u ||
+        !memchr(sample.selected_preset, 0, sizeof(sample.selected_preset)) ||
+        !memchr(sample.sequence_preset, 0, sizeof(sample.sequence_preset)) ||
+        !memchr(sample.cue, 0, sizeof(sample.cue)))
+        return dluma_helper_push_error(state, "invalid_host_result",
+            "the loader returned an invalid sensor music sample",
+            "audio.music_sequence", "audio.play", NULL, 0);
+    lua_createtable(state, 0, 8);
+    dluma_helper_set_field_string(state, "reason", reasons[sample.reason]);
+    dluma_helper_set_field_string(state, "selected_preset", sample.selected_preset);
+    dluma_helper_set_field_string(state, "sequence_preset", sample.sequence_preset);
+    dluma_helper_set_field_string(state, "cue", sample.cue);
+    lua_pushinteger(state, generation); lua_setfield(state, -2, "map_generation");
+    lua_pushinteger(state, sample.phase); lua_setfield(state, -2, "phase");
+    lua_pushinteger(state, sample.playback); lua_setfield(state, -2, "playback");
+    lua_pushinteger(state, sample.main_probe_attempts); lua_setfield(state, -2, "main_probe_attempts");
+    return 1;
+}
+
+static int dluma_helper_audio_music_sequence_state(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaNoRequest request = {sizeof(request), 1U};
+    DlumaMusicSequenceStateResult result = {0};
+    DlumaLua54Error error = {0};
+    if (!script || !script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, "audio.music_sequence", "audio.play");
+    result.struct_size = sizeof(result);
+    result.struct_version = 1U;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, 6016U, &request, sizeof(request),
+            &result, sizeof(result), &error))
+        return dluma_helper_push_host_error(
+            state, &error, "audio_music_sequence_state_failed",
+            "music sequence state is unavailable", "audio.music_sequence", "audio.play", NULL);
+    lua_createtable(state, 0, 7);
+    lua_pushinteger(state, result.phase); lua_setfield(state, -2, "phase");
+    lua_pushinteger(state, result.playback); lua_setfield(state, -2, "playback");
+    lua_pushinteger(state, (lua_Integer)result.position_ms); lua_setfield(state, -2, "position_ms");
+    lua_pushinteger(state, result.revision); lua_setfield(state, -2, "revision");
+    lua_pushboolean(state, result.resumed_by_seek != 0); lua_setfield(state, -2, "resumed_by_seek");
+    lua_pushboolean(state, result.failed != 0); lua_setfield(state, -2, "failed");
+    lua_pushliteral(state, "polling"); lua_setfield(state, -2, "transition_mode");
+    return 1;
+}
+
+static int dluma_helper_audio_music_one_shot(lua_State* state)
+{
+    DlumaMusicOneShotRequest request = {0};
+    size_t length;
+    request.struct_size = sizeof(request);
+    request.struct_version = 1U;
+    request.bank_token = (uint64_t)luaL_checkinteger(state, 1);
+    request.cue.data = luaL_checklstring(state, 2, &length);
+    request.cue.size = length;
+    request.timeout_ms = (uint32_t)dluma_helper_music_integer(state, 3, 0, 1, 86400000);
+    request.gain = (float)luaL_optnumber(state, 4, 1.0);
+    request.fade_in_ms = (uint32_t)dluma_helper_music_integer(state, 5, 0, 0, 60000);
+    return dluma_helper_audio_bool_result(
+        state, dluma_helper_from_upvalue(state, 1), 6017U,
+        &request, sizeof(request), "audio.music_sequence");
 }
 
 static int dluma_helper_quest_hud_override_clear_impl(
@@ -4449,6 +5753,101 @@ static int dluma_helper_ui_update_subtitle(lua_State* state)
     return 1;
 }
 
+static int dluma_helper_positional_audio_number(lua_State* state,
+    const char* field, float* value)
+{
+    double n;
+    lua_pushstring(state, field);
+    lua_rawget(state, 2);
+    if (lua_type(state, -1) != LUA_TNUMBER) { lua_pop(state, 1); return 0; }
+    n = lua_tonumber(state, -1);
+    lua_pop(state, 1);
+    if (!(n >= -DLUMA_POSITIONAL_AUDIO_COORD_LIMIT && n <= DLUMA_POSITIONAL_AUDIO_COORD_LIMIT))
+        return 0;
+    *value = (float)n;
+    return 1;
+}
+
+static int dluma_helper_audio_play_3d(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaPositionalAudioRequest request = {0};
+    DlumaLua54Error error = {0};
+    uint32_t accepted = 0;
+    size_t length;
+    const char* event;
+    if (lua_gettop(state) > 3 || lua_type(state, 1) != LUA_TSTRING ||
+        lua_type(state, 2) != LUA_TTABLE ||
+        !dluma_helper_positional_audio_number(state, "x", &request.point.x) ||
+        !dluma_helper_positional_audio_number(state, "y", &request.point.y) ||
+        !dluma_helper_positional_audio_number(state, "z", &request.point.z))
+        goto invalid;
+    event = lua_tolstring(state, 1, &length);
+    if (!dluma_positional_audio_name_valid(event, length)) goto invalid;
+    memcpy(request.event, event, length);
+    request.volume = 1.0f;
+    if (!lua_isnoneornil(state, 3)) {
+        if (lua_type(state, 3) != LUA_TTABLE) goto invalid;
+        lua_pushnil(state);
+        while (lua_next(state, 3) != 0) {
+            size_t key_size;
+            const char* key;
+            if (lua_type(state, -2) != LUA_TSTRING) goto invalid;
+            key = lua_tolstring(state, -2, &key_size);
+            if (key_size == 6U && memcmp(key, "volume", 6U) == 0) {
+                double volume;
+                if (lua_type(state, -1) != LUA_TNUMBER) goto invalid;
+                volume = lua_tonumber(state, -1);
+                if (!(volume >= 0.0 && volume <= DLUMA_POSITIONAL_AUDIO_GAIN_LIMIT)) goto invalid;
+                request.volume = (float)volume;
+            } else if (key_size == 3U && memcmp(key, "bus", 3U) == 0) {
+                size_t bus_size = 0;
+                const char* bus = lua_type(state, -1) == LUA_TSTRING
+                    ? lua_tolstring(state, -1, &bus_size) : NULL;
+                if (!bus || bus_size != 8U || memcmp(bus, "authored", 8U) != 0)
+                    return dluma_helper_push_error(state, "unsupported_bus",
+                        "omit bus or use authored; no bus override is supported",
+                        "audio.positional", "audio.play", event, 0);
+            } else goto invalid;
+            lua_pop(state, 1);
+        }
+    }
+    if (!script || !(script->approved_permissions & DLUMA_LUA54_PERMISSION_AUDIO_PLAY))
+        return dluma_helper_push_error(state, "permission_denied", "positional audio requires audio.play",
+            "audio.positional", "audio.play", event, 0);
+    if (script->scope != DLUMA_LUA54_SCOPE_PROJECT && script->scope != DLUMA_LUA54_SCOPE_MAP)
+        return dluma_helper_push_error(state, "scope_denied", "positional audio is for project and map Lua",
+            "audio.positional", "audio.play", event, 0);
+    if (!script->is_player || script->is_editor || !script->host.api_invoke)
+        return dluma_helper_push_error(state, "unsupported_capability",
+            "positional audio requires a compatible qualified Player host",
+            "audio.positional", "audio.play", event, 0);
+    if (!dluma_helper_has_current_map(script) || script->positional_audio_owner_retiring)
+        return dluma_helper_push_error(state, "not_ready", "positional audio needs an active map",
+            "audio.positional", "audio.play", event, 0);
+    request.map_generation = script->map_generation;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, DLUMA_PRIVATE_LUA_AUDIO_PLAY_3D,
+            &request, sizeof(request), &accepted, sizeof(accepted), &error)) {
+        if (!strcmp(error.code, "invalid_argument") && !error.capability[0] && !error.permission[0])
+            return dluma_helper_push_error(state, "unsupported_capability",
+                "this loader does not expose positional audio",
+                "audio.positional", "audio.play", event, 0);
+        return dluma_helper_push_host_error(state, &error, "audio_positional_unavailable",
+            "this Player did not accept positional audio", "audio.positional", "audio.play", event);
+    }
+    if (accepted != 1U)
+        return dluma_helper_push_error(state, "audio_start_unconfirmed",
+            "the backend did not acknowledge a start; do not automatically replay",
+            "audio.positional", "audio.play", event, 0);
+    lua_pushboolean(state, 1);
+    return 1;
+invalid:
+    return dluma_helper_push_error(state, "invalid_argument",
+        "expected a registered cue name, bounded x/y/z, volume 0..2, and optional authored bus",
+        "audio.positional", "audio.play", NULL, 0);
+}
+
 static int dluma_helper_audio_play_radio_dialog(lua_State* state)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
@@ -4509,14 +5908,14 @@ static int dluma_helper_mod_handler_invoke(lua_State* state)
     dluma_helper_init_audio_string(&request.arguments_json, value, length);
     memset(&result, 0, sizeof(result)); result.struct_size = sizeof(result); result.struct_version = 1U;
     memset(&error, 0, sizeof(error)); error.struct_size = sizeof(error);
-    if (!script->host.api_invoke(script->host_user, 15002U, &request, sizeof(request),
+    if (!dluma_helper_host_api_invoke(script, 15002U, &request, sizeof(request),
             &result, sizeof(result), &error))
         return dluma_helper_push_host_error(state, &error, "handler_failed", "The mod handler failed.",
             "actions.mod_handlers", "world.write", NULL);
     lua_pushboolean(state, result.value != 0U); return 1;
 }
 
-static int dluma_helper_hud_target_visibility(lua_State* state, uint32_t operation)
+static int dluma_helper_hud_target_command(lua_State* state, uint32_t operation)
 {
     DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
     DlumaHudVisibilityRequest request;
@@ -4524,10 +5923,12 @@ static int dluma_helper_hud_target_visibility(lua_State* state, uint32_t operati
     DlumaLua54Error error;
     size_t length;
     const char* value;
+    const int stop = operation == 14022U;
+    const char* capability = stop ? "hud.animation" : "hud.visibility";
     if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_UI_OVERLAY,
-            "hud.visibility", "ui.overlay")) return 2;
+            capability, "ui.overlay")) return 2;
     if (!script || !script->host.api_invoke)
-        return dluma_helper_public_api_unavailable(state, "hud.visibility", "ui.overlay");
+        return dluma_helper_public_api_unavailable(state, capability, "ui.overlay");
     memset(&request, 0, sizeof(request)); request.struct_size = sizeof(request); request.struct_version = 1U;
     value = luaL_checklstring(state, 1, &length);
     dluma_helper_init_audio_string(&request.target, value, length);
@@ -4535,15 +5936,324 @@ static int dluma_helper_hud_target_visibility(lua_State* state, uint32_t operati
     dluma_helper_init_audio_string(&request.screen, value, length);
     memset(&result, 0, sizeof(result)); result.struct_size = sizeof(result); result.struct_version = 1U;
     memset(&error, 0, sizeof(error)); error.struct_size = sizeof(error);
-    if (!script->host.api_invoke(script->host_user, operation, &request, sizeof(request),
+    if (!dluma_helper_host_api_invoke(script, operation, &request, sizeof(request),
             &result, sizeof(result), &error))
-        return dluma_helper_push_host_error(state, &error, "hud_visibility_failed", "The HUD target could not be changed.",
-            "hud.visibility", "ui.overlay", NULL);
+        return dluma_helper_push_host_error(state, &error,
+            stop ? "hud_stop_animation_failed" : "hud_visibility_failed",
+            stop ? "The XUI timeline could not be confirmed stopped." : "The HUD target could not be changed.",
+            capability, "ui.overlay", NULL);
     lua_pushboolean(state, result.value != 0U); return 1;
 }
-static int dluma_helper_hud_show_target(lua_State* state) { return dluma_helper_hud_target_visibility(state, 14001U); }
-static int dluma_helper_hud_hide_target(lua_State* state) { return dluma_helper_hud_target_visibility(state, 14002U); }
-static int dluma_helper_hud_reset_target(lua_State* state) { return dluma_helper_hud_target_visibility(state, 14003U); }
+static int dluma_helper_hud_show_target(lua_State* state) { return dluma_helper_hud_target_command(state, 14001U); }
+static int dluma_helper_hud_hide_target(lua_State* state) { return dluma_helper_hud_target_command(state, 14002U); }
+static int dluma_helper_hud_reset_target(lua_State* state) { return dluma_helper_hud_target_command(state, 14003U); }
+static int dluma_helper_hud_stop_animation(lua_State* state) { return dluma_helper_hud_target_command(state, 14022U); }
+static int dluma_helper_hud_set_animation_speed(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaHudAnimationSpeedRequest request = {0};
+    DlumaBoolResult result = {0};
+    DlumaLua54Error error = {0};
+    lua_Number speed;
+    size_t length;
+    const char* value;
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_UI_OVERLAY,
+            "hud.animation", "ui.overlay")) return 2;
+    if (!script || !script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, "hud.animation", "ui.overlay");
+    request.struct_size = sizeof(request);
+    request.struct_version = 1U;
+    value = luaL_checklstring(state, 1, &length);
+    dluma_helper_init_audio_string(&request.target, value, length);
+    speed = luaL_checknumber(state, 2);
+    if (!(speed > 0 && speed <= 16))
+        return dluma_helper_push_error(state, "invalid_argument",
+            "Expected a positive animation speed up to 16.", "hud.animation", "ui.overlay", NULL, 0);
+    request.speed = (float)speed;
+    value = luaL_optlstring(state, 3, "HUD.xui", &length);
+    dluma_helper_init_audio_string(&request.screen, value, length);
+    result.struct_size = sizeof(result);
+    result.struct_version = 1U;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, 14023U, &request, sizeof(request),
+            &result, sizeof(result), &error))
+        return dluma_helper_push_host_error(state, &error, "hud_animation_speed_failed",
+            "The XUI playback rate could not be confirmed.", "hud.animation", "ui.overlay", NULL);
+    lua_pushboolean(state, result.value != 0U);
+    return 1;
+}
+static int dluma_helper_export_scalar_type(const char* name)
+{
+    static const char* const kinds[]={"void","bool","i32","u32","i64","u64","f32","f64"};
+    unsigned i;
+    for(i=0;i<sizeof(kinds)/sizeof(kinds[0]);++i) if(!strcmp(name,kinds[i])) return (int)i;
+    return -1;
+}
+static int dluma_helper_action_call_game_export(lua_State* state)
+{
+    DlumaHelperScript* script=dluma_helper_from_upvalue(state,1);
+    DlumaGameExportRequest input={0}; DlumaGameExportResult result={0}; DlumaLua54Error error={0};
+    uint64_t words[4]={0}; char types[5]={0}; size_t length,count=0,i;
+    const char* text; int kind;
+    if(!dluma_helper_check_gate(state,script,0,DLUMA_LUA54_PERMISSION_WORLD_WRITE,
+            "actions.game_exports","world.write")) return 2;
+    if(!script || !script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state,"actions.game_exports","world.write");
+    text=luaL_checkstring(state,1);
+    if(!strcmp(text,"game")) input.module=1U;
+    else if(!strcmp(text,"engine")) input.module=2U;
+    else return luaL_argerror(state,1,"expected game or engine");
+    text=luaL_checklstring(state,2,&length); dluma_helper_init_audio_string(&input.export_name,text,length);
+    kind=dluma_helper_export_scalar_type(luaL_checkstring(state,3));
+    if(kind<0) return luaL_argerror(state,3,"unknown scalar return type");
+    input.result_type=(uint32_t)kind;
+    if(!lua_isnoneornil(state,4)) {
+        luaL_checktype(state,4,LUA_TTABLE);
+        count=lua_rawlen(state,4);
+        if(count>4) return luaL_argerror(state,4,"at most four scalar arguments");
+        for(i=0;i<count;++i) {
+            lua_rawgeti(state,4,(lua_Integer)i+1);
+            if(!lua_istable(state,-1)) return luaL_argerror(state,4,"expected {type,value} arguments");
+            lua_rawgeti(state,-1,1);
+            kind=dluma_helper_export_scalar_type(luaL_checkstring(state,-1));
+            lua_pop(state,1);
+            if(kind<=0) return luaL_argerror(state,4,"unknown or void argument type");
+            types[i]=(char)('0'+kind);
+            lua_rawgeti(state,-1,2);
+            if(kind==1) {
+                if(!lua_isboolean(state,-1)) return luaL_argerror(state,4,"expected boolean value");
+                words[i]=(uint64_t)lua_toboolean(state,-1);
+            } else if(kind==6) {
+                float v=(float)luaL_checknumber(state,-1); memcpy(&words[i],&v,sizeof(v));
+            } else if(kind==7) {
+                double v=(double)luaL_checknumber(state,-1); memcpy(&words[i],&v,sizeof(v));
+            } else {
+                if(!lua_isinteger(state,-1)) return luaL_argerror(state,4,"expected exact Lua integer");
+                words[i]=(uint64_t)lua_tointeger(state,-1);
+            }
+            lua_pop(state,2);
+        }
+    }
+    dluma_helper_init_audio_string(&input.argument_types,types,count);
+    input.word0=words[0]; input.word1=words[1]; input.word2=words[2]; input.word3=words[3];
+    input.struct_size=sizeof(input); input.struct_version=1U;
+    result.struct_size=sizeof(result); result.struct_version=1U;
+    error.struct_size=sizeof(error);
+    if(!dluma_helper_host_api_invoke(script,8003U,&input,sizeof(input),&result,sizeof(result),&error)) {
+        int returns=dluma_helper_push_host_error(state,&error,"game_export_failed","The named game export did not complete.",
+            "actions.game_exports","world.write",NULL);
+        if(lua_istable(state,-1)) {
+            lua_pushinteger(state,result.outcome); lua_setfield(state,-2,"native_outcome");
+            lua_pushinteger(state,result.reason); lua_setfield(state,-2,"native_reason");
+            lua_pushinteger(state,result.fault_code); lua_setfield(state,-2,"fault_code");
+            if(result.outcome==2U) { lua_pushboolean(state,0); lua_setfield(state,-2,"retryable"); }
+        }
+        return returns;
+    }
+    switch(input.result_type) {
+    case 0: lua_pushboolean(state,1); break;
+    case 1: lua_pushboolean(state,result.bits!=0); break;
+    case 2: lua_pushinteger(state,(int32_t)result.bits); break;
+    case 3: lua_pushinteger(state,(uint32_t)result.bits); break;
+    case 6: { float v; memcpy(&v,&result.bits,sizeof(v)); lua_pushnumber(state,v); break; }
+    case 7: { double v; memcpy(&v,&result.bits,sizeof(v)); lua_pushnumber(state,v); break; }
+    default: lua_pushinteger(state,(lua_Integer)result.bits); break;
+    }
+    return 1;
+}
+static int dluma_helper_hud_get_property_impl(lua_State* state,int vector)
+{
+    DlumaHelperScript* script=dluma_helper_from_upvalue(state,1);
+    DlumaHudNamedRequest request; union { DlumaScalarResult scalar; DlumaVec3Result vector; } result;
+    DlumaLua54Error error;
+    size_t length; const char* value;
+    unsigned int size=vector ? sizeof(result.vector) : sizeof(result.scalar);
+    if(!dluma_helper_check_gate(state,script,0,DLUMA_LUA54_PERMISSION_UI_OVERLAY,
+            "hud.visibility","ui.overlay")) return 2;
+    if(!script || !script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state,"hud.visibility","ui.overlay");
+    memset(&request,0,sizeof(request)); request.struct_size=sizeof(request); request.struct_version=1U;
+    value=luaL_checklstring(state,1,&length); dluma_helper_init_audio_string(&request.target,value,length);
+    value=luaL_checklstring(state,2,&length); dluma_helper_init_audio_string(&request.name,value,length);
+    value=luaL_optlstring(state,3,"HUD.xui",&length); dluma_helper_init_audio_string(&request.screen,value,length);
+    memset(&result,0,sizeof(result)); result.scalar.struct_size=size; result.scalar.struct_version=1U;
+    memset(&error,0,sizeof(error)); error.struct_size=sizeof(error);
+    if(!dluma_helper_host_api_invoke(script,vector ? 14017U : 14016U,&request,sizeof(request),&result,size,&error))
+        return dluma_helper_push_host_error(state,&error,"xui_property_read_failed","The live XUI property could not be read.","hud.visibility","ui.overlay",NULL);
+    if(vector) {
+        int color=request.name.size==5U && !memcmp(request.name.data,"color",5U);
+        lua_createtable(state,0,3);
+        lua_pushnumber(state,result.vector.value.x); lua_setfield(state,-2,color ? "r" : "x");
+        lua_pushnumber(state,result.vector.value.y); lua_setfield(state,-2,color ? "g" : "y");
+        lua_pushnumber(state,result.vector.value.z); lua_setfield(state,-2,color ? "b" : "z");
+        return 1;
+    }
+    switch(result.scalar.value.kind) {
+    case DLUMA_SCALAR_BOOLEAN: lua_pushboolean(state,result.scalar.value.integer_value!=0); return 1;
+    case DLUMA_SCALAR_INTEGER: lua_pushinteger(state,(lua_Integer)result.scalar.value.integer_value); return 1;
+    case DLUMA_SCALAR_NUMBER: lua_pushnumber(state,result.scalar.value.number_value); return 1;
+    default: return dluma_helper_public_api_unavailable(state,"hud.visibility","ui.overlay");
+    }
+}
+static int dluma_helper_hud_get_property(lua_State* state)
+{ return dluma_helper_hud_get_property_impl(state,0); }
+static int dluma_helper_hud_get_vector_property(lua_State* state)
+{ return dluma_helper_hud_get_property_impl(state,1); }
+static int dluma_helper_xui_timeline_snapshot(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    size_t screen_length = 0, path_length = 0;
+    const char* screen = lua_isnoneornil(state, 1) ? "" :
+        (lua_type(state, 1) == LUA_TSTRING ? lua_tolstring(state, 1, &screen_length) : NULL);
+    const char* path = lua_type(state, 2) == LUA_TSTRING
+        ? lua_tolstring(state, 2, &path_length) : NULL;
+    DlumaLua54XuiTimelineSnapshot sample = {0};
+    DlumaLua54Error error = {0};
+    const uint32_t generation = script->map_generation;
+    int copied;
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_UI_OVERLAY,
+            "hud.visibility", "ui.overlay"))
+        return 2;
+    if (!screen || screen_length >= 128 || strlen(screen) != screen_length ||
+        strchr(screen, '/') || strchr(screen, '\\') || strchr(screen, ':') ||
+        !path || path_length < 2 || path_length >= 384 || strlen(path) != path_length ||
+        path[0] != '/' || path[path_length - 1] == '/' || strstr(path, "//") ||
+        strchr(path, '\\') || strchr(path, ':'))
+        return dluma_helper_push_error(state, "invalid_argument",
+            "XUI timeline requires a screen name and an exact rooted /Parent/Child path",
+            "hud.visibility", "ui.overlay", NULL, 0);
+    if (!script->host.xui_timeline_snapshot)
+        return dluma_helper_push_error(state, "host_adapter_unavailable",
+            "XUI timeline samples require a compatible loader host",
+            "hud.visibility", "ui.overlay", path, 0);
+    if (!generation || !script->map[0])
+        return dluma_helper_push_error(state, "not_ready",
+            "XUI timeline samples require an active map",
+            "hud.visibility", "ui.overlay", path, 1);
+    sample.struct_size = sizeof(sample);
+    error.struct_size = sizeof(error);
+    dluma_helper_pause_for_host(script);
+    copied = script->host.xui_timeline_snapshot(
+        script->host_user, generation, screen, path, &sample, &error);
+    dluma_helper_resume_after_host(script);
+    if (!copied)
+        return dluma_helper_push_host_error(state, &error, "xui_timeline_unavailable",
+            "the current XUI timeline could not be sampled", "hud.visibility", "ui.overlay", path);
+    if (sample.map_generation != generation || script->map_generation != generation)
+        return dluma_helper_push_error(state, "stale_map_generation",
+            "the map changed while reading the XUI timeline",
+            "hud.visibility", "ui.overlay", path, 1);
+    if (sample.struct_size != sizeof(sample) || sample.playing > 1u ||
+        !isfinite(sample.time) || !isfinite(sample.speed))
+        return dluma_helper_push_error(state, "invalid_host_result",
+            "the loader returned an invalid XUI timeline sample",
+            "hud.visibility", "ui.overlay", path, 0);
+    lua_createtable(state, 0, 4);
+    lua_pushboolean(state, sample.playing != 0); lua_setfield(state, -2, "playing");
+    lua_pushnumber(state, sample.time); lua_setfield(state, -2, "time");
+    lua_pushnumber(state, sample.speed); lua_setfield(state, -2, "speed");
+    lua_pushinteger(state, generation); lua_setfield(state, -2, "map_generation");
+    return 1;
+}
+
+static int dluma_helper_hud_get_text(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaHudVisibilityRequest request = {0};
+    DlumaXuiTextResult result = {0};
+    DlumaLua54Error error = {0};
+    char buffer[4096] = {0};
+    size_t length;
+    const char* value;
+
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_UI_OVERLAY,
+            "hud.visibility", "ui.overlay")) return 2;
+    if (!script || !script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, "hud.visibility", "ui.overlay");
+    request.struct_size = sizeof(request);
+    request.struct_version = 1;
+    value = luaL_checklstring(state, 1, &length);
+    dluma_helper_init_audio_string(&request.target, value, length);
+    value = luaL_optlstring(state, 2, "HUD.xui", &length);
+    dluma_helper_init_audio_string(&request.screen, value, length);
+    result.struct_size = sizeof(result);
+    result.struct_version = 1;
+    result.text.data = buffer;
+    result.text.capacity = sizeof(buffer);
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, 14021U, &request, sizeof(request),
+            &result, sizeof(result), &error)) {
+        return dluma_helper_push_host_error(state, &error, "xui_text_read_failed",
+            "The live XUI text could not be read.", "hud.visibility", "ui.overlay", NULL);
+    }
+    if (!result.text.required || result.text.required > sizeof(buffer))
+        return dluma_helper_public_api_unavailable(state, "hud.visibility", "ui.overlay");
+    lua_pushlstring(state, buffer, (size_t)result.text.required - 1U);
+    return 1;
+}
+static int dluma_helper_hud_get_registered_document(lua_State* state)
+{
+    DlumaHelperScript* script=dluma_helper_from_upvalue(state,1);
+    DlumaNamedRequest request={0}; DlumaXuiRegisteredDocumentResult result={0}; DlumaLua54Error error={0};
+    char buffer[512]={0}; size_t length; const char* screen;
+    if(!dluma_helper_check_gate(state,script,0,DLUMA_LUA54_PERMISSION_UI_OVERLAY,
+            "hud.visibility","ui.overlay")) return 2;
+    if(!script || !script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state,"hud.visibility","ui.overlay");
+    screen=luaL_optlstring(state,1,"HUD.xui",&length);
+    request.struct_size=sizeof(request); request.struct_version=1;
+    dluma_helper_init_audio_string(&request.name,screen,length);
+    result.struct_size=sizeof(result); result.struct_version=1;
+    result.script_name.data=buffer; result.script_name.capacity=sizeof(buffer);
+    error.struct_size=sizeof(error);
+    if(!dluma_helper_host_api_invoke(script,14018U,&request,sizeof(request),&result,sizeof(result),&error))
+        return dluma_helper_push_host_error(state,&error,"xui_document_read_failed","The registered XUI script could not be read.","hud.visibility","ui.overlay",NULL);
+    if(!result.script_name.required || result.script_name.required>sizeof(buffer))
+        return dluma_helper_public_api_unavailable(state,"hud.visibility","ui.overlay");
+    lua_pushlstring(state,buffer,(size_t)result.script_name.required-1U);
+    return 1;
+}
+static int dluma_helper_hud_list_children(lua_State* state)
+{
+    DlumaHelperScript* script=dluma_helper_from_upvalue(state,1);
+    DlumaXuiChildrenRequest request={0}; DlumaXuiChildrenResult result={0}; DlumaLua54Error error={0};
+    char buffer[16U*384U+1U]; size_t length; const char* name; lua_Integer offset;
+    const char *cursor,*end; unsigned i;
+    if(!dluma_helper_check_gate(state,script,0,DLUMA_LUA54_PERMISSION_UI_OVERLAY,
+            "hud.visibility","ui.overlay")) return 2;
+    if(!script || !script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state,"hud.visibility","ui.overlay");
+    request.struct_size=sizeof(request); request.struct_version=1;
+    name=luaL_checklstring(state,1,&length);
+    dluma_helper_init_audio_string(&request.target,name,length);
+    name=luaL_optlstring(state,2,"HUD.xui",&length);
+    dluma_helper_init_audio_string(&request.screen,name,length);
+    offset=luaL_optinteger(state,3,0);
+    if(offset<0 || offset>8192)
+        return dluma_helper_push_error(state,"invalid_argument","Expected a child offset from 0 to 8192.","hud.visibility","ui.overlay",NULL,0);
+    request.offset=(uint32_t)offset;
+    result.struct_size=sizeof(result); result.struct_version=1;
+    result.ids.data=buffer; result.ids.capacity=sizeof(buffer);
+    error.struct_size=sizeof(error);
+    if(!dluma_helper_host_api_invoke(script,14019U,&request,sizeof(request),&result,sizeof(result),&error))
+        return dluma_helper_push_host_error(state,&error,"xui_children_read_failed","The XUI child IDs could not be read.","hud.visibility","ui.overlay",NULL);
+    if(!result.ids.required || result.ids.required>sizeof(buffer) || result.count>16U || result.total>8192U ||
+       (result.count && request.offset+result.count>result.total))
+        return dluma_helper_public_api_unavailable(state,"hud.visibility","ui.overlay");
+    cursor=buffer; end=buffer+result.ids.required-1U;
+    lua_createtable(state,(int)result.count,0);
+    for(i=0;i<result.count;++i) {
+        const char* newline=(const char*)memchr(cursor,'\n',(size_t)(end-cursor));
+        if(!newline || newline==cursor) return dluma_helper_public_api_unavailable(state,"hud.visibility","ui.overlay");
+        lua_pushlstring(state,cursor,(size_t)(newline-cursor)); lua_rawseti(state,-2,(lua_Integer)i+1);
+        cursor=newline+1;
+    }
+    if(cursor!=end || *end) return dluma_helper_public_api_unavailable(state,"hud.visibility","ui.overlay");
+    if(result.count && request.offset+result.count<result.total)
+        lua_pushinteger(state,(lua_Integer)request.offset+result.count);
+    else lua_pushnil(state);
+    return 2;
+}
 static int dluma_helper_action_infection_flashback(lua_State* state)
 {
     DlumaHelperScript* script=dluma_helper_from_upvalue(state,1);
@@ -4555,7 +6265,7 @@ static int dluma_helper_action_infection_flashback(lua_State* state)
     memset(&request,0,sizeof(request)); request.struct_size=sizeof(request); request.struct_version=1U;
     memset(&result,0,sizeof(result)); result.struct_size=sizeof(result); result.struct_version=1U;
     memset(&error,0,sizeof(error)); error.struct_size=sizeof(error);
-    if(!script->host.api_invoke(script->host_user,8002U,&request,sizeof(request),&result,sizeof(result),&error))
+    if(!dluma_helper_host_api_invoke(script,8002U,&request,sizeof(request),&result,sizeof(result),&error))
         return dluma_helper_push_host_error(state,&error,"infection_flashback_failed","The flashback request failed.","actions.infection_flashback","world.write",NULL);
     lua_pushboolean(state,result.value!=0U); return 1;
 }
@@ -4576,7 +6286,7 @@ static int dluma_helper_hud_set_position(lua_State* state)
     value=luaL_optlstring(state,5,"HUD.xui",&length); dluma_helper_init_audio_string(&request.screen,value,length);
     memset(&result,0,sizeof(result)); result.struct_size=sizeof(result); result.struct_version=1U;
     memset(&error,0,sizeof(error)); error.struct_size=sizeof(error);
-    if(!script->host.api_invoke(script->host_user,14004U,&request,sizeof(request),&result,sizeof(result),&error))
+    if(!dluma_helper_host_api_invoke(script,14004U,&request,sizeof(request),&result,sizeof(result),&error))
         return dluma_helper_push_host_error(state,&error,"hud_position_failed","The XUI element could not be moved.","hud.position","ui.overlay",NULL);
     lua_pushboolean(state,result.value!=0U); return 1;
 }
@@ -4600,7 +6310,7 @@ static int dluma_helper_hud_set_visual(lua_State* state, int color)
     dluma_helper_init_audio_string(&request.opacity.screen,value,length);
     memset(&result,0,sizeof(result)); result.struct_size=sizeof(result); result.struct_version=1U;
     memset(&error,0,sizeof(error)); error.struct_size=sizeof(error);
-    if(!script->host.api_invoke(script->host_user,color ? 14006U : 14005U,&request,size,&result,sizeof(result),&error))
+    if(!dluma_helper_host_api_invoke(script,color ? 14006U : 14005U,&request,size,&result,sizeof(result),&error))
         return dluma_helper_push_host_error(state,&error,"hud_visual_failed","The XUI element could not be changed.","hud.visual","ui.overlay",NULL);
     lua_pushboolean(state,result.value!=0U); return 1;
 }
@@ -4619,7 +6329,7 @@ static int dluma_helper_hud_named(lua_State* state, int animation)
     value=luaL_optlstring(state,3,"HUD.xui",&length); dluma_helper_init_audio_string(&request.screen,value,length);
     memset(&result,0,sizeof(result)); result.struct_size=sizeof(result); result.struct_version=1U;
     memset(&error,0,sizeof(error)); error.struct_size=sizeof(error);
-    if(!script->host.api_invoke(script->host_user,animation ? 14008U : 14007U,&request,sizeof(request),&result,sizeof(result),&error))
+    if(!dluma_helper_host_api_invoke(script,animation ? 14008U : 14007U,&request,sizeof(request),&result,sizeof(result),&error))
         return dluma_helper_push_host_error(state,&error,"hud_named_action_failed","The XUI action could not be completed.",capability,"ui.overlay",NULL);
     lua_pushboolean(state,result.value!=0U); return 1;
 }
@@ -4652,7 +6362,7 @@ static int dluma_helper_hud_asset_begin(lua_State* state,int texture)
     }
     memset(&result,0,sizeof(result)); result.struct_size=sizeof(result); result.struct_version=1U;
     memset(&error,0,sizeof(error)); error.struct_size=sizeof(error);
-    if(!script->host.api_invoke(script->host_user,texture ? 14013U : 14009U,texture ? (void*)&tex : (void*)&doc,
+    if(!dluma_helper_host_api_invoke(script,texture ? 14013U : 14009U,texture ? (void*)&tex : (void*)&doc,
             texture ? sizeof(tex) : sizeof(doc),&result,sizeof(result),&error))
         return dluma_helper_push_host_error(state,&error,"hud_asset_request_failed","The HUD asset request failed.",capability,"ui.overlay",NULL);
     lua_pushinteger(state,(lua_Integer)result.token); return 1;
@@ -4672,7 +6382,7 @@ static int dluma_helper_hud_asset_token(lua_State* state,unsigned operation)
     memset(&request,0,sizeof(request)); request.struct_size=sizeof(request); request.struct_version=1U; request.token=(uint64_t)token;
     memset(&result,0,sizeof(result)); result.boolean.struct_size=size; result.boolean.struct_version=1U;
     memset(&error,0,sizeof(error)); error.struct_size=sizeof(error);
-    if(!script->host.api_invoke(script->host_user,operation,&request,sizeof(request),&result,size,&error))
+    if(!dluma_helper_host_api_invoke(script,operation,&request,sizeof(request),&result,size,&error))
         return dluma_helper_push_host_error(state,&error,"hud_asset_request_failed","The HUD asset request failed.",capability,"ui.overlay",NULL);
     if(operation!=14011U && operation!=14014U) { lua_pushboolean(state,result.boolean.value!=0U); return 1; }
     lua_createtable(state,0,5);
@@ -4685,6 +6395,24 @@ static int dluma_helper_hud_asset_token(lua_State* state,unsigned operation)
 }
 static int dluma_helper_hud_restore_document(lua_State* s) { return dluma_helper_hud_asset_token(s,14010U); }
 static int dluma_helper_hud_document_status(lua_State* s) { return dluma_helper_hud_asset_token(s,14011U); }
+static int dluma_helper_hud_document_source(lua_State* state)
+{
+    DlumaHelperScript* script=dluma_helper_from_upvalue(state,1);
+    DlumaTokenRequest request={0}; DlumaXuiDocumentSourceResult result={0}; DlumaLua54Error error={0};
+    char path[2048]={0}; lua_Integer token;
+    if(!dluma_helper_check_gate(state,script,0,DLUMA_LUA54_PERMISSION_UI_OVERLAY,"hud.document","ui.overlay")) return 2;
+    token=luaL_checkinteger(state,1);
+    if(token<=0) return luaL_error(state,"token must be positive");
+    request.struct_size=sizeof(request); request.struct_version=1; request.token=(uint64_t)token;
+    result.struct_size=sizeof(result); result.struct_version=1;
+    result.path.data=path; result.path.capacity=sizeof(path); error.struct_size=sizeof(error);
+    if(!dluma_helper_host_api_invoke(script,14020U,&request,sizeof(request),&result,sizeof(result),&error))
+        return dluma_helper_push_host_error(state,&error,"xui_document_source_unavailable","The document source could not be confirmed.","hud.document","ui.overlay",NULL);
+    if(result.path.required<2 || result.path.required>sizeof(path) || path[result.path.required-1U])
+        return dluma_helper_public_api_unavailable(state,"hud.document","ui.overlay");
+    lua_pushlstring(state,path,(size_t)result.path.required-1U);
+    return 1;
+}
 static int dluma_helper_hud_cancel_document(lua_State* s) { return dluma_helper_hud_asset_token(s,14012U); }
 static int dluma_helper_hud_flashback_texture_status(lua_State* s) { return dluma_helper_hud_asset_token(s,14014U); }
 static int dluma_helper_hud_restore_flashback_textures(lua_State* s) { return dluma_helper_hud_asset_token(s,14015U); }
@@ -5051,7 +6779,7 @@ static int dluma_helper_quest_notify(lua_State* state)
             lua_pop(state, 1);
             continue;
         }
-        dluma_helper_push_context(state, script);
+        dluma_helper_push_context(state, script, DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN);
         lua_rawgeti(state, LUA_REGISTRYINDEX, event_ref);
         ++script->active_callbacks;
         dluma_helper_begin_budget(script);
@@ -5094,6 +6822,42 @@ static void dluma_helper_set_namespace(lua_State* state, int root_index, const c
     root_index = lua_absindex(state, root_index);
     dluma_helper_make_readonly(state);
     lua_setfield(state, root_index, name);
+}
+
+/* Private to the embedded chunk: test table shape without exposing any
+ * metatable, raw accessor, or sandbox global to authored scripts. */
+static int dluma_helper_stdlib_plain_table(lua_State* state)
+{
+    int plain = lua_type(state, 1) == LUA_TTABLE;
+    if (plain && lua_getmetatable(state, 1)) {
+        plain = 0;
+        lua_pop(state, 1);
+    }
+    lua_pushboolean(state, plain);
+    return 1;
+}
+
+/* Keep a mod coroutine on the same thread, but never suspend a skill
+ * transaction inside its callback. A yield becomes a protected error. */
+static int dluma_helper_stdlib_call_sync(lua_State* state)
+{
+    int result = lua_pcall(state, lua_gettop(state) - 1, LUA_MULTRET, 0);
+    lua_pushboolean(state, result == LUA_OK);
+    lua_insert(state, 1);
+    return lua_gettop(state);
+}
+
+static int dluma_helper_stdlib_load_module(lua_State* state)
+{
+    const char* source;
+    size_t size;
+    lua_Integer index = luaL_checkinteger(state, 1);
+    if (index < 1 || index > 1 ||
+        !dluma_lua54_stdlib_module((unsigned int)index, &source, &size))
+        return luaL_error(state, "invalid standard library module");
+    if (luaL_loadbufferx(state, source, size, "=dluma.skills", "t") != LUA_OK)
+        return lua_error(state);
+    return 1;
 }
 
 static int dluma_helper_build_api(DlumaHelperScript* script)
@@ -5140,12 +6904,18 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     dluma_helper_set_function(state, root, "capability", script, dluma_helper_capability);
     dluma_helper_set_function(state, root, "current_map", script, dluma_helper_current_map);
     dluma_helper_set_function(state, root, "current_project", script, dluma_helper_current_project);
+    dluma_helper_set_function(state, root, "_readiness_generation", script, dluma_helper_readiness_generation);
     dluma_helper_set_function(state, root, "script_scope", script, dluma_helper_script_scope);
     dluma_helper_set_function(state, root, "log", script, dluma_helper_log_api);
     dluma_helper_set_function(state, root, "mod", script, dluma_helper_mod);
     dluma_helper_set_function(state, root, "_rule_every", script, dluma_helper_rule_every);
     dluma_helper_set_function(state, root, "_source_fingerprint", script,
         dluma_helper_source_fingerprint);
+
+    lua_newtable(state);
+    dluma_helper_set_function(state, -1, "current", script, dluma_helper_map_current);
+    dluma_helper_set_function(state, -1, "is_current", script, dluma_helper_map_is_current);
+    dluma_helper_set_namespace(state, root, "map");
 
     lua_newtable(state);
     dluma_helper_set_function(
@@ -5155,6 +6925,8 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     lua_newtable(state);
     dluma_helper_set_function(state, -1, "after", script, dluma_helper_timer_after);
     dluma_helper_set_function(state, -1, "every", script, dluma_helper_timer_every);
+    dluma_helper_set_function(state, -1, "after_game", script, dluma_helper_timer_after_game);
+    dluma_helper_set_function(state, -1, "every_game", script, dluma_helper_timer_every_game);
     dluma_helper_set_function(state, -1, "cancel", script, dluma_helper_timer_cancel);
     dluma_helper_set_namespace(state, root, "timer");
 
@@ -5180,16 +6952,33 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     lua_newtable(state);
     dluma_helper_set_function(
         state, -1, "get", script, dluma_helper_config_get);
+    dluma_helper_set_function(
+        state, -1, "describe", script, dluma_helper_config_describe);
     dluma_helper_set_namespace(state, root, "configuration");
 
+    if (luaL_newmetatable(state, DLUMA_HELPER_INDEX_CURSOR_METATABLE)) {
+        lua_pushboolean(state, 0);
+        lua_setfield(state, -2, "__metatable");
+    }
+    lua_pop(state, 1);
     lua_newtable(state);
     dluma_helper_set_stub(state, -1, "find", script,
         DLUMA_LUA54_CAP_WORLD_FIND, DLUMA_LUA54_PERMISSION_WORLD_QUERY,
         "world.find", "world.query", dluma_helper_world_find);
+    dluma_helper_set_function(state, -1, "marker_position", script, dluma_helper_world_marker_position);
+    dluma_helper_set_function(state, -1, "list_indexed", script,
+        dluma_helper_world_list_indexed);
     dluma_helper_set_stub(state, -1, "set_enabled_many", script,
         DLUMA_LUA54_CAP_WORLD_LOCAL_ENABLE, DLUMA_LUA54_PERMISSION_WORLD_WRITE,
         "world.local_enable", "world.write", dluma_helper_world_set_enabled_many);
+    dluma_helper_set_function(state, -1, "nearest_tracked_class", script,
+        dluma_helper_world_nearest_tracked_class);
     dluma_helper_set_namespace(state, root, "world");
+
+    lua_newtable(state);
+    dluma_helper_set_function(state, -1, "inspect", script, dluma_helper_ai_inspect);
+    dluma_helper_set_function(state, -1, "nearby_indexed", script, dluma_helper_ai_nearby_indexed);
+    dluma_helper_set_namespace(state, root, "ai");
 
     lua_newtable(state);
     {
@@ -5220,6 +7009,12 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     dluma_helper_set_function(
         state, -1, "vehicle_state", script,
         dluma_helper_player_vehicle_state);
+    dluma_helper_set_function(state, -1, "vitals", script, dluma_helper_player_vitals);
+    dluma_helper_set_function(state, -1, "control_forward", script, dluma_helper_player_control_forward);
+    dluma_helper_set_function(state, -1, "position", script, dluma_helper_player_position);
+    dluma_helper_set_function(state, -1, "list_appearances", script, dluma_helper_player_list_appearances);
+    dluma_helper_set_function(state, -1, "get_appearance", script, dluma_helper_player_get_appearance);
+    dluma_helper_set_function(state, -1, "set_appearance", script, dluma_helper_player_set_appearance);
     dluma_helper_set_namespace(state, root, "player");
 
     lua_newtable(state);
@@ -5257,6 +7052,7 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     dluma_helper_set_stub(state, -1, "stop", script,
         DLUMA_LUA54_CAP_AUDIO_REGISTERED_CUES, DLUMA_LUA54_PERMISSION_AUDIO_PLAY,
         "audio.registered_cues", "audio.play", NULL);
+    dluma_helper_set_function(state, -1, "play_3d", script, dluma_helper_audio_play_3d);
     dluma_helper_set_stub(state, -1, "play_radio_dialog", script,
         DLUMA_LUA54_CAP_AUDIO_RADIO_DIALOG, DLUMA_LUA54_PERMISSION_AUDIO_PLAY,
         "audio.radio_dialog", "audio.play",
@@ -5301,6 +7097,16 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
         dluma_helper_set_function(
             state, -1, "release", script,
             dluma_helper_audio_music_release);
+        dluma_helper_set_function(state, -1, "define_track", script,
+            dluma_helper_audio_music_define_track);
+        dluma_helper_set_function(state, -1, "command", script,
+            dluma_helper_audio_music_command);
+        dluma_helper_set_function(state, -1, "sequence_state", script,
+            dluma_helper_audio_music_sequence_state);
+        dluma_helper_set_function(state, -1, "sensor_status", script,
+            dluma_helper_audio_music_sensor_status);
+        dluma_helper_set_function(state, -1, "one_shot", script,
+            dluma_helper_audio_music_one_shot);
         dluma_helper_set_namespace(state, audio, "music");
     }
     dluma_helper_set_namespace(state, root, "audio");
@@ -5310,6 +7116,7 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
         DLUMA_LUA54_CAP_ACTION_CHAIN, DLUMA_LUA54_PERMISSION_WORLD_WRITE,
         "actions.chain", "world.write", dluma_helper_action_run_chain);
     dluma_helper_set_function(state, -1, "infection_flashback", script, dluma_helper_action_infection_flashback);
+    dluma_helper_set_function(state, -1, "call_game_export", script, dluma_helper_action_call_game_export);
     dluma_helper_set_namespace(state, root, "actions");
     lua_newtable(state);
     dluma_helper_set_function(state, -1, "invoke", script, dluma_helper_mod_handler_invoke);
@@ -5318,14 +7125,23 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     dluma_helper_set_function(state, -1, "show", script, dluma_helper_hud_show_target);
     dluma_helper_set_function(state, -1, "hide", script, dluma_helper_hud_hide_target);
     dluma_helper_set_function(state, -1, "reset", script, dluma_helper_hud_reset_target);
+    dluma_helper_set_function(state, -1, "get_property", script, dluma_helper_hud_get_property);
+    dluma_helper_set_function(state, -1, "get_vector_property", script, dluma_helper_hud_get_vector_property);
+    dluma_helper_set_function(state, -1, "timeline_snapshot", script, dluma_helper_xui_timeline_snapshot);
+    dluma_helper_set_function(state, -1, "get_text", script, dluma_helper_hud_get_text);
+    dluma_helper_set_function(state, -1, "get_registered_document", script, dluma_helper_hud_get_registered_document);
+    dluma_helper_set_function(state, -1, "list_children", script, dluma_helper_hud_list_children);
     dluma_helper_set_function(state, -1, "set_position", script, dluma_helper_hud_set_position);
     dluma_helper_set_function(state, -1, "set_opacity", script, dluma_helper_hud_set_opacity);
     dluma_helper_set_function(state, -1, "set_color", script, dluma_helper_hud_set_color);
     dluma_helper_set_function(state, -1, "set_text_key", script, dluma_helper_hud_set_text_key);
     dluma_helper_set_function(state, -1, "start_animation", script, dluma_helper_hud_start_animation);
+    dluma_helper_set_function(state, -1, "stop_animation", script, dluma_helper_hud_stop_animation);
+    dluma_helper_set_function(state, -1, "set_animation_speed", script, dluma_helper_hud_set_animation_speed);
     dluma_helper_set_function(state, -1, "swap_document", script, dluma_helper_hud_swap_document);
     dluma_helper_set_function(state, -1, "restore_document", script, dluma_helper_hud_restore_document);
     dluma_helper_set_function(state, -1, "document_status", script, dluma_helper_hud_document_status);
+    dluma_helper_set_function(state, -1, "document_source", script, dluma_helper_hud_document_source);
     dluma_helper_set_function(state, -1, "cancel_document", script, dluma_helper_hud_cancel_document);
     dluma_helper_set_function(state, -1, "swap_flashback_textures", script, dluma_helper_hud_swap_flashback_textures);
     dluma_helper_set_function(state, -1, "flashback_texture_status", script, dluma_helper_hud_flashback_texture_status);
@@ -5354,8 +7170,11 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
                               g_dluma_lua54_stdlib_source_size,
                               "=dluma.stdlib", "t");
     if (result == LUA_OK) {
+        lua_pushcfunction(state, dluma_helper_stdlib_plain_table);
+        lua_pushcfunction(state, dluma_helper_stdlib_call_sync);
+        lua_pushcfunction(state, dluma_helper_stdlib_load_module);
         dluma_helper_begin_budget(script);
-        result = dluma_helper_pcall(state, 0, 1);
+        result = dluma_helper_pcall(state, 3, 1);
         if (!dluma_helper_finish_protected(script, result, "dluma.stdlib")) return 0;
         if (!lua_istable(state, -1)) {
             dluma_helper_record_error(script, "dluma.stdlib",
@@ -5387,6 +7206,14 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
         }
         dluma_helper_make_readonly(state);
         lua_setfield(state, root, "flow");
+        lua_getfield(state, -1, "xui");
+        if (!lua_istable(state, -1)) {
+            dluma_helper_record_error(script, "dluma.stdlib", "missing xui export");
+            lua_pop(state, 2);
+            return 0;
+        }
+        dluma_helper_make_readonly(state);
+        lua_setfield(state, root, "xui");
         lua_getfield(state, -1, "install_mod");
         if (!lua_isfunction(state, -1)) {
             dluma_helper_record_error(script, "dluma.stdlib", "missing mod installer");
@@ -5409,6 +7236,8 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     lua_setfield(state, root, "_source_fingerprint");
     lua_pushnil(state);
     lua_setfield(state, root, "_rule_every");
+    lua_pushnil(state);
+    lua_setfield(state, root, "_readiness_generation");
     lua_pushvalue(state, root);
     dluma_helper_make_readonly(state);
     lua_setglobal(state, "dluma");
@@ -5419,7 +7248,18 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     return 1;
 }
 
-static void dluma_helper_service_timers(DlumaHelperScript* script, uint64_t now)
+static void dluma_helper_retire_game_timers(DlumaHelperScript* script)
+{
+    uint32_t i;
+    for (i = 0; i < DLUMA_HELPER_MAX_TIMERS; ++i) {
+        DlumaHelperTimer* timer = &script->timers[i];
+        if (timer->active && timer->game_generation)
+            (void)dluma_helper_cancel_timer(script, timer->id);
+    }
+}
+
+static void dluma_helper_service_timers(
+    DlumaHelperScript* script, uint64_t now, uint64_t game_step_ms)
 {
     uint32_t i;
     for (i = 0; i < DLUMA_HELPER_MAX_TIMERS; ++i) {
@@ -5427,12 +7267,34 @@ static void dluma_helper_service_timers(DlumaHelperScript* script, uint64_t now)
         int ref;
         int repeating;
         uint32_t id;
-        if (!timer->active || now < timer->due_ms) continue;
+        if (!timer->active) continue;
+        if (timer->game_generation) {
+            uint64_t elapsed = now > timer->game_observed_ms
+                ? now - timer->game_observed_ms : 0;
+            timer->game_observed_ms = now;
+            if (script->map_scope_closed ||
+                timer->game_generation != script->map_generation)
+                continue;
+            /* The frame cannot charge time from before this timer was
+             * created, even if a queued key/listener just created it. */
+            if (elapsed > game_step_ms) elapsed = game_step_ms;
+            if (elapsed < timer->game_remaining_ms) {
+                timer->game_remaining_ms -= elapsed;
+                continue;
+            }
+        } else if (now < timer->due_ms) {
+            continue;
+        }
         ref = timer->ref;
         repeating = timer->repeating;
         id = timer->id;
-        if (repeating)
-            timer->due_ms = now + (uint64_t)(timer->period_seconds * 1000.0);
+        if (repeating) {
+            const uint64_t period_ms = (uint64_t)(timer->period_seconds * 1000.0);
+            if (timer->game_generation)
+                timer->game_remaining_ms = period_ms; /* no catch-up debt */
+            else
+                timer->due_ms = now + period_ms;
+        }
         dluma_helper_call_ref(
             script, ref, "timer", 0, NULL, 0.0, 0,
             NULL, NULL);
@@ -5604,9 +7466,9 @@ static int dluma_helper_dispatch_callbacks(DlumaHelperScript* script, const Dlum
             } else {
                 successes += dluma_helper_call_ref(
                     script, callback->ref,
-                    callback->key[0]
-                        ? callback->key
-                        : script->last_event,
+                    callback->key[0] ? callback->key :
+                    event->kind == DLUMA_HELPER_EVENT_GAME_PAUSE_CHANGED
+                        ? "on_game_pause_changed" : script->last_event,
                     (int)event->kind, event->name,
                     event->number, event->state,
                     event->kind ==
@@ -5628,9 +7490,15 @@ static int dluma_helper_dispatch_callbacks(DlumaHelperScript* script, const Dlum
 static void* dluma_helper_create_script(const DlumaLua54ScriptConfig* config)
 {
     DlumaHelperScript* script;
-    if (!config || config->struct_size < sizeof(*config) || !config->id ||
+    const size_t config_prefix = offsetof(DlumaLua54ScriptConfig, host);
+    const size_t host_prefix = offsetof(DlumaLua54HostCallbacks, world_list_indexed);
+    const size_t index_tail_end = offsetof(DlumaLua54HostCallbacks, config_describe);
+    const size_t config_tail_end = offsetof(DlumaLua54HostCallbacks, xui_timeline_snapshot);
+    const size_t timeline_tail_end = offsetof(DlumaLua54HostCallbacks, music_sensor_status);
+    if (!config || config->struct_size <
+            config_prefix + host_prefix || !config->id ||
         !config->name || !config->version || !config->file_path ||
-        config->host.struct_size < sizeof(config->host) ||
+        config->host.struct_size < host_prefix ||
         !config->host.clock_ms || !config->host.log ||
         !config->host.capabilities ||
         !config->host.capability_query ||
@@ -5650,6 +7518,7 @@ static void* dluma_helper_create_script(const DlumaLua54ScriptConfig* config)
     }
     script->scope = config->scope;
     script->map_generation = config->map_generation;
+    script->game_timer_lifetime = 1U;
     script->owner_id = config->owner_id;
     script->approved_permissions = config->approved_permissions;
     script->capabilities = config->capabilities | DLUMA_LUA54_CAP_LUA_RUNTIME;
@@ -5687,7 +7556,19 @@ static void* dluma_helper_create_script(const DlumaLua54ScriptConfig* config)
         ? config->max_log_messages_per_second : 20;
     if (script->max_log_messages_per_second > 100)
         script->max_log_messages_per_second = 100;
-    script->host = config->host;
+    memcpy(&script->host, &config->host, host_prefix);
+    if (config->struct_size >= config_prefix + index_tail_end &&
+        config->host.struct_size >= index_tail_end)
+        script->host.world_list_indexed = config->host.world_list_indexed;
+    if (config->struct_size >= config_prefix + config_tail_end &&
+        config->host.struct_size >= config_tail_end)
+        script->host.config_describe = config->host.config_describe;
+    if (config->struct_size >= config_prefix + timeline_tail_end &&
+        config->host.struct_size >= timeline_tail_end)
+        script->host.xui_timeline_snapshot = config->host.xui_timeline_snapshot;
+    if (config->struct_size >= sizeof(*config) &&
+        config->host.struct_size >= sizeof(config->host))
+        script->host.music_sensor_status = config->host.music_sensor_status;
     script->host_user = config->host_user;
     script->is_editor = config->is_editor;
     script->is_player = config->is_player;
@@ -5771,7 +7652,8 @@ static int dluma_helper_dispatch_impl(void* handle, const DlumaLua54Event* event
     double delta;
     if (!script || !event ||
         event->struct_size < offsetof(DlumaLua54Event, handler_source_kind) ||
-        !script->alive)
+        !script->alive ||
+        event->kind == DLUMA_HELPER_EVENT_GAME_PAUSE_CHANGED)
         return 0;
     /* Named handlers added a size-versioned tail. Requiring it for existing
      * events would silently reject update/timer and lifecycle dispatch from
@@ -5807,6 +7689,35 @@ static int dluma_helper_dispatch_impl(void* handle, const DlumaLua54Event* event
              sizeof(event->quest_phase) ||
          !event->name || !event->name[0]))
         return 0;
+    if (!script->game_timer_context_observed &&
+        (event->kind == DLUMA_LUA54_EVENT_UPDATE ||
+         (event->map && strncmp(event->map, script->map, sizeof(script->map)) != 0) ||
+         (event->project && strncmp(event->project, script->project, sizeof(script->project)) != 0)))
+        script->game_timer_context_observed = 1;
+    if (script->map_generation != event->map_generation ||
+        event->kind == DLUMA_LUA54_EVENT_MAP_LOAD ||
+        event->kind == DLUMA_LUA54_EVENT_MAP_UNLOAD ||
+        event->kind == DLUMA_LUA54_EVENT_UNLOAD) {
+        /* A fresh owner gets the incoming scope in its config before chunk
+         * init and on_load. The very first matching map announcement does
+         * not invalidate timers it already created in that scope. */
+        int initial_announcement = !script->game_timer_context_observed &&
+            event->kind == DLUMA_LUA54_EVENT_MAP_LOAD &&
+            script->map_generation && event->map_generation == script->map_generation &&
+            script->map[0] && event->map && event->project;
+        script->game_timer_context_observed = 1;
+        script->last_update_pause = DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN;
+        if (!initial_announcement) {
+            dluma_helper_retire_game_timers(script);
+            /* The helper also accepts hosts which reannounce the same numeric
+             * map generation. Drain idle Lua timer handles at the same edge. */
+            if (++script->game_timer_lifetime == 0U) ++script->game_timer_lifetime;
+        }
+        script->map_scope_closed =
+            event->kind == DLUMA_LUA54_EVENT_MAP_UNLOAD ||
+            event->kind == DLUMA_LUA54_EVENT_UNLOAD;
+    }
+    if (event->kind == DLUMA_LUA54_EVENT_UNLOAD) script->positional_audio_owner_retiring = 1;
     if (event->project) dluma_helper_copy(script->project, sizeof(script->project), event->project);
     if (event->map) dluma_helper_copy(script->map, sizeof(script->map), event->map);
     script->map_generation = event->map_generation;
@@ -5829,17 +7740,42 @@ static int dluma_helper_dispatch_impl(void* handle, const DlumaLua54Event* event
         dluma_helper_reset_sensor_initial_occupancy(script);
     }
     if (event->kind == DLUMA_LUA54_EVENT_UPDATE) {
-        dluma_helper_service_timers(script, dluma_helper_now(script));
-        dluma_helper_service_sensor_initial_occupancy(script);
-        if (script->disabled || !script->has_update_callback) return 0;
+        DlumaLua54Event sample = {0};
+        int previous = script->last_update_pause;
+        int pause = DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN;
+        uint64_t game_step_ms = 0;
+        /* Older host records may end at the size-versioned tail boundary. */
+        memcpy(&sample, event,
+               event->struct_size < sizeof(sample) ? event->struct_size : sizeof(sample));
+        if (script->map[0] && script->map_generation &&
+            (script->approved_permissions & DLUMA_LUA54_PERMISSION_GAME_READ) &&
+            (event->state == DLUMA_LUA54_UPDATE_PAUSE_RUNNING ||
+             event->state == DLUMA_LUA54_UPDATE_PAUSE_PAUSED))
+            pause = event->state;
+        sample.state = pause;
+        script->last_update_pause = pause;
         delta = event->number;
         if (!isfinite(delta) || delta < 0) delta = 0;
         if (delta > 0.25) delta = 0.25;
-        {
-            DlumaLua54Event clamped = *event;
-            clamped.number = delta;
-            return dluma_helper_dispatch_callbacks(script, &clamped);
+        if (previous == DLUMA_LUA54_UPDATE_PAUSE_RUNNING &&
+            pause == DLUMA_LUA54_UPDATE_PAUSE_RUNNING)
+            game_step_ms = (uint64_t)(delta * 1000.0 + 0.5);
+        if (previous != DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN &&
+            pause != DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN && pause != previous) {
+            /* Let the mod respond before this frame's ordinary wall timers.
+             * Do not count this synthesized event as a legacy UPDATE callback. */
+            sample.kind = DLUMA_HELPER_EVENT_GAME_PAUSE_CHANGED;
+            sample.name = "on_game_pause_changed";
+            (void)dluma_helper_dispatch_callbacks(script, &sample);
+            sample.kind = event->kind;
+            sample.name = event->name;
         }
+        if (script->disabled) return 0;
+        dluma_helper_service_timers(script, dluma_helper_now(script), game_step_ms);
+        dluma_helper_service_sensor_initial_occupancy(script);
+        if (script->disabled || !script->has_update_callback) return 0;
+        sample.number = delta;
+        return dluma_helper_dispatch_callbacks(script, &sample);
     }
     return dluma_helper_dispatch_callbacks(script, event);
 }
