@@ -39,6 +39,8 @@ static XuiDocumentInvocation* g_xui_document_invocation;
 static int g_xui_compiled_attempt_status,original_calls;
 struct ActiveHookCall{explicit ActiveHookCall(int){}};
 static std::uintptr_t g_original_xui_compiled_attempt(void*,int){++original_calls;return 0xabc;}
+// Route diagnostics have a separate fixture; screen identity is the behavior under test.
+static void PauseDiagnosticCompiled(void*, int) noexcept {}
 #include "document_compiled_bypass.inl"
 #define CHECK(x) do{if(!(x)){std::printf("FAIL %d: %s (guard=%u)\n",__LINE__,#x,failure);return 1;}}while(0)
 int main(){

@@ -302,8 +302,8 @@ def test_logs_rows_are_not_touched_before_deferred_population():
     source = PATCHED_UI.read_text(encoding="utf-8")
     show = block(
         source,
-        "static void __fastcall dluma_ui_workshop_show_hook(",
-        "static void __fastcall dluma_ui_workshop_post_hook(",
+        "static void dluma_ui_workshop_show_body(",
+        "static void dluma_ui_workshop_post_body(",
     )
     logs_show = show[show.index("else if (dluma_ui_is_logs_screen(screen))") :]
     assert "dluma_ui_fix_present_logs_messages(screen);" not in logs_show
@@ -311,8 +311,8 @@ def test_logs_rows_are_not_touched_before_deferred_population():
 
     post = block(
         source,
-        "static void __fastcall dluma_ui_workshop_post_hook(",
-        "static VOID CALLBACK dluma_ui_fix_timer_proc(",
+        "static void dluma_ui_workshop_post_body(",
+        "static void __fastcall dluma_ui_workshop_show_hook(",
     )
     base_call = post.index("dluma_ui_workshop_post_hook_base(screen);")
     sync_call = post.index("dluma_ui_fix_sync_logs_navigation(1);")
@@ -330,7 +330,7 @@ def test_hook_install_and_teardown_remain_exact_and_reversible():
     )
     restore = block(
         source,
-        "static void dluma_ui_fix_restore_lifecycle_hooks(",
+        "static void dluma_ui_fix_restore_lifecycle_hooks(void)\n{",
         "static void dluma_ui_fix_set_capacity(",
     )
     assert "g_dluma_workshop_post_vtable_slot" in install
@@ -340,9 +340,13 @@ def test_hook_install_and_teardown_remain_exact_and_reversible():
     assert "dluma_ui_workshop_post_hook_base" in restore
     assert "dluma_ui_workshop_show_hook_base" in restore
     stop = source[source.index("void dluma_ui_stop(void)") :]
-    assert stop.index("dluma_ui_fix_restore_lifecycle_hooks();") < stop.index(
-        "dluma_ui_stop_base();"
-    )
+    assert stop.index("KillTimer(") < stop.index("dluma_ui_stop_base();")
+    assert "#define DLUMA_UI_RESTORE_WORKSHOP_WRAPPERS() dluma_ui_fix_restore_lifecycle_hooks()" in source
+    base = ORIGINAL_UI.read_text(encoding="utf-8")
+    teardown = base[base.index("static void dluma_ui_restore_registry_hooks_now(void)\n{") :]
+    assert teardown.index("dluma_restart_admission_close(") < teardown.index(
+        "DLUMA_UI_RESTORE_WORKSHOP_WRAPPERS();"
+    ) < teardown.index("dluma_ui_loading_restore_hooks_now();")
 
 
 def test_original_source_remains_unmodified_reference_implementation():

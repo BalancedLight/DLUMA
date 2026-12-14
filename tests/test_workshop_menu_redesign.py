@@ -873,9 +873,9 @@ def test_fillmaps_descriptor_hook_is_exact_optional_and_reversible():
         "static int dluma_ui_install_registry_hooks(void)",
         "static void dluma_ui_restore_registry_hooks_now(void)",
     )
-    assert "void **slots[10]" in mandatory
-    assert "void *expected[10]" in mandatory
-    assert "void *hooks[10]" in mandatory
+    assert "void **slots[19]" in mandatory
+    assert "void *expected[19]" in mandatory
+    assert "void *hooks[19]" in mandatory
     assert "FillMaps_descriptor_callback" not in mandatory
     assert "DLUMA_VALIDATE_PREFIX(\"FillMaps" not in mandatory
     assert "for (j = patched; j > 0; --j)" in mandatory
