@@ -13,7 +13,7 @@ from tools import dluma_quest_phase_authoring as authoring
 
 
 def authored(tmp_path):
-    root = tmp_path / 'My Workshop Map'
+    root = tmp_path.resolve(strict=True) / 'My Workshop Map'
     level = root / 'data/maps/arena/arena.map'
     level.parent.mkdir(parents=True)
     level.write_bytes(b'fake geometry')
