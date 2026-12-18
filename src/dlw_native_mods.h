@@ -211,6 +211,10 @@ int dluma_native_mods_enqueue_game_event(
     const char* exact_name,
     int state,
     double number);
+/* The impact and its projectile name are borrowed for this synchronous call. */
+int dluma_native_mods_projectile_impact(
+    DlumaModOwner* owner, uint64_t callback_id, uint64_t token,
+    const DlumaProjectileImpact* impact);
 struct DlumaGameCapabilitySample;
 void dluma_native_mods_prepare_game_frame(struct DlumaGameCapabilitySample* sample);
 void dluma_native_mods_game_thread_pump(

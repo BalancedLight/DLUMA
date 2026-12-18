@@ -41,7 +41,8 @@ int dluma_game_frame_authority_identity_latched(
     return state &&
            (state->game_frame_frontend_identity_latched ||
             state->game_frame_playtest_handoff_latched ||
-            state->game_frame_standalone_start_latched);
+            state->game_frame_standalone_start_latched ||
+            state->game_frame_owned_static_session_latched);
 }
 
 static int dluma_game_frame_startup_probe_valid(
@@ -63,6 +64,9 @@ static int dluma_game_frame_startup_probe_valid(
         return probe->gameplay_player &&
                dluma_game_frame_text_equal(probe->level_name,
                    state->expected_standalone_level_name);
+    if (state && state->game_frame_owned_static_session_enabled &&
+        !probe->frontend_identity_valid)
+        return probe->gameplay_player != 0;
     if (!probe->frontend_identity_valid)
         return 0;
     return 1;
@@ -413,6 +417,25 @@ int dluma_game_frame_authority_configure_standalone_start(
     return 1;
 }
 
+void dluma_game_frame_authority_set_owned_static_session(
+    DlumaGameFrameAuthorityState* state, int enabled)
+{
+    if (!state || state->game_frame_playtest_level_configured) return;
+    if (!enabled && state->game_frame_owned_static_session_enabled &&
+        !state->game_frame_standalone_start_configured &&
+        !dluma_game_frame_authority_identity_latched(state)) {
+        state->standalone_confirmed_callbacks = 0;
+        if (state->pending_post_sequence &&
+            !state->pending_post_frontend.frontend_identity_valid) {
+            dluma_game_frame_clear_pending_frontend(state);
+            state->game_frame_authority_window_armed = 0;
+            state->game_frame_authority_started_ms = 0;
+            state->game_frame_authority_deadline_ms = 0;
+        }
+    }
+    state->game_frame_owned_static_session_enabled = enabled ? 1 : 0;
+}
+
 void dluma_game_frame_authority_expire_frontend_evidence(
     DlumaGameFrameAuthorityState* state,
     ULONGLONG now_ms)
@@ -425,6 +448,12 @@ void dluma_game_frame_authority_expire_frontend_evidence(
         dluma_game_frame_expire_probe_pointer(
             &state->pending_post_frontend, now_ms);
         state->pending_post_sequence = 0;
+        if (!dluma_game_frame_authority_identity_latched(state)) {
+            state->game_frame_authority_window_armed = 0;
+            state->game_frame_authority_started_ms = 0;
+            state->game_frame_authority_deadline_ms = 0;
+            state->standalone_confirmed_callbacks = 0;
+        }
     }
     if ((state->latched_frontend_pointer ||
          state->latched_frontend_vtable) &&
@@ -572,9 +601,6 @@ DlumaGameFrameAuthorityDecision dluma_game_frame_authority_observe_pre(
         state->repeating_route_count = 1U;
         state->last_route_sequence = observation->sequence;
         state->last_route_ms = observation->monotonic_ms;
-        if (!state->game_frame_standalone_start_configured ||
-            dluma_game_frame_startup_probe_valid(state, &observation->pre_original_probe))
-            dluma_game_frame_arm_selection_window(state, observation->monotonic_ms);
     } else if (!dluma_game_frame_route_matches(
                    state, observation)) {
         if (state->exact_route_game_subobject !=
@@ -652,10 +678,6 @@ DlumaGameFrameAuthorityDecision dluma_game_frame_authority_observe_pre(
             state, observation, decision.result);
         return decision;
     }
-    if (state->game_frame_standalone_start_configured &&
-        !state->game_frame_authority_window_armed &&
-        dluma_game_frame_startup_probe_valid(state, &observation->pre_original_probe))
-        dluma_game_frame_arm_selection_window(state, observation->monotonic_ms);
     if (state->game_frame_authority_timed_out) {
         aggregate->authority_result =
             DLUMA_GAME_FRAME_AUTHORITY_RESULT_AUTHORITY_TIMEOUT;
@@ -715,12 +737,15 @@ DlumaGameFrameAuthorityDecision dluma_game_frame_authority_observe_pre(
                 state,
                 &state->pending_post_frontend,
                 &observation->pre_original_probe);
-        if (state->game_frame_standalone_start_configured &&
+        if ((state->game_frame_standalone_start_configured ||
+             state->game_frame_owned_static_session_enabled) &&
             !observation->pre_original_probe.frontend_identity_valid &&
             state->pending_post_sequence + 1U != observation->sequence)
             pending_confirmed = 0;
         if (!dluma_game_frame_authority_identity_latched(state) &&
-            !state->game_frame_standalone_start_configured)
+            !state->game_frame_standalone_start_configured &&
+            (!state->game_frame_owned_static_session_enabled ||
+             state->pending_post_frontend.frontend_identity_valid))
             pending_confirmed =
                 pending_confirmed ||
                 (observation->pre_original_probe.
@@ -740,12 +765,14 @@ DlumaGameFrameAuthorityDecision dluma_game_frame_authority_observe_pre(
      */
     if (dluma_game_frame_authority_identity_latched(state) &&
         !state->game_frame_standalone_start_latched &&
+        !state->game_frame_owned_static_session_latched &&
         pending_confirmed) {
         dluma_game_frame_store_latched_frontend(
             state, &state->pending_post_frontend, 1);
         dluma_game_frame_clear_pending_frontend(state);
     } else if (dluma_game_frame_authority_identity_latched(state) &&
                !state->game_frame_standalone_start_latched &&
+               !state->game_frame_owned_static_session_latched &&
                dluma_game_frame_probe_matches_latched(
                    state, &observation->pre_original_probe)) {
         state->latched_frontend_observed_ms =
@@ -753,25 +780,32 @@ DlumaGameFrameAuthorityDecision dluma_game_frame_authority_observe_pre(
     }
 
     if (!dluma_game_frame_authority_identity_latched(state) &&
-        state->game_frame_standalone_start_configured &&
-        !observation->pre_original_probe.frontend_identity_valid) {
-        if (pending_confirmed)
+        (state->game_frame_standalone_start_configured ||
+         state->game_frame_owned_static_session_enabled)) {
+        if (!observation->pre_original_probe.frontend_identity_valid &&
+            !state->pending_post_frontend.frontend_identity_valid && pending_confirmed)
             state->standalone_confirmed_callbacks = dluma_game_frame_increment_u64(
                 state->standalone_confirmed_callbacks);
         else
             state->standalone_confirmed_callbacks = 0;
     }
     if (!dluma_game_frame_authority_identity_latched(state) &&
-        state->game_frame_standalone_start_configured &&
+        (state->game_frame_standalone_start_configured ||
+         state->game_frame_owned_static_session_enabled) &&
         state->standalone_confirmed_callbacks >= DLUMA_GAME_FRAME_AUTHORITY_MIN_STABLE_CALLBACKS) {
-        state->game_frame_standalone_start_latched = 1;
+        if (state->game_frame_standalone_start_configured)
+            state->game_frame_standalone_start_latched = 1;
+        else
+            state->game_frame_owned_static_session_latched = 1;
         state->game_frame_authority_frozen = 1;
         state->game_frame_authority_sequence = observation->sequence;
         state->game_frame_authority_proof |=
             DLUMA_GAME_FRAME_AUTHORITY_PROOF_ACTIVE_LEVEL_QUERY |
             DLUMA_GAME_FRAME_AUTHORITY_PROOF_SUBSEQUENT_ROUTE_CONFIRMATION |
-            DLUMA_GAME_FRAME_AUTHORITY_PROOF_STANDALONE_START_INTENT |
             DLUMA_GAME_FRAME_AUTHORITY_PROOF_STANDALONE_SESSION_PLAYER;
+        state->game_frame_authority_proof |= state->game_frame_standalone_start_configured
+            ? DLUMA_GAME_FRAME_AUTHORITY_PROOF_STANDALONE_START_INTENT
+            : DLUMA_GAME_FRAME_AUTHORITY_PROOF_OWNED_STATIC_SESSION;
         dluma_game_frame_clear_pending_frontend(state);
         decision.result = DLUMA_GAME_FRAME_AUTHORITY_RESULT_ROUTE_DISPATCH;
         decision.authority_selected = 1U;
@@ -792,8 +826,13 @@ DlumaGameFrameAuthorityDecision dluma_game_frame_authority_observe_pre(
         decision.run_loader_dispatch = 1U;
     } else if (!dluma_game_frame_authority_identity_latched(state) &&
         !state->game_frame_playtest_level_configured &&
-        (!state->game_frame_standalone_start_configured ||
-         observation->pre_original_probe.frontend_identity_valid) &&
+        ((!state->game_frame_standalone_start_configured &&
+          !state->game_frame_owned_static_session_enabled) ||
+         observation->pre_original_probe.frontend_identity_valid ||
+         (!state->game_frame_standalone_start_configured &&
+          state->game_frame_owned_static_session_enabled &&
+          observation->pre_original_probe.result != DLUMA_GAME_FRAME_LEVEL_QUERY_SUCCESS &&
+          state->pending_post_frontend.frontend_identity_valid)) &&
         state->repeating_route_count >=
             DLUMA_GAME_FRAME_AUTHORITY_MIN_STABLE_CALLBACKS &&
         pending_confirmed) {
@@ -881,8 +920,10 @@ void dluma_game_frame_authority_note_post_original(
         !original_entry_qpc || !original_return_qpc ||
         !dluma_game_frame_startup_probe_valid(state, post_probe))
         return;
-    if (state->game_frame_standalone_start_latched) return;
-    if (state->game_frame_standalone_start_configured &&
+    if (state->game_frame_standalone_start_latched ||
+        state->game_frame_owned_static_session_latched) return;
+    if ((state->game_frame_standalone_start_configured ||
+         state->game_frame_owned_static_session_enabled) &&
         !post_probe->frontend_identity_valid &&
         (!trace || !dluma_game_frame_probe_matches(
             state, &trace->pre_original_probe, post_probe))) {
@@ -907,6 +948,12 @@ void dluma_game_frame_authority_note_post_original(
     }
     state->pending_post_frontend = *post_probe;
     state->pending_post_sequence = sequence;
+    if (trace && sequence == state->last_route_sequence &&
+        (trace->route_proof & (DLUMA_GAME_FRAME_AUTHORITY_STATIC_PROOF |
+             DLUMA_GAME_FRAME_AUTHORITY_PROOF_SERIALIZED_ROUTE)) ==
+            (DLUMA_GAME_FRAME_AUTHORITY_STATIC_PROOF |
+             DLUMA_GAME_FRAME_AUTHORITY_PROOF_SERIALIZED_ROUTE))
+        dluma_game_frame_arm_selection_window(state, post_probe->monotonic_ms);
     if (trace)
         trace->authority_result =
             state->game_frame_playtest_level_configured

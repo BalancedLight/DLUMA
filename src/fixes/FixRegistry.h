@@ -51,6 +51,7 @@ struct FixStatus {
 };
 
 bool InitializeAllFixes(const RuntimeContext& context);
+void PrepareStaticSessionExit(const RuntimeContext& context);
 void ShutdownAllFixes();
 
 const std::vector<FixStatus>& GetFixStatuses();

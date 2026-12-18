@@ -21,7 +21,7 @@ bool EnterVerifiedCustomCampaignFinishedSessionDestroy(
 void EndVerifiedCustomCampaignFinishedSessionDestroy(bool armed) noexcept;
 
 FixStatus Initialize(const RuntimeContext& context, bool enabled,
-                     bool ownership_tracking_enabled);
+                     bool ownership_tracking_enabled, bool static_session_only = false);
 FixStatus Shutdown();
 FixStatus CurrentStatus();
 

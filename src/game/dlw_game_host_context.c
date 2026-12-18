@@ -13,6 +13,9 @@
 #include "../dlw_native_gameplay.h"
 #include "../dlw_quest_hud.h"
 #include "../dlw_path_security.h"
+#include "../dlw_lua_project_exit.h"
+#include "../dlw_native_mods.h"
+#include "../hosts/dlw_managed_host.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -41,6 +44,7 @@ static const WCHAR dluma_game_host_storage_extension[] = L".dlumas";
 #define DLUMA_GAME_EVENT_SENSOR_LEAVE 8U
 #define DLUMA_GAME_EVENT_INTERACTION_BEGIN 9U
 #define DLUMA_GAME_EVENT_CONFIGURATION_CHANGED 10U
+#define DLUMA_GAME_EVENT_PROJECTILE_IMPACT 11U
 
 #define DLUMA_GAME_TOKEN_TIMER 1U
 #define DLUMA_GAME_TOKEN_SUBSCRIPTION 2U
@@ -66,7 +70,7 @@ typedef struct DlumaGameHostSubscription {
     unsigned char native_registered;
     unsigned char native_exit_suspended;
     unsigned char reserved[1];
-    char name[96];
+    char name[97];
 } DlumaGameHostSubscription;
 
 typedef struct DlumaGameHostCompanion {
@@ -90,6 +94,11 @@ typedef struct DlumaGameHostState {
     DlumaGameHostCompanion* companions;
     DlumaGameHostQuestHudOverride quest_hud[DLUMA_GAME_HOST_QUEST_HUD_LIMIT];
     DlumaAppearanceDiagnosticState appearance_diagnostics;
+    DlumaCombatProvider combat_provider;
+    DlumaCombatReceipt combat_receipt;
+    uint64_t combat_last_impact;
+    uint32_t combat_owner_generation;
+    uint32_t combat_map_generation;
     uint32_t timer_capacity;
     uint32_t subscription_capacity;
     uint32_t companion_capacity;
@@ -1102,7 +1111,7 @@ static DlumaStatus dluma_game_host_subscription_add(
     uint32_t generation;
     uint32_t event_kind;
     uint32_t native_kind = 0;
-    char name[96];
+    char name[97];
     DlumaLua54Error error;
     uint64_t token;
     if (!state || !state->owner ||
@@ -1130,6 +1139,12 @@ static DlumaStatus dluma_game_host_subscription_add(
     } else if (operation_id == 9002U) {
         event_kind =
             DLUMA_GAME_EVENT_CONFIGURATION_CHANGED;
+    } else if (operation_id == 16003U) {
+        if (!dluma_combat_service_impact_ready(&state->combat_provider) ||
+            state->combat_map_generation != state->owner->map_generation ||
+            state->combat_owner_generation != state->owner->generation)
+            return DLUMA_STATUS_UNAVAILABLE;
+        event_kind = DLUMA_GAME_EVENT_PROJECTILE_IMPACT;
     } else {
         return DLUMA_STATUS_UNAVAILABLE;
     }
@@ -1139,6 +1154,14 @@ static DlumaStatus dluma_game_host_subscription_add(
             name, DLUMA_ARRAY_COUNT(name),
             request->name))
         return DLUMA_STATUS_INVALID_ARGUMENT;
+    if (event_kind == DLUMA_GAME_EVENT_PROJECTILE_IMPACT) {
+        if (!name[0]) return DLUMA_STATUS_INVALID_ARGUMENT;
+        for (index = 0; index < state->subscription_capacity; ++index)
+            if (state->subscriptions[index].active &&
+                state->subscriptions[index].event_kind == DLUMA_GAME_EVENT_PROJECTILE_IMPACT &&
+                strcmp(state->subscriptions[index].name, name) == 0)
+                return DLUMA_STATUS_INVALID_ARGUMENT;
+    }
     for (index = 0;
          index < state->subscription_capacity;
          ++index)
@@ -1670,6 +1693,9 @@ void dluma_game_host_context_advance_scope(
     uint32_t index;
     int media_drained;
     if (!state) return;
+    memset(&state->combat_provider, 0, sizeof(state->combat_provider));
+    memset(&state->combat_receipt, 0, sizeof(state->combat_receipt));
+    state->combat_last_impact = 0U;
     memset(&state->appearance_diagnostics, 0, sizeof(state->appearance_diagnostics));
     dluma_game_host_quest_hud_clear(state);
     if (state->owner) {
@@ -1733,6 +1759,12 @@ int dluma_game_host_context_suspend_map_for_exit(DlumaGameHostContext* context)
     int complete=1;
     if (!state) return context && !context->state;
     if (!state->owner) return 0;
+    memset(&state->combat_provider, 0, sizeof(state->combat_provider));
+    memset(&state->combat_receipt, 0, sizeof(state->combat_receipt));
+    for (index=0; index<state->subscription_capacity; ++index)
+        if (state->subscriptions[index].active &&
+            state->subscriptions[index].event_kind == DLUMA_GAME_EVENT_PROJECTILE_IMPACT)
+            dluma_game_host_cancel_subscription(state, &state->subscriptions[index]);
     memset(&state->appearance_diagnostics, 0, sizeof(state->appearance_diagnostics));
     state->map_exit_suspended=1U;
     dluma_mod_owner_begin_revoke(state->owner);
@@ -1998,6 +2030,128 @@ DlumaStatus dluma_game_host_context_resolve_companion(
     return status;
 }
 
+int dluma_game_host_context_bind_combat(DlumaGameHostContext* context,
+    const DlumaCombatProvider* provider)
+{
+    DlumaGameHostState* state = dluma_game_host_state(context);
+    uint32_t i;
+    if (!state || !state->owner || !provider || state->map_exit_suspended ||
+        state->owner->state != DLUMA_MOD_OWNER_ACTIVE ||
+        (state->owner->scope != DLUMA_SCOPE_PROJECT && state->owner->scope != DLUMA_SCOPE_MAP) ||
+        !state->owner->map_generation ||
+        !dluma_mod_owner_has_access(state->owner, DLUMA_ACCESS_COMBAT_WRITE) ||
+        state->owner->game_thread_id != GetCurrentThreadId() || state->combat_receipt.active)
+        return 0;
+    for (i = 0; i < state->subscription_capacity; ++i)
+        if (state->subscriptions[i].active &&
+            state->subscriptions[i].event_kind == DLUMA_GAME_EVENT_PROJECTILE_IMPACT)
+            return 0;
+    if (!provider->backend.current || !provider->backend.current(provider->backend.context))
+        return 0;
+    if (state->combat_owner_generation != state->owner->generation ||
+        state->combat_map_generation != state->owner->map_generation)
+        state->combat_last_impact = 0U;
+    state->combat_provider = *provider;
+    state->combat_owner_generation = state->owner->generation;
+    state->combat_map_generation = state->owner->map_generation;
+    return 1;
+}
+
+static int dluma_game_host_combat_finite(float x)
+{
+    return x == x && x <= 3.402823466e+38F && x >= -3.402823466e+38F;
+}
+
+static int dluma_game_host_context_offer_impact(DlumaGameHostContext* context,
+    uint64_t token, const DlumaProjectileImpact* impact)
+{
+    DlumaGameHostState* state = dluma_game_host_state(context);
+    DlumaGameHostSubscription* sub;
+    DlumaModOwner* owner;
+    uint32_t index, generation, owner_generation, map_generation;
+    uint64_t owner_id;
+    int delivered;
+    if (!state || !(owner = state->owner) || !impact ||
+        impact->struct_size < sizeof(*impact) || impact->struct_version != 1U ||
+        state->map_exit_suspended || owner->state != DLUMA_MOD_OWNER_ACTIVE ||
+        owner->game_thread_id != GetCurrentThreadId() || state->combat_receipt.active ||
+        state->combat_owner_generation != owner->generation ||
+        state->combat_map_generation != owner->map_generation ||
+        !dluma_combat_service_impact_ready(&state->combat_provider) ||
+        !impact->impact_id || impact->impact_id <= state->combat_last_impact ||
+        impact->map_generation != owner->map_generation ||
+        !impact->projectile.data || !impact->projectile.size || impact->projectile.size > 96U ||
+        !dluma_game_host_combat_finite(impact->position.x) ||
+        !dluma_game_host_combat_finite(impact->position.y) ||
+        !dluma_game_host_combat_finite(impact->position.z) ||
+        !dluma_game_host_combat_finite(impact->direction.x) ||
+        !dluma_game_host_combat_finite(impact->direction.y) ||
+        !dluma_game_host_combat_finite(impact->direction.z) ||
+        (impact->target.handle_id && (impact->target.owner_id != owner->owner_id ||
+            impact->target.generation != owner->map_generation)) ||
+        !dluma_game_host_decode_token(token, DLUMA_GAME_TOKEN_SUBSCRIPTION,
+            state->subscription_capacity, &index, &generation))
+        return 0;
+    sub = &state->subscriptions[index];
+    if (!sub->active || sub->generation != generation ||
+        sub->event_kind != DLUMA_GAME_EVENT_PROJECTILE_IMPACT ||
+        strlen(sub->name) != impact->projectile.size ||
+        memcmp(sub->name, impact->projectile.data, (size_t)impact->projectile.size))
+        return 0;
+    state->combat_last_impact = impact->impact_id;
+    state->combat_receipt.active = 1U;
+    state->combat_receipt.consumed = 0U;
+    state->combat_receipt.impact_id = impact->impact_id;
+    state->combat_receipt.map_generation = impact->map_generation;
+    state->combat_receipt.position = impact->position;
+    state->combat_receipt.target = impact->target;
+    owner_id = owner->owner_id;
+    owner_generation = owner->generation;
+    map_generation = owner->map_generation;
+    if (owner->language == DLUMA_MOD_LANGUAGE_LUA)
+        delivered = dluma_lua_runtime_projectile_impact(owner, sub->callback_id, token, impact);
+    else if (owner->language == DLUMA_MOD_LANGUAGE_CSHARP)
+        delivered = dluma_managed_host_projectile_impact(owner, sub->callback_id, token, impact);
+    else if (owner->language == DLUMA_MOD_LANGUAGE_NATIVE)
+        delivered = dluma_native_mods_projectile_impact(owner, sub->callback_id, token, impact);
+    else delivered = 0;
+    /* A callback can cancel its subscription or revoke its host. Do not use
+     * the old subscription or owner pointer after crossing that boundary. */
+    state = dluma_game_host_state(context);
+    if (state && state->owner && state->owner->owner_id == owner_id &&
+        state->owner->generation == owner_generation &&
+        state->owner->map_generation == map_generation)
+        memset(&state->combat_receipt, 0, sizeof(state->combat_receipt));
+    return delivered;
+}
+
+int dluma_game_host_context_publish_impact(DlumaGameHostContext* context,
+    const DlumaProjectileImpact* impact)
+{
+    DlumaGameHostState* state = dluma_game_host_state(context);
+    uint32_t i;
+    uint64_t token = 0U;
+    DlumaProjectileImpact snapshot;
+    char projectile[97];
+    if (!state || !impact || impact->struct_size < sizeof(*impact) ||
+        impact->struct_version != 1U || !impact->projectile.data ||
+        !impact->projectile.size || impact->projectile.size > 96U) return 0;
+    snapshot = *impact;
+    memcpy(projectile, impact->projectile.data, (size_t)impact->projectile.size);
+    projectile[impact->projectile.size] = 0;
+    snapshot.projectile.data = projectile;
+    for (i = 0; i < state->subscription_capacity; ++i) {
+        const DlumaGameHostSubscription* sub = &state->subscriptions[i];
+        if (sub->active && sub->event_kind == DLUMA_GAME_EVENT_PROJECTILE_IMPACT &&
+            strlen(sub->name) == impact->projectile.size &&
+            memcmp(sub->name, impact->projectile.data, (size_t)impact->projectile.size) == 0) {
+            token = dluma_game_host_token(DLUMA_GAME_TOKEN_SUBSCRIPTION, sub->generation, i);
+            break;
+        }
+    }
+    return token ? dluma_game_host_context_offer_impact(context, token, &snapshot) : 0;
+}
+
 void dluma_game_host_context_prepare_capabilities(
     DlumaGameHostContext* context,
     DlumaCapabilityRegistry* registry)
@@ -2008,6 +2162,21 @@ void dluma_game_host_context_prepare_capabilities(
     if (!state || !registry) return;
     ready.data = "ready";
     ready.size = 5U;
+    {
+        int valid = state->owner && !state->map_exit_suspended &&
+            state->owner->state == DLUMA_MOD_OWNER_ACTIVE &&
+            state->combat_owner_generation == state->owner->generation &&
+            state->combat_map_generation == state->owner->map_generation;
+        int direct = valid && dluma_combat_service_direct_ready(&state->combat_provider);
+        int radial = valid && dluma_combat_service_radial_ready(&state->combat_provider);
+        int impact = valid && dluma_combat_service_impact_ready(&state->combat_provider);
+        DlumaStringView unavailable;
+        unavailable.data = "provider unavailable";
+        unavailable.size = 20U;
+        (void)dluma_capability_registry_set(registry, DLUMA_CAPABILITY_COMBAT_DEAL_DAMAGE, direct, direct, direct ? ready : unavailable);
+        (void)dluma_capability_registry_set(registry, DLUMA_CAPABILITY_COMBAT_RADIAL_DAMAGE, radial, radial, radial ? ready : unavailable);
+        (void)dluma_capability_registry_set(registry, DLUMA_CAPABILITY_COMBAT_PROJECTILE_IMPACT, impact, impact, impact ? ready : unavailable);
+    }
     (void)dluma_capability_registry_set(
         registry,
         DLUMA_CAPABILITY_CORE_TIMERS,
@@ -2049,6 +2218,14 @@ DlumaStatus dluma_game_host_context_invoke(
     if (!state || !request || !result)
         return DLUMA_STATUS_UNAVAILABLE;
     switch (operation_id) {
+    case 16001U:
+    case 16002U:
+        if (!state->owner || state->map_exit_suspended ||
+            state->combat_owner_generation != state->owner->generation ||
+            state->combat_map_generation != state->owner->map_generation)
+            return DLUMA_STATUS_UNAVAILABLE;
+        return dluma_combat_service_invoke(&state->combat_provider, state->owner,
+            &state->combat_receipt, operation_id, request, (DlumaDamageResult*)result);
     case 5003U:
         return dluma_game_host_quest_hud_snapshot((DlumaQuestHudResult*)result);
     case 5004U:
@@ -2076,6 +2253,7 @@ DlumaStatus dluma_game_host_context_invoke(
     case 4004U:
     case 4005U:
     case 9002U:
+    case 16003U:
         return dluma_game_host_subscription_add(
             state,
             operation_id,

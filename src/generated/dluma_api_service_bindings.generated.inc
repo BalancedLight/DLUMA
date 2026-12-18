@@ -325,6 +325,18 @@ static DlumaStatus DLUMA_API_CALL dluma_generated_operation_3016(
         result, (uint32_t)sizeof(DlumaPlayerVitalsResult));
 }
 
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_3017(
+    void* context,
+    const DlumaNamedRequest* request,
+    DlumaPlayerSkillRankResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        3017U,
+        request, (uint32_t)sizeof(DlumaNamedRequest),
+        result, (uint32_t)sizeof(DlumaPlayerSkillRankResult));
+}
+
 static DlumaStatus DLUMA_API_CALL dluma_generated_operation_4001(
     void* context,
     const DlumaEventSubscribeRequest* request,
@@ -1225,6 +1237,42 @@ static DlumaStatus DLUMA_API_CALL dluma_generated_operation_15003(
         result, (uint32_t)sizeof(DlumaBoolResult));
 }
 
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_16001(
+    void* context,
+    const DlumaDealDamageRequest* request,
+    DlumaDamageResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        16001U,
+        request, (uint32_t)sizeof(DlumaDealDamageRequest),
+        result, (uint32_t)sizeof(DlumaDamageResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_16002(
+    void* context,
+    const DlumaRadialDamageRequest* request,
+    DlumaDamageResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        16002U,
+        request, (uint32_t)sizeof(DlumaRadialDamageRequest),
+        result, (uint32_t)sizeof(DlumaDamageResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_16003(
+    void* context,
+    const DlumaEventSubscribeRequest* request,
+    DlumaTokenResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        16003U,
+        request, (uint32_t)sizeof(DlumaEventSubscribeRequest),
+        result, (uint32_t)sizeof(DlumaTokenResult));
+}
+
 static int dluma_generated_fill_core_service(
     DlumaApiRuntime* runtime, void* output, uint32_t output_size)
 {
@@ -1284,6 +1332,7 @@ static int dluma_generated_fill_player_service(
     table.get_appearance = dluma_generated_operation_3014;
     table.set_appearance = dluma_generated_operation_3015;
     table.vitals = dluma_generated_operation_3016;
+    table.get_skill_rank = dluma_generated_operation_3017;
     return dluma_api_copy_service_table(
         output, output_size, &table, (uint32_t)sizeof(table));
 }
@@ -1507,6 +1556,21 @@ static int dluma_generated_fill_mod_handlers_service(
         output, output_size, &table, (uint32_t)sizeof(table));
 }
 
+static int dluma_generated_fill_combat_service(
+    DlumaApiRuntime* runtime, void* output, uint32_t output_size)
+{
+    DlumaCombatV1 table;
+    memset(&table, 0, sizeof(table));
+    table.struct_size = (uint32_t)sizeof(table);
+    table.version = 1U;
+    table.context = runtime;
+    table.deal_damage = dluma_generated_operation_16001;
+    table.radial_damage = dluma_generated_operation_16002;
+    table.on_projectile_impact = dluma_generated_operation_16003;
+    return dluma_api_copy_service_table(
+        output, output_size, &table, (uint32_t)sizeof(table));
+}
+
 static DlumaStatus dluma_generated_fill_service(
     DlumaApiRuntime* runtime,
     DlumaStringView service_id,
@@ -1589,6 +1653,11 @@ static DlumaStatus dluma_generated_fill_service(
     if (dluma_api_string_equals_literal(
             service_id, "dluma.mod_handlers.v1"))
         return dluma_generated_fill_mod_handlers_service(
+            runtime, output, output_size)
+            ? DLUMA_STATUS_OK : DLUMA_STATUS_INSUFFICIENT_BUFFER;
+    if (dluma_api_string_equals_literal(
+            service_id, "dluma.combat.v1"))
+        return dluma_generated_fill_combat_service(
             runtime, output, output_size)
             ? DLUMA_STATUS_OK : DLUMA_STATUS_INSUFFICIENT_BUFFER;
     return DLUMA_STATUS_NOT_FOUND;

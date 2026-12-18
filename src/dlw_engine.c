@@ -2,6 +2,7 @@
 #include "dlw_custom_main_menu.h"
 #include "dlw_custom_main_menu_runtime.h"
 #include "dlw_frontend_level.h"
+#include "dlw_frontend_policy.h"
 #include "dlw_discord_presence.h"
 #include "dlw_boss_actions.h"
 #include "dlw_player_media_adapter.h"
@@ -869,6 +870,13 @@ DlumaEngineLevelQueryResult dluma_engine_readonly_frontend_probe(
     return result;
 }
 
+static int dluma_engine_owned_static_session_enabled(void)
+{
+    return dluma_dual_host_runtime_kind() == DLUMA_HOST_PLAYER_STANDALONE &&
+        dluma_frontend_use_stock() &&
+        dluma_custom_main_menu_static_background_active();
+}
+
 static void dluma_engine_readonly_routed_probe(
     DlumaEngineState* state, void* game_subobject, unsigned int route_proof,
     DlumaGameFrameFrontendProbe* probe)
@@ -880,10 +888,10 @@ static void dluma_engine_readonly_routed_probe(
     char name[DLUMA_GAME_FRAME_AUTHORITY_LEVEL_NAME_CAPACITY];
     (void)dluma_engine_readonly_frontend_probe(state, probe);
     if (!state || !probe ||
-        !state->game_frame_authority.game_frame_standalone_start_configured ||
-        /* The paired session/player observations qualify the standalone
-         * route at startup. Its identity is frozen after admission. */
-        state->game_frame_authority.game_frame_standalone_start_latched ||
+        (!state->game_frame_authority.game_frame_standalone_start_configured &&
+         !dluma_engine_owned_static_session_enabled()) ||
+        /* The paired observations are only needed while selecting authority. */
+        dluma_game_frame_authority_identity_latched(&state->game_frame_authority) ||
         probe->frontend_identity_valid)
         return;
     if (probe->result == DLUMA_GAME_FRAME_LEVEL_QUERY_SUCCESS)
@@ -1082,6 +1090,9 @@ static ULONG_PTR __fastcall dluma_game_frame_hook(
     if (callback_sequence &&
         dluma_engine_game_frame_authority_lock(state)) {
         dluma_engine_fold_pending_authority_conflict_locked(state);
+        dluma_game_frame_authority_set_owned_static_session(
+            &state->game_frame_authority,
+            dluma_engine_owned_static_session_enabled());
         (void)dluma_game_frame_authority_status(
             &state->game_frame_authority,
             observation.monotonic_ms);
@@ -1180,10 +1191,18 @@ static ULONG_PTR __fastcall dluma_game_frame_hook(
                 close_claimed = dluma_shutdown_close_claim();
                 if (close_claimed)
                     sensor_drained = dluma_media_service_drain_sensor_for_close();
-                dluma_hud_visibility_pump();
-                dluma_xui_document_service_pump();
-                dluma_texture_service_pump();
-                dluma_hud_surface_pump();
+                {
+                    ULONGLONG start = g_dluma.config.developer_mode &&
+                        dluma_frontend_debug_setting(7) ? dluma_engine_query_performance_counter() : 0;
+                    dluma_hud_visibility_pump();
+                    dluma_xui_document_service_pump();
+                    dluma_texture_service_pump();
+                    dluma_hud_surface_pump();
+                    if (start) {
+                        ULONGLONG end = dluma_engine_query_performance_counter();
+                        if (end >= start) dluma_frontend_record_ui_time(end - start);
+                    }
+                }
                 if (dluma_atomic_compare_exchange(
                         &g_dluma_game_frame_first_tick_logged,
                         1, 0) == 0)
@@ -1195,6 +1214,9 @@ static ULONG_PTR __fastcall dluma_game_frame_hook(
                             : state->game_frame_authority.
                                   game_frame_standalone_start_latched
                                 ? "GameDI::OnFrame loader dispatch latched from validated standalone startup session and player evidence; worker migration is permitted."
+                                : state->game_frame_authority.
+                                      game_frame_owned_static_session_latched
+                                    ? "GameDI::OnFrame loader dispatch latched from an owned static-background session and player evidence; worker migration is permitted."
                                 : "GameDI::OnFrame loader dispatch latched from positive frontend evidence on one exact serialized route; worker migration is permitted.");
                 dluma_localization_game_thread_tick();
                 dluma_ui_game_thread_tick(
@@ -1249,6 +1271,9 @@ static ULONG_PTR __fastcall dluma_game_frame_hook(
     dluma_mouse_lock_post_game_frame();
     if (callback_sequence &&
         dluma_engine_game_frame_authority_lock(state)) {
+        dluma_game_frame_authority_set_owned_static_session(
+            &state->game_frame_authority,
+            dluma_engine_owned_static_session_enabled());
         dluma_game_frame_authority_note_post_original(
             &state->game_frame_authority,
             callback_sequence, current_thread,

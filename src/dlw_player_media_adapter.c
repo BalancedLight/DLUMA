@@ -9,6 +9,8 @@
 #include "dlw_lua_project_exit.h"
 #include "dlw_dual_host_runtime.h"
 #include "dlw_isolation_startup.h"
+#include "dlw_frontend_policy.h"
+#include "dlw_custom_main_menu_runtime.h"
 
 #define DLUMA_DL_ENGINE_TIMESTAMP 0x623395D0UL
 #define DLUMA_DL_ENGINE_IMAGE_SIZE 0x00E8D000UL
@@ -466,6 +468,10 @@ typedef int (__fastcall *DlumaPlayerMediaPlayWave2DFn)(
     unsigned char loop, float fade_in_seconds, float fade_out_seconds,
     unsigned int group, float start_time_seconds, int start_sample,
     unsigned int routing_id, unsigned char routing_flag);
+typedef int (__fastcall *DlumaPlayerMediaPlayWave3DFn)(
+    void* owner, const DlumaPlayerMediaTtlStringView* wave_name,
+    const DlumaVec3* point, unsigned char loop, float minimum_distance,
+    unsigned int flags, float start_seconds, int start_sample);
 typedef void (__fastcall *DlumaPlayerMediaStopWaveFn)(
     void* owner, int handle, float fade_out_seconds);
 typedef unsigned char (__fastcall *DlumaPlayerMediaIsWavePlayingFn)(
@@ -1874,6 +1880,18 @@ static int dluma_player_media_validate_frontend_main_menu_module(
                sizeof(int));
 }
 
+/* The stock frontend can have a music handle before its background manager
+ * is available for a lease. Never keep the screen's level past this call. */
+void dluma_player_media_adapter_quiet_menu(void* module)
+{
+    DlumaPlayerMediaPlayerProfile* profile = &g_dluma_player_media_player;
+    if (profile->music_owned || !profile->main_menu_music_stop ||
+        !dluma_player_media_validate_frontend_main_menu_module(profile, module))
+        return;
+    if (*(int*)((BYTE*)module + DLUMA_DL_MAIN_MENU_MODULE_MUSIC_HANDLE_OFFSET) != 0)
+        profile->main_menu_music_stop(module);
+}
+
 static int dluma_player_media_validate_main_menu_audio_owner(
     DlumaPlayerMediaPlayerProfile* profile, void* module)
 {
@@ -3028,11 +3046,22 @@ static void dluma_player_media_probe_live_readiness(
             }
         }
     }
+    /* The static menu's first qualified frame can report a direct level.
+     * Subsequent observations may prove the identical owner via SessionDI.
+     * A change in the evidence source alone cannot retire owned waves. */
+    const int same_static_owner =
+        dluma_custom_main_menu_static_background_active() &&
+        music_reason == DLUMA_DL_LIVE_READY && owner_level && level_di && manager &&
+        owner_level == profile->live_owner_level && level_di == profile->live_level_di &&
+        manager == profile->live_music_manager &&
+        (!profile->music_owned || manager == profile->owned_music_manager) &&
+        (session_class == DLUMA_DL_SESSION_CLASS_NONE ||
+            profile->live_session_class == DLUMA_DL_SESSION_CLASS_NONE);
     if (profile->live_readiness_initialized &&
         (profile->live_owner_level != owner_level ||
          profile->live_level_di != level_di ||
          profile->live_music_manager != manager ||
-         profile->live_session_class != session_class ||
+         (profile->live_session_class != session_class && !same_static_owner) ||
          (profile->wave_bank_ready && !wave_ready)) &&
         resources_owned &&
         !profile->published_frontend_music_manager &&
@@ -4174,6 +4203,41 @@ int dluma_player_actor_binding_current_frame(DlumaPlayerActorFrame* output)
     return 1;
 }
 
+/* The player's built-in effort waves are independent of companion banks
+ * and music ownership. Keep a comparison token, never a borrowed receiver. */
+int dluma_player_media_voice2d(uint64_t owner, uint32_t generation,
+    void* object, const char* cue)
+{
+    static uint64_t previous_owner;
+    static uint32_t previous_generation;
+    static void* previous_object;
+    static int handle;
+    DlumaPlayerMediaPlayerProfile* p=&g_dluma_player_media_player;
+    DlumaPlayerMediaTtlStringView name;
+    void* audio=0;
+    if (!object || !cue || !owner || !generation || !p->exact_profile ||
+        !p->wave_exports_ready || !p->play_wave_2d || !p->stop_wave ||
+        !p->is_wave_playing || g_dluma.stop_requested ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine) ||
+        !dluma_player_media_validate_audio_object(p,&audio)) return 0;
+    if (previous_owner!=owner || previous_generation!=generation || previous_object!=object)
+        handle=0;
+    __try {
+        if (handle>0 && p->is_wave_playing(object,handle)) {
+            if (*cue) return 0;
+            p->stop_wave(object,handle,0.0f);
+        }
+        handle=0;
+        if (!*cue) return 1;
+        previous_owner=owner; previous_generation=generation; previous_object=object;
+        name.data=cue;
+        name.size=name.capacity=(unsigned int)strlen(cue);
+        /* EGameVolumeSource::SpeechPlayer on standalone Player. */
+        handle=p->play_wave_2d(object,&name,0,0.0f,0.0f,3U,0.0f,0,0U,0U);
+        return handle>0;
+    } __except(1) { handle=0; return 0; }
+}
+
 /* Exact DevTools Player: reuse the qualified stock fixed-world IGSObject
  * dispatch, the validated local actor frame, and the live audio singleton.
  * This does not keep an emitter or sound handle after the frame. */
@@ -4891,6 +4955,59 @@ static int dluma_player_media_music_snapshot_restore(
     return valid;
 }
 
+static volatile LONG g_dluma_completed_static_exit;
+
+int dluma_frontend_take_completed_exit(void)
+{
+    unsigned int generation = (unsigned int)dluma_atomic_exchange(
+        &g_dluma_completed_static_exit, 0);
+    return generation && dluma_frontend_generation_active(generation) &&
+        generation == dluma_lua_runtime_current_map_generation();
+}
+
+/* State five encloses the synchronous SessionDI destruction. Validate the
+ * same live game and session level again here. The music manager can already
+ * have retired, so it is not the identity of the outgoing custom map. */
+static unsigned int dluma_player_static_exit_owner(
+    DlumaPlayerMediaPlayerProfile* profile, void* game, unsigned int state, void** verified_level)
+{
+    void* level = 0;
+    void** global;
+    unsigned int generation;
+    if (state != 5U || !game || !dluma_frontend_run_active() ||
+        !dluma_custom_main_menu_static_background_active() || !profile->exact_profile ||
+        !profile->startup_session_ready || profile->published_frontend_owner_level ||
+        g_dluma_media_destroy_state_stopping || g_dluma.stop_requested)
+        return 0;
+    generation = dluma_lua_runtime_current_map_generation();
+    if (!dluma_frontend_generation_active(generation)) return 0;
+    global = (void**)((BYTE*)profile->gamedll + DLUMA_DL_GAMEDI_GLOBAL_RVA);
+    __try {
+        if (!dluma_is_readable(global, sizeof(*global)) || *global != game ||
+            !dluma_player_media_adapter_query_session_owner_for_frame(
+                (BYTE*)game + DLUMA_DL_GAMEDI_FRAME_SUBOBJECT_OFFSET, 0, &level) ||
+            !level || *global != game)
+            return 0;
+    } __except (1) { return 0; }
+    if (!dluma_frontend_exit_level_matches(generation, level)) return 0;
+    *verified_level = level;
+    return generation;
+}
+
+/* A static menu has no positive frontend ILevel. Only a confirmed session
+ * destruction can retire its prior map. A failed level query cannot. */
+static void dluma_player_static_exit_completed(
+    DlumaPlayerMediaPlayerProfile* profile, void* game, unsigned int generation)
+{
+    void** global = (void**)((BYTE*)profile->gamedll + DLUMA_DL_GAMEDI_GLOBAL_RVA);
+    void** session = (void**)((BYTE*)game + DLUMA_DL_GAMEDI_SESSION_OFFSET);
+    __try {
+        if (*global == game && dluma_is_readable(session, sizeof(void*)) &&
+            !*session && dluma_frontend_generation_active(generation))
+            dluma_atomic_exchange(&g_dluma_completed_static_exit, (LONG)generation);
+    } __except (1) {}
+}
+
 static ULONG_PTR __fastcall dluma_player_media_destroy_state_hook(
     void* game, unsigned int state)
 {
@@ -4904,6 +5021,9 @@ static ULONG_PTR __fastcall dluma_player_media_destroy_state_hook(
     int valid = 0;
     ULONG_PTR result = 0;
     DlumaMediaDestroyStateFn original = g_dluma_media_destroy_state_original;
+    int static_exit = 0;
+    unsigned int exit_generation = 0;
+    void* exit_level = 0;
     dluma_atomic_increment(&g_dluma_media_destroy_state_active);
     if (state >= 1U && state <= 5U && !g_dluma_media_destroy_state_stopping &&
         !g_dluma.stop_requested && profile->exact_profile) {
@@ -4949,7 +5069,18 @@ static ULONG_PTR __fastcall dluma_player_media_destroy_state_hook(
         }
     }
     __try {
-        if (original) result = original(game, state);
+        if (original) {
+            exit_generation = dluma_player_static_exit_owner(profile, game, state, &exit_level);
+            if (exit_generation)
+                static_exit = dluma_static_session_exit_begin(state, exit_generation, exit_level);
+            __try {
+                result = original(game, state);
+            } __finally {
+                if (static_exit) dluma_static_session_exit_end(static_exit);
+            }
+            if (exit_generation)
+                dluma_player_static_exit_completed(profile, game, exit_generation);
+        }
     } __finally {
         dluma_atomic_decrement(&g_dluma_media_destroy_state_active);
     }
@@ -5187,9 +5318,27 @@ void dluma_player_media_adapter_tick(
     unsigned int i;
     (void)delta_seconds;
     profile->game_subobject = game_subobject;
+    if (!level_interface && dluma_custom_main_menu_static_background_active() &&
+        profile->startup_session_ready && game_subobject) {
+        void* session_level = 0;
+        if (dluma_player_media_adapter_query_session_owner_for_frame(
+                game_subobject, 0, &session_level))
+            level_interface = session_level;
+    }
     profile->observed_active_level = level_interface;
     dluma_player_media_probe_live_readiness(
         profile, level_interface, now_ms);
+    /* The current frame's level is borrowed only for this callback. This
+     * continues the stock-menu check when a submenu covers MenuMainDI. */
+    if (dluma_frontend_silence_music() && level_interface &&
+        !profile->music_owned) {
+        __try {
+            dluma_player_media_adapter_quiet_menu(level_interface);
+        }
+        __except(1) {
+            /* A level retiring during the frame cannot supply a receiver. */
+        }
+    }
     if (!profile->wave_exports_ready) return;
     for (i = 0; i < DLUMA_DL_PLAYER_MEDIA_MAX_WAVES; ++i) {
         DlumaPlayerMediaWaveSlot* slot = &profile->waves[i];
@@ -6431,8 +6580,15 @@ int dluma_player_media_adapter_probe_music_preset_cue(
 static int dluma_player_media_play(
     DlumaMediaToken bank, const char* bank_entry,
     const DlumaMediaCuePlayRequest* request,
-    DlumaMediaToken* wave_out, void* preset_manager)
+    DlumaMediaToken* wave_out, void* preset_manager,
+    const DlumaVec3* point)
 {
+    static const char play_3d_export[] =
+        "?PlayWave3D@IGSObject@@QEBAHAEBV?$string_base@D@ttl@@AEBVvec3@@_NMIMH@Z";
+    static const BYTE play_3d_prefix[] = {
+        0x48,0x8b,0xc4,0x48,0x89,0x58,0x08,0x48,
+        0x89,0x70,0x10,0x48,0x89,0x78,0x18,0x4c
+    };
     DlumaPlayerMediaPlayerProfile* profile =
         &g_dluma_player_media_player;
     DlumaPlayerMediaBankSlot* bank_slot;
@@ -6451,13 +6607,15 @@ static int dluma_player_media_play(
     int volume_set = 0;
     int playing = 0;
     void* manager = 0;
+    void* play_3d = 0;
     if (wave_out) *wave_out = 0;
     bank_slot = preset_manager ? 0 : dluma_player_media_bank_resolve(profile, bank, 0);
     if (!request || !wave_out ||
         !dluma_is_readable(request, minimum_request_size) ||
         request->size < minimum_request_size ||
         request->version != DLUMA_MEDIA_STRUCT_VERSION ||
-        request->route != DLUMA_MEDIA_ROUTE_MUSIC ||
+        request->route != (point
+            ? DLUMA_MEDIA_ROUTE_POSITIONAL : DLUMA_MEDIA_ROUTE_MUSIC) ||
         (request->flags & ~DLUMA_MEDIA_CUE_FLAG_LOOP) != 0U ||
         !dluma_player_media_float_finite(request->initial_gain) ||
         request->initial_gain < 0.0f || request->initial_gain > 4.0f ||
@@ -6467,6 +6625,18 @@ static int dluma_player_media_play(
         (profile->music_owned &&
          manager != profile->owned_music_manager))
         return DLUMA_MEDIA_RESULT_INVALID;
+    if (point &&
+        (preset_manager || !dluma_is_readable(point, sizeof(*point)) ||
+         !(point->x >= -1000000.0f && point->x <= 1000000.0f &&
+           point->y >= -1000000.0f && point->y <= 1000000.0f &&
+           point->z >= -1000000.0f && point->z <= 1000000.0f) ||
+         request->size < sizeof(*request) ||
+         !dluma_is_readable(request, sizeof(*request)) ||
+         request->fade_in_ms || request->fade_out_ms ||
+         !dluma_player_media_engine_export(
+             profile, play_3d_export, 0x0027D000UL,
+             play_3d_prefix, DLUMA_ARRAY_COUNT(play_3d_prefix), &play_3d)))
+        return DLUMA_MEDIA_RESULT_UNAVAILABLE;
     if (preset_manager) {
         if (profile->music_owned || manager != preset_manager ||
             dluma_player_media_adapter_probe_music_preset_cue(
@@ -6495,11 +6665,17 @@ static int dluma_player_media_play(
     if (!slot) return DLUMA_MEDIA_RESULT_BUSY;
     start_seconds = (float)request->start_ms * 0.001f;
     __try {
-        engine_handle = profile->play_wave_2d(
-            manager, &view,
-            (request->flags & DLUMA_MEDIA_CUE_FLAG_LOOP) ? 1U : 0U,
-            fade_in_seconds, fade_out_seconds,
-            1U, start_seconds, 0, 0U, 0U);
+        if (point)
+            engine_handle = ((DlumaPlayerMediaPlayWave3DFn)play_3d)(
+                manager, &view, point,
+                (request->flags & DLUMA_MEDIA_CUE_FLAG_LOOP) ? 1U : 0U,
+                5.0f, 0U, start_seconds, 0);
+        else
+            engine_handle = profile->play_wave_2d(
+                manager, &view,
+                (request->flags & DLUMA_MEDIA_CUE_FLAG_LOOP) ? 1U : 0U,
+                fade_in_seconds, fade_out_seconds,
+                1U, start_seconds, 0, 0U, 0U);
         if (engine_handle > 0) {
             volume_set = profile->set_wave_volume(
                 manager, engine_handle, request->initial_gain) ? 1 : 0;
@@ -6542,7 +6718,16 @@ int dluma_player_media_adapter_play(
     DlumaMediaToken bank, const char* bank_entry, const DlumaMediaCuePlayRequest* request,
     DlumaMediaToken* wave_out)
 {
-    return dluma_player_media_play(bank, bank_entry, request, wave_out, 0);
+    return dluma_player_media_play(bank, bank_entry, request, wave_out, 0, 0);
+}
+
+int dluma_player_media_adapter_play_positional(
+    DlumaMediaToken bank, const char* bank_entry,
+    const DlumaMediaCuePlayRequest* request, const DlumaVec3* point,
+    DlumaMediaToken* wave_out)
+{
+    if (!point) return DLUMA_MEDIA_RESULT_INVALID;
+    return dluma_player_media_play(bank, bank_entry, request, wave_out, 0, point);
 }
 
 int dluma_player_media_adapter_play_music_preset_cue(
@@ -6550,7 +6735,7 @@ int dluma_player_media_adapter_play_music_preset_cue(
     DlumaMediaToken* wave_out)
 {
     if (!manager) return DLUMA_MEDIA_RESULT_INVALID;
-    return dluma_player_media_play(0, cue_name, request, wave_out, manager);
+    return dluma_player_media_play(0, cue_name, request, wave_out, manager, 0);
 }
 
 int dluma_player_media_adapter_wave_state(

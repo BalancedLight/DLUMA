@@ -1,5 +1,7 @@
 local mod = dluma.mod()
 local std, timer, player = dluma.std, dluma.timer, dluma.player
+local new_magic_page = require("magic_page")
+local new_magic_overlay = require("magic_overlay")
 local map_name, slot = "dluma_api_lab", "lab-rank"
 local run, serial = nil, 0
 
@@ -275,6 +277,149 @@ local function combined_skill_save_probe(at)
         end
     end))
 end
+
+-- Separate storage key for the registered, headless progression trial.
+local headless_tree = {id="lab:headless",label="Training",skills={
+    {id="practice",label="Practice"},
+    {id="mastery",label="Mastery",requires={"practice"},action="lab:headless-mastery"},
+    {id="advanced",label="Advanced",requires={"mastery"}}
+}}
+local headless_costs, headless_slot = {100,100}, "lab-headless-registry-v1"
+
+local function new_headless_trial(saved)
+    local registry = std.new_skill_registry()
+    local options = {points_per_level=1}
+    if saved then options.saved = saved
+    else options.ranks, options.points = {practice=1}, 0 end
+    local handle, problem = registry.register(headless_tree, headless_costs, options)
+    if not handle then registry.close(); return nil, problem end
+    local trial = {registry=registry,handle=handle,stage=saved and "render" or "earn",
+        uses=0,unlocks=0,events={}}
+    local bound, bind_problem = handle.set_use_handler("practice", function(event)
+        assert(event.skill_id == "practice" and event.rank == 1)
+        trial.uses = trial.uses + 1
+        return 125
+    end)
+    if not bound then registry.close(); return nil, bind_problem end
+    bound, bind_problem = handle.bind_action("lab:headless-mastery", function(event)
+        assert(event.skill_id == "mastery" and event.previous_rank == 0 and event.rank == 1)
+        trial.unlocks = trial.unlocks + 1
+    end)
+    if not bound then registry.close(); return nil, bind_problem end
+    if not saved then
+        local token, listener_problem = handle.on_change(function(event)
+            trial.events[#trial.events + 1] = event
+        end)
+        if not token then registry.close(); return nil, listener_problem end
+    end
+    return trial
+end
+
+local function headless_state_is_expected(handle)
+    local state = handle.snapshot()
+    return state.progression.level == 2 and state.progression.xp == 25
+        and state.skills.points == 0 and state.skills.ranks.practice == 1
+        and state.skills.ranks.mastery == 1
+end
+
+local function headless_reload(at)
+    if type(std.new_skill_registry) ~= "function" then
+        emit("BLOCKED", "headless-registry", "skill registry unavailable")
+        return
+    end
+    local record, problem = std.progress_load(headless_slot)
+    if problem then emit("BLOCKED", "headless-registry-reload", issue(problem)); return end
+    if not record then return end
+    if record.version ~= 1 or record.checkpoint ~= "headless-training" then
+        emit("BLOCKED", "headless-registry-reload", "unexpected lab slot schema")
+        return
+    end
+    local trial, why = new_headless_trial(record.data)
+    if not trial then emit("BLOCKED", "headless-registry-reload", issue(why)); return end
+    if not headless_state_is_expected(trial.handle) then
+        trial.registry.close()
+        emit("BLOCKED", "headless-registry-reload", "unexpected saved state")
+        return
+    end
+    at.headless_trial = trial
+    emit("PASS", "headless-registry-reload", "level=2 xp=25 points=0 practice=1 mastery=1")
+end
+
+-- Observe two stock Agility skills without changing their ranks.
+local function stock_rank_probe(at)
+    if not active(at) then return end
+    if type(player.get_skill_rank) ~= "function" then
+        emit("BLOCKED", "stock-skill-rank", "get_skill_rank unavailable")
+        return
+    end
+    local dodge, dodge_error = player.get_skill_rank("Dodge")
+    local slide, slide_error = player.get_skill_rank("Slide")
+    if dodge == nil or slide == nil then
+        emit("BLOCKED", "stock-skill-rank", "Dodge=" .. issue(dodge_error) .. " Slide=" .. issue(slide_error))
+        return
+    end
+    if not number(dodge) or not number(slide) or dodge < 0 or slide < 0
+        or dodge % 1 ~= 0 or slide % 1 ~= 0 then
+        emit("FAIL", "stock-skill-rank", "invalid rank result")
+        return
+    end
+    local first = at.stock_rank_initial
+    local detail = ("Dodge=%d Slide=%d generation=%s"):format(dodge, slide, tostring(at.map.map_generation))
+    if not first then
+        at.stock_rank_initial = {dodge = dodge, slide = slide}
+        emit("START", "stock-skill-rank-initial", detail)
+    elseif first.dodge == 0 and first.slide == 0 and dodge == 1 and slide == 0 then
+        emit("PASS", "stock-skill-rank-purchase", detail .. "; initial Dodge=0 Slide=0")
+    else
+        emit("OBSERVED", "stock-skill-rank-resample", detail ..
+            ("; initial Dodge=%d Slide=%d"):format(first.dodge, first.slide))
+    end
+end
+
+-- Read-only screen diagnostics. Invoke while the Skills menu is visible.
+local function skills_screen_probe()
+    if not run or not active(run) then return end
+    local skills = "MenuSkills.xui"
+    local wrapper = "MenuBackgroundGameplayTabs.xui"
+    local function document(screen)
+        local value, problem = dluma.hud.get_registered_document(screen)
+        if value == nil then
+            emit("OBSERVED", "skills-xui-document", screen .. " error=" .. issue(problem))
+        else
+            emit("OBSERVED", "skills-xui-document", screen .. " script=" .. value)
+        end
+    end
+    local function children(screen)
+        local ids, next_or_problem = dluma.hud.list_children("screen", screen, 0)
+        if ids == nil then
+            emit("OBSERVED", "skills-xui-children", screen .. " error=" .. issue(next_or_problem))
+        else
+            emit("OBSERVED", "skills-xui-children", screen .. " ids=" .. table.concat(ids, ",")
+                .. " next=" .. tostring(next_or_problem))
+        end
+    end
+    local function visible(path)
+        local value, problem = dluma.hud.get_property(path, "visible", skills)
+        if value == nil then
+            emit("OBSERVED", "skills-xui-control", path .. " error=" .. issue(problem))
+        else
+            emit("OBSERVED", "skills-xui-control", path .. " visible=" .. tostring(value))
+        end
+    end
+    document(skills)
+    children(skills)
+    visible("/screen/G_Tabs")
+    visible("/screen/G_Tabs/ApiLabMagicEntry")
+    visible("/screen/ApiLabMagicPage")
+    document(wrapper)
+    children(wrapper)
+end
+mod:on_key("124", function(_, pressed)
+    if not pressed then return end
+    local ok, problem = pcall(skills_screen_probe)
+    if not ok then emit("FAIL", "skills-xui-diagnostic", tostring(problem)) end
+end)
+
 mod:on_map_load(function()
     local map, err = dluma.map.current()
     if not map then emit("BLOCKED", "map-context", issue(err)); return end
@@ -285,7 +430,14 @@ mod:on_map_load(function()
         ("map=%s project=%s generation=%s"):format(map.map, tostring(map.project), tostring(map.map_generation)))
     local saved_ok,saved_err=pcall(combined_skill_save_probe,run)
     if not saved_ok then emit("FAIL","custom-skill-save",tostring(saved_err)) end
+    local headless_ok, headless_error = pcall(headless_reload,run)
+    if not headless_ok then emit("FAIL","headless-registry-reload",tostring(headless_error)) end
     probe_player(run)
+    local at = run
+    local stock_token, stock_error = timer.after_game(1, function()
+        if active(at) then stock_rank_probe(at) end
+    end)
+    if not stock_token then emit("BLOCKED", "stock-skill-rank", issue(stock_error)) end
     local override_ok, override_err = pcall(skill_override_probe)
     if not override_ok then emit("FAIL", "custom-skill-override", tostring(override_err)) end
     local toggle_ok, toggle_err = pcall(skill_toggle_probe)
@@ -299,12 +451,24 @@ mod:on_map_load(function()
         end)
         if not token then emit('BLOCKED', 'skill-lua-dispatch', issue(err)) end
     end
-    emit("PENDING", "stock-skills-menu", "no native purchase route in this build")
+    emit("PENDING", "native-skill-dispatch", "the stock Skills menu does not dispatch custom Lua purchase handlers")
 end)
 
 mod:on_map_unload(function()
     if run then
         if run.pause then emit("INCONCLUSIVE", "pause-timer", "map unloaded before observation") end
+        if run.use_bar then
+            if run.use_bar.overlay then
+                local ok, problem = run.use_bar.overlay.close()
+                if not ok then emit("BLOCKED", "magic-overlay-cleanup", issue(problem)) end
+            end
+            if run.use_bar.page then
+                local ok, problem = run.use_bar.page.close()
+                if not ok then emit("BLOCKED", "magic-skills-page-cleanup", issue(problem)) end
+            end
+            run.use_bar.registry.close()
+        end
+        if run.headless_trial then run.headless_trial.registry.close() end
         run = nil
     end
 end)
@@ -330,6 +494,10 @@ mod:on_key("120", function(_, pressed)
         local ok, err = pcall(skill_probe)
         if not ok then emit("FAIL", "skill-lua-dispatch", "unexpected Lua error: " .. tostring(err)) end
     end
+end)
+-- F10 reads the same stock ranks after the player returns from Skills.
+mod:on_key("121", function(_, pressed)
+    if pressed and run then stock_rank_probe(run) end
 end)
 -- F7 cycles through deterministic XP awards and removals on the lab HUD.
 local bar_steps = {25, 45, -40, -30}
@@ -370,50 +538,120 @@ mod:on_key("118", function(_, pressed)
         if not ok then emit("FAIL", "custom-xp-hud", tostring(err)) end
     end
 end)
--- F6 uses a learned custom ability and displays the XP it earns.
-local function skill_use_bar_probe()
-    local at = run
-    if not at or not active(at) or at.use_bar_done then return end
-    if not at.use_bar then
-        local xp = assert(std.new_skill_progression(tree, {100}))
-        local session = assert(std.new_skill_session(tree, {single=1}, 0))
+local magic_slot, magic_checkpoint = "lab-magic-registry-v1", "magic-rank"
+
+local function magic_trial(at)
+    if at.use_bar then return at.use_bar end
+    if type(std.new_skill_registry) ~= "function" then
+        emit("BLOCKED", "custom-skill-use-xp", "skill registry unavailable")
+        return
+    end
+    local magic = {id="lab:magic",label="Magic",skills={
+        {id="spark",label="Spark",description="Practice a spark of magic.",icon="ApiLabXP/MagicSpark"},
+        {id="ward",label="Ward",description="Learn to form a protective ward.",
+         icon="ApiLabMagicOverlay/Ward/Icon",requires={"spark"},cost=1}
+    }}
+    local record, problem = std.progress_load(magic_slot)
+    if problem then emit("BLOCKED", "magic-registry-reload", issue(problem)); return end
+    if record and (record.version ~= 1 or record.checkpoint ~= magic_checkpoint
+        or type(record.data) ~= "string") then
+        emit("BLOCKED", "magic-registry-reload", "unexpected lab slot schema")
+        return
+    end
+    local registry = std.new_skill_registry()
+    local tree
+    tree, problem = registry.register(magic, {100}, record and {saved=record.data} or {ranks={spark=1}})
+    if not tree then
+        registry.close()
+        emit("BLOCKED", "magic-registry-reload", issue(problem))
+        return
+    end
+    local trial = {step=record and 4 or 1,registry=registry,tree=tree,calls=0,unlocks=0}
+    assert(tree.set_use_handler("spark", function(event)
+        assert(event.rank == 1 and event.skill_id == "spark")
+        trial.calls = trial.calls + 1
+        return 25
+    end))
+    assert(tree.set_unlock_handler("ward", function(event)
+        assert(event.previous_rank == 0 and event.rank == 1)
+        trial.unlocks = trial.unlocks + 1
+    end))
+    assert(tree.on_change(function(event)
+        if event.kind ~= "use" and event.kind ~= "unlock" then return end
+        local payload, save_problem = tree.save()
+        if not payload then emit("BLOCKED", "magic-registry-save", issue(save_problem)); return end
+        local saved
+        saved, save_problem = std.progress_save(magic_slot,
+            {version=1,checkpoint=magic_checkpoint,data=payload})
+        if not saved then emit("BLOCKED", "magic-registry-save", issue(save_problem)); return end
+        emit("PASS", "magic-registry-save", event.kind .. " saved")
+    end))
+    if record then
+        local state = assert(tree.snapshot())
+        emit("PASS", "magic-registry-reload", ("level=%d xp=%d points=%d spark=%d ward=%d"):format(
+            state.progression.level,state.progression.xp,state.skills.points,
+            state.skills.ranks.spark or 0,state.skills.ranks.ward or 0))
+    end
+    at.use_bar = trial
+    return trial
+end
+
+local function draw_magic_meter(meter)
+    if not meter.bar then
+        local view = assert(meter.tree.describe_tree())
         local paths = {}
         for i = 1, 8 do paths[i] = ("ApiLabXP/Fill%02d"):format(i) end
-        local meter = {step=1,xp=xp,session=session,calls=0}
-        meter.bar = assert(xp.bind_xp_visibility(paths))
-        assert(session.set_use_handler("single", function(event)
-            assert(event.rank == 1 and event.skill_id == "single")
-            assert(xp.grant_xp(25))
-            meter.calls = meter.calls + 1
-        end))
-        at.use_bar = meter
+        meter.icon = view.skills[1].icon
+        meter.bar = assert(meter.tree.bind_xp_visibility(paths))
     end
-    local meter = at.use_bar
-    local step = meter.step
-    if not meter.pending then
-        if step == 2 then assert(meter.session.set_enabled("single", false)) end
-        if step == 3 then assert(meter.session.set_enabled("single", true)) end
-        local result, why = meter.session.use_skill("single")
-        if step == 2 then assert(not result and issue(why) == "skill_disabled")
-        else assert(result and result.rank == 1, issue(why)) end
-        assert(meter.session.snapshot().points == 0 and meter.session.snapshot().ranks.single == 1)
-        meter.pending = true
-    end
-    local expected = step == 3 and 50 or 25
-    assert(meter.xp.snapshot().xp == expected and meter.calls == expected / 25)
     local writes, why = meter.bar.refresh()
-    if not writes then emit("BLOCKED","custom-skill-use-xp",issue(why)); return end
+    if not writes then return nil, why end
     if not meter.visible then
+        local icon_shown, icon_problem = dluma.hud.show(meter.icon)
+        if not icon_shown then return nil, icon_problem end
         local shown, problem = dluma.hud.show("ApiLabXP")
-        if not shown then emit("BLOCKED","custom-skill-use-xp",issue(problem)); return end
+        if not shown then return nil, problem end
         meter.visible = true
     end
-    if step == 2 then assert(writes == 0) end
-    emit(step == 3 and "PASS" or "DRAW", "custom-skill-use-xp",
-        ("step=%d xp=%d calls=%d writes=%d"):format(step,expected,meter.calls,writes))
-    meter.pending = false
+    return writes
+end
+
+local function refresh_magic_overlay(trial)
+    if not trial.overlay then return end
+    local ok, problem = trial.overlay.refresh()
+    if not ok then emit("BLOCKED", "magic-overlay", issue(problem)) end
+end
+
+-- F6 advances gameplay first. Each view is an independent optional consumer.
+local function skill_use_bar_probe()
+    local at = run
+    if not at or not active(at) then return end
+    local meter = magic_trial(at)
+    if not meter then return end
+    local step, tree = meter.step, meter.tree
+    if step == 2 then assert(tree.set_enabled("spark", false)) end
+    if step == 3 then assert(tree.set_enabled("spark", true)) end
+    local result, why = tree.use_skill("spark")
+    if step == 2 then assert(not result and issue(why) == "skill_disabled")
+    else assert(result and result.rank == 1 and result.xp_awarded == 25, issue(why)) end
     meter.step = step + 1
-    if step == 3 then at.use_bar_done = true; assert(meter.session.close()) end
+    local state = assert(tree.snapshot())
+    assert(state.skills.ranks.spark == 1)
+    local expected = step == 3 and 50 or 25
+    if step <= 3 then
+        assert(state.skills.points == 0 and state.progression.xp == expected and meter.calls == expected / 25)
+    end
+    local writes, problem = draw_magic_meter(meter)
+    if not writes then emit("BLOCKED", "magic-compact-meter", issue(problem)) end
+    if not meter.page then meter.page = new_magic_page(tree, dluma.hud) end
+    assert(meter.page.invalidate())
+    local page_writes, page_issue = meter.page.refresh()
+    if not page_writes then emit("PENDING", "magic-skills-page", issue(page_issue)) end
+    refresh_magic_overlay(meter)
+    emit(step == 3 and "PASS" or "DRAW", "custom-skill-use-xp",
+        ("skill=spark step=%d xp=%d calls=%d writes=%s level=%d points=%d ward=%d"):format(
+            step,state.progression.xp,meter.calls,tostring(writes),
+            state.progression.level,state.skills.points,state.skills.ranks.ward or 0))
 end
 mod:on_key("117", function(_, pressed)
     if pressed then
@@ -421,6 +659,37 @@ mod:on_key("117", function(_, pressed)
         if not ok then emit("FAIL", "custom-skill-use-xp", tostring(err)) end
     end
 end)
+-- F11 opens the authored HUD panel. Page Down learns Ward through the same tree.
+local function magic_overlay_action(unlock)
+    local at = run
+    if not at or not active(at) then return end
+    local trial = magic_trial(at)
+    if not trial then return end
+    if not trial.overlay then trial.overlay = new_magic_overlay(trial.tree, dluma.hud) end
+    local overlay = trial.overlay
+    if unlock then
+        if not overlay.is_open() then return end
+        local unlocked, problem = trial.tree.unlock("ward")
+        if not unlocked then emit("OBSERVED", "magic-ward-unlock", issue(problem)); return end
+        assert(unlocked.rank == 1 and unlocked.points == 0 and trial.unlocks == 1)
+        refresh_magic_overlay(trial)
+        emit("PASS", "magic-ward-unlock", "ward=1 points=0 callback=1")
+    else
+        local ok, problem = overlay.toggle()
+        if not ok then emit("BLOCKED", "magic-overlay", issue(problem)); return end
+        local state = assert(trial.tree.snapshot())
+        emit("DRAW", "magic-overlay", ("%s level=%d xp=%d points=%d spark=%d ward=%d"):format(
+            overlay.is_open() and "open" or "closed",state.progression.level,state.progression.xp,state.skills.points,
+            state.skills.ranks.spark,state.skills.ranks.ward or 0))
+    end
+end
+for index, key in ipairs({"122", "34"}) do
+    mod:on_key(key, function(_, pressed)
+        if not pressed then return end
+        local ok, problem = pcall(magic_overlay_action, index == 2)
+        if not ok then emit("FAIL", "magic-overlay", tostring(problem)) end
+    end)
+end
 -- F5 samples twice in one map: press it, walk, then press it again.
 local function position_movement_probe()
     local at = run
@@ -452,54 +721,86 @@ mod:on_key("116", function(_, pressed)
         if not ok then emit("FAIL", "player-position-movement", tostring(err)) end
     end
 end)
--- F4 demonstrates one complete custom-tree level-up and unlock on this map.
+-- F4 earns and saves without UI, then draws that same registered state.
 local function skill_level_up_probe()
     local at = run
-    if not at or not active(at) or at.level_up_done then return end
-    if not at.level_up_trial then
-        local custom = {id="lab:training",label="Training",skills={
-            {id="practice",label="Practice"},
-            {id="mastery",label="Mastery",action="lab:mastery",requires={"practice"}}
-        }}
-        local xp = assert(std.new_skill_progression(custom, {100,100}))
-        local session = assert(std.new_skill_session(custom, {practice=1}, 0))
-        local attempted, why = session.unlock("mastery")
-        assert(not attempted and issue(why) == "skill_points_insufficient")
-        local use_calls, unlock_calls = 0, 0
-        assert(session.bind_action("lab:mastery", function(event)
-            assert(event.skill_id == "mastery" and event.rank == 1)
-            unlock_calls = unlock_calls + 1
-        end))
-        assert(session.set_use_handler("practice", function()
-            assert(xp.grant_xp(125, true))
-            use_calls = use_calls + 1
-        end))
-        local before = xp.snapshot().level
-        assert(session.use_skill("practice").rank == 1 and use_calls == 1)
-        local after = xp.snapshot()
-        assert(after.level == 2 and after.xp == 25)
-        assert(session.grant_points(after.level-before).points == 1)
-        assert(session.unlock("mastery").points == 0 and unlock_calls == 1)
-        assert(session.snapshot().ranks.practice == 1 and session.snapshot().ranks.mastery == 1)
-        assert(session.close())
+    if not at or not active(at) then return end
+    if type(std.new_skill_registry) ~= "function" then
+        emit("BLOCKED", "headless-registry", "skill registry unavailable")
+        return
+    end
+    if not at.headless_trial then
+        local trial, problem = new_headless_trial()
+        if not trial then emit("BLOCKED", "headless-registry", issue(problem)); return end
+        at.headless_trial = trial
+    end
+    local trial, handle = at.headless_trial, at.headless_trial.handle
+    if trial.stage == "earn" then
+        local missing, missing_problem = handle.preview_unlock("advanced")
+        assert(not missing and issue(missing_problem) == "skill_prerequisite_missing")
+        local preview, preview_problem = handle.preview_unlock("mastery")
+        assert(not preview and issue(preview_problem) == "skill_points_insufficient")
+        local used, problem = handle.use_skill("practice")
+        if not used then emit("BLOCKED", "headless-registry-use", issue(problem)); return end
+        trial.stage = "unlock"
+        assert(used.rank == 1 and used.xp_awarded == 125 and trial.uses == 1)
+        local event = trial.events[1]
+        assert(#trial.events == 1 and event.kind == "use" and event.skill_id == "practice"
+            and event.snapshot.progression.level == 2 and event.snapshot.progression.xp == 25
+            and event.snapshot.skills.points == 1 and not event.snapshot.skills.ranks.mastery)
+    end
+    if trial.stage == "unlock" then
+        local unlocked, problem = handle.unlock("mastery")
+        if not unlocked then emit("BLOCKED", "headless-registry-unlock", issue(problem)); return end
+        trial.stage = "save"
+        assert(unlocked.rank == 1 and trial.unlocks == 1 and headless_state_is_expected(handle))
+        local event = trial.events[2]
+        assert(#trial.events == 2 and event.kind == "unlock" and event.skill_id == "mastery"
+            and event.snapshot.skills.points == 0 and event.snapshot.skills.ranks.mastery == 1)
+    end
+    if trial.stage == "save" then
+        local payload, problem = handle.save()
+        if not payload then emit("BLOCKED", "headless-registry-save", issue(problem)); return end
+        local existing, load_problem = std.progress_load(headless_slot)
+        if load_problem then emit("BLOCKED", "headless-registry-save", issue(load_problem)); return end
+        if existing then
+            if existing.version ~= 1 or existing.checkpoint ~= "headless-training" or existing.data ~= payload then
+                emit("BLOCKED", "headless-registry-save", "lab slot already occupied")
+                return
+            end
+        else
+            local saved, save_problem = std.progress_save(headless_slot,
+                {version=1,checkpoint="headless-training",data=payload})
+            if not saved then emit("BLOCKED", "headless-registry-save", issue(save_problem)); return end
+        end
+        trial.stage = "render"
+        emit("PASS", "headless-registry-earn", "level=2 xp=25 points=0 practice=1 mastery=1; points/prerequisite gated; use=1 unlock=1 events=use,unlock; saved without UI")
+        return
+    end
+    if trial.stage == "render" then
+        assert(headless_state_is_expected(handle))
+        local uses, unlocks, events = trial.uses, trial.unlocks, #trial.events
         local paths = {}
         for i = 1, 8 do paths[i] = ("ApiLabXP/Fill%02d"):format(i) end
-        at.level_up_trial = assert(xp.bind_xp_bar(paths,function(path,alpha)
-            if alpha >= 0.5 then return dluma.hud.show(path) end
-            return dluma.hud.hide(path)
-        end))
+        if not trial.bar then
+            trial.bar = assert(handle.bind_xp_visibility(paths, function(path, visible)
+                return (visible and dluma.hud.show or dluma.hud.hide)(path)
+            end))
+        end
+        local writes, problem = trial.bar.refresh()
+        if not writes then emit("BLOCKED", "headless-registry-hud", issue(problem)); return end
+        local shown, show_problem = dluma.hud.show("ApiLabXP")
+        if not shown then emit("BLOCKED", "headless-registry-hud", issue(show_problem)); return end
+        assert(headless_state_is_expected(handle) and trial.uses == uses
+            and trial.unlocks == unlocks and #trial.events == events)
+        trial.stage = "done"
+        emit("DRAW", "headless-registry-hud", ("xp=25 writes=%d; check two purple segments"):format(writes))
     end
-    local writes, why = at.level_up_trial.refresh()
-    if not writes then emit("BLOCKED","custom-skill-level-up",issue(why)); return end
-    local shown, show_issue = dluma.hud.show("ApiLabXP")
-    if not shown then emit("BLOCKED","custom-skill-level-up",issue(show_issue)); return end
-    at.level_up_done = true
-    emit("PASS","custom-skill-level-up","level=2 xp=25; 1 point earned and spent; mastery rank=1; existing skill unchanged")
 end
 mod:on_key("115", function(_, pressed)
     if pressed then
         local ok, err=pcall(skill_level_up_probe)
-        if not ok then emit("FAIL","custom-skill-level-up",tostring(err)) end
+        if not ok then emit("FAIL","headless-registry",tostring(err)) end
     end
 end)
 -- F3 shows the same custom skill as locked, affordable, then learned.

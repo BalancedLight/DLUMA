@@ -43,6 +43,21 @@ def test_non_locale_pack_assets_keep_their_original_bytes(tmp_path: Path) -> Non
     ) == original
 
 
+def test_quiet_loading_catalog_only_blanks_loading_specific_text():
+    import re
+    builder = load_builder_module()
+    path = 'data/locale/dluma_quiet_loading.scr'
+    source, = [source for source, entry in builder.SOURCES if entry == path]
+    data = builder.packed_source_bytes(source, path)
+    assert data.startswith(b"\xff\xfe")
+    values = dict(re.findall(r'String\("([^"]+)", "([^"]*)"\)', data.decode("utf-16")))
+    assert set(values) == {
+        "LoadingMsg_Loading", "Background_Loading", "MLoading_LoadingMapName",
+        "COMMUNITY_MAP_WARN1", "COMMUNITY_MAP_WARN2",
+    }
+    assert all(not value.strip() for value in values.values())
+
+
 def test_initial_localization_is_explicit_and_future_stock_reloads_reinject() -> None:
     source = (ROOT / "src" / "dlw_localization.c").read_text(encoding="utf-8")
     exports = (ROOT / "src" / "dlw_exports.c").read_text(encoding="utf-8")

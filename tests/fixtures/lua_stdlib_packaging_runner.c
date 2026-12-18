@@ -52,7 +52,12 @@ int main(int argc,char** argv)
         CHECK(!strcmp(argv[2],"canonical"));
         probe="local mod=dluma.mod(); assert(type(dluma.std.watch_marker_range)=='function'); "
               "assert(type(dluma.std.periodic_choice)=='function'); "
-              "assert(type(dluma.std.wait_ready)=='function'); return mod";
+              "assert(type(dluma.std.wait_ready)=='function'); "
+              "assert(type(dluma.std.new_owned_secondary_inventory)=='function'); "
+              "assert(type(dluma.xui.action_status)=='function'); "
+              "assert(type(dluma.xui.bind_action)=='function'); "
+              "local status=assert(dluma.xui.action_status('packaging')); "
+              "assert(status.available==false and status.reason=='unsupported'); return mod";
     }
     CHECK(DLUMA_Lua54_GetApi(DLUMA_LUA54_ABI_VERSION,&api,sizeof(api)));
     c.struct_size=sizeof(c);

@@ -197,6 +197,51 @@ internal unsafe struct NativeExtendedEventV1
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeProjectileImpactEventV1
+{
+    internal NativeEventV1 Base;
+    internal NativeProjectileImpact Impact;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeProjectileImpact
+{
+    internal uint StructSize, StructVersion;
+    internal ulong ImpactId;
+    internal uint MapGeneration;
+    internal NativeVec3 Position, Direction;
+    internal NativeObjectHandle Target;
+    internal NativeStringView Projectile;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeDealDamageRequest
+{
+    internal uint StructSize, StructVersion;
+    internal NativeObjectHandle Target;
+    internal NativeVec3 Direction;
+    internal float HealthDamage, PhysicsDamage;
+    internal ulong ImpactId;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeRadialDamageRequest
+{
+    internal uint StructSize, StructVersion;
+    internal NativeVec3 Origin;
+    internal float Radius, HealthDamage, PhysicsDamage, EdgeHealthDamage, EdgePhysicsDamage, KnockdownRadius;
+    internal ulong ImpactId;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeDamageResult
+{
+    internal uint StructSize, StructVersion;
+    internal NativeCall Call;
+    internal uint Affected, Blocked, Failed, Uncertain;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeModHandlerEventV1
 {
     internal uint StructSize, StructVersion, SourceKind, MapGeneration;
@@ -471,6 +516,16 @@ internal unsafe struct NativeVec3Result
     internal uint StructVersion;
     internal NativeCall Call;
     internal NativeVec3 Value;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativePlayerSkillRankResult
+{
+    internal uint StructSize;
+    internal uint StructVersion;
+    internal NativeCall Call;
+    internal uint Rank;
+    internal uint MapGeneration;
 }
 
 [StructLayout(LayoutKind.Sequential)]

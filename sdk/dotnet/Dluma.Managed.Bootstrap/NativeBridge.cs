@@ -148,6 +148,7 @@ internal sealed unsafe class NativeBridge
         11 => "configuration.read",
         12 => "storage.mod",
         13 => "companion.read",
+        17 => "combat.write",
         _ => null,
     };
 }

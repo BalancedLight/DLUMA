@@ -14,6 +14,7 @@
 | 23 | `player.vehicle` | 1 | gated |
 | 24 | `player.appearance` | 2 | gated |
 | 25 | `player.appearance_write` | 1 | gated |
+| 26 | `player.skills` | 1 | gated |
 | 30 | `events.sensor` | 3 | gated |
 | 31 | `events.interact` | 1 | gated |
 | 32 | `events.enemy_killed` | 1 | planned |
@@ -41,6 +42,9 @@
 | 72 | `actions.infection_flashback` | 1 | gated |
 | 73 | `hud.flashback_textures` | 3 | gated |
 | 74 | `actions.game_exports` | 1 | gated |
+| 75 | `combat.deal_damage` | 1 | gated |
+| 76 | `combat.radial_damage` | 1 | gated |
+| 77 | `combat.projectile_impact` | 1 | gated |
 | 80 | `configuration.mod` | 2 | implemented |
 | 90 | `storage.mod` | 3 | implemented |
 | 100 | `companion.content` | 2 | implemented |

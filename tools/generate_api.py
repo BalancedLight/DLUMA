@@ -547,6 +547,7 @@ def render_c_header(catalog: dict[str, Any]) -> str:
             "#define DLUMA_MOD_EVENT_CONFIGURATION_CHANGED 10U",
             "#define DLUMA_MOD_EVENT_QUEST_PHASE_PROVIDER 11U",
             "#define DLUMA_MOD_EVENT_QUEST_PHASE_OBSERVER 12U",
+            "#define DLUMA_MOD_EVENT_PROJECTILE_IMPACT 14U",
             "",
             "typedef struct DlumaModEventV1 {",
             "    uint32_t struct_size;",
@@ -562,6 +563,12 @@ def render_c_header(catalog: dict[str, Any]) -> str:
             "    DlumaStringView project;",
             "    DlumaStringView map;",
             "} DlumaModEventV1;",
+            "",
+            "/* The projectile name view is valid only during this callback. */",
+            "typedef struct DlumaProjectileImpactEventV1 {",
+            "    DlumaModEventV1 base;",
+            "    DlumaProjectileImpact impact;",
+            "} DlumaProjectileImpactEventV1;",
             "",
             "typedef struct DlumaQuestPhaseNativeEventV1 {",
             "    uint32_t struct_size;",
@@ -798,6 +805,17 @@ def render_csharp(catalog: dict[str, Any]) -> str:
             lines.append(");")
         lines.append("")
 
+    lines.extend([
+        "/// <summary>A host-confirmed projectile impact for an owner-bound subscription.</summary>",
+        "public sealed class DlumaProjectileImpactEventArgs(ulong callbackId, ulong token, DlumaProjectileImpact impact) : EventArgs",
+        "{",
+        "    public ulong CallbackId { get; } = callbackId;",
+        "    public ulong Token { get; } = token;",
+        "    public DlumaProjectileImpact Impact { get; } = impact;",
+        "}",
+        "",
+    ])
+
     # Empty managed adapter names make an entire domain explicitly unavailable
     # to C#.  Its catalog metadata and C/C++ tables are still generated.
     managed_domains = [
@@ -855,6 +873,8 @@ def render_csharp(catalog: dict[str, Any]) -> str:
             lines.append("    event EventHandler<DlumaQuestPhaseEventArgs>? PhaseEntered;")
         if domain["domain"] == "mod_handlers":
             lines.append("    event EventHandler<DlumaModHandlerEventArgs>? Invoked;")
+        if domain["domain"] == "combat":
+            lines.append("    event EventHandler<DlumaProjectileImpactEventArgs>? ProjectileImpact;")
         if domain["domain"] == "configuration":
             lines.extend(
                 [

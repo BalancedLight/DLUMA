@@ -190,6 +190,7 @@
     <ClCompile Include="src\dlw_mouse_lock.c" />
     <ClCompile Include="src\dlw_mouse_lock_core.c" />
     <ClCompile Include="src\dlw_player_startup.c" />
+    <ClCompile Include="src\dlw_player_splash_art.c" />
     <ClCompile Include="src\dlw_player_startup_core.c" />
     <ClCompile Include="src\dlw_new_mod_ticker.c" />
     <ClCompile Include="src\dlw_mod_row_format_core.c" />
@@ -226,6 +227,7 @@
     <ClCompile Include="src\dlw_lua_config.c" />
     <ClCompile Include="src\core\dlw_animation_refresh.c" />
     <ClCompile Include="src\core\dlw_api_runtime.c" />
+    <ClCompile Include="src\core\dlw_combat_resolver.c" />
     <ClCompile Include="src\core\dlw_capability_registry.c" />
     <ClCompile Include="src\core\dlw_dual_host.c" />
     <ClCompile Include="src\core\dlw_editor_exit_intent.c" />
@@ -253,6 +255,7 @@
     <ClCompile Include="src\core\dlw_runtime_tree.c" />
     <ClCompile Include="src\bindings\dlw_player_variables_binding.c" />
     <ClCompile Include="src\game\dlw_game_backend.c" />
+    <ClCompile Include="src\game\dlw_combat_service.c" />
     <ClCompile Include="src\game\dlw_character_state_store.c" />
     <ClCompile Include="src\game\dlw_checkpoint_store.c" />
     <ClCompile Include="src\game\dlw_chapter_context.c" />
@@ -1107,6 +1110,7 @@
     <ClInclude Include="src\dlw_playerdi_teardown.h" />
     <ClInclude Include="src\dlw_player_inventory_recorder.h" />
     <ClInclude Include="src\dlw_player_startup.h" />
+    <ClInclude Include="src\dlw_player_splash_art.h" />
     <ClInclude Include="src\dlw_player_startup_core.h" />
     <ClInclude Include="src\dlw_internal_hook_attestation.h" />
     <ClInclude Include="src\dlw_log.h" />
@@ -1117,6 +1121,7 @@
     <ClInclude Include="src\dlw_mouse_lock_core.h" />
     <ClInclude Include="src\core\dlw_animation_refresh.h" />
     <ClInclude Include="src\core\dlw_api_runtime.h" />
+    <ClInclude Include="src\core\dlw_combat_resolver.h" />
     <ClInclude Include="src\core\dlw_dual_host.h" />
     <ClInclude Include="src\core\dlw_editor_exit_intent.h" />
     <ClInclude Include="src\core\dlw_editor_missing_asset_probe_guard.h" />
@@ -1142,6 +1147,7 @@
     <ClInclude Include="src\game\dlw_boss_receiver_route.h" />
     <ClInclude Include="src\dlw_boss_periodic_native.inc" />
     <ClInclude Include="src\game\dlw_game_backend.h" />
+    <ClInclude Include="src\game\dlw_combat_service.h" />
     <ClInclude Include="src\game\dlw_xui_document_backend.h" />
     <ClInclude Include="src\game\dlw_xui_document_native.h" />
     <ClInclude Include="src\game\dlw_xui_document_sources.h" />
@@ -1171,6 +1177,7 @@
     <ClInclude Include="src\dlw_sha256_internal.h" />
     <ClInclude Include="src\dlw_ui_redirect_core.h" />
     <ClInclude Include="src\dlw_lua54_api.h" />
+    <None Include="src\dlw_lua54_combat.inc" />
     <ClInclude Include="src\dlw_vehicle_gate_core.h" />
     <ClInclude Include="src\dlw_player_media_adapter.h" />
     <ClInclude Include="src\dlw_companion_archive.h" />
@@ -1386,8 +1393,8 @@
           SourceFiles="$(OutDir)dluma_lua54.dll;$(OutDir)LICENSE_LUA_5.4.8.txt;$(OutDir)dluma_discord_presence.dll"
           DestinationFolder="$(DlumaPackageDir)" />
     <Exec Command="&quot;$(SystemRoot)\System32\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)tools\build_content_pack.ps1&quot; -OutputPath &quot;$(DlumaContentPackPath)&quot;" />
-    <Exec Command="python &quot;$(ProjectDir)tools\build_managed_runtime.py&quot; --output-dir &quot;$(DlumaPackageDir).&quot; --managed-output &quot;$(DlumaManagedOutputDir).&quot; --quest-graph-output &quot;$(DlumaQuestGraphOutputDir).&quot; --editor-wiki-output &quot;$(DlumaEditorWikiOutputDir).&quot; --editor-git-output &quot;$(DlumaEditorGitOutputDir).&quot; --require-editor-wiki --require-editor-git --editor-theme-output &quot;$(DlumaEditorThemeOutputDir).&quot; --catalog-hash &quot;$(ProjectDir)api\generated\dluma_api_catalog.sha256&quot; --loader-symbol-manifest &quot;$(DlumaLoaderAddressManifestPath)&quot;" />
-    <Exec Command="python &quot;$(ProjectDir)tools\verify_package_manifest.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --mod-name &quot;$(TargetFileName)&quot; --require-editor-wiki --require-editor-git --require-editor-splash" />
+    <Exec Command="python &quot;$(ProjectDir)tools\build_managed_runtime.py&quot; --output-dir &quot;$(DlumaPackageDir).&quot; --managed-output &quot;$(DlumaManagedOutputDir).&quot; --quest-graph-output &quot;$(DlumaQuestGraphOutputDir).&quot; --editor-wiki-output &quot;$(DlumaEditorWikiOutputDir).&quot; --editor-git-output &quot;$(DlumaEditorGitOutputDir).&quot; --require-editor-wiki --require-editor-git --editor-theme-output &quot;$(DlumaEditorThemeOutputDir).&quot; --catalog-hash &quot;$(ProjectDir)api\generated\dluma_api_catalog.sha256&quot; --loader-symbol-manifest &quot;$(DlumaLoaderAddressManifestPath)&quot; --player-splash &quot;$(ProjectDir)assets\splash\splash_player.png&quot;" />
+    <Exec Command="python &quot;$(ProjectDir)tools\verify_package_manifest.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --mod-name &quot;$(TargetFileName)&quot; --require-editor-wiki --require-editor-git --require-editor-splash --require-player-splash" />
     <Exec Condition="'$(Configuration)' == 'Release'" Command="python &quot;$(ProjectDir)tools\prepare_release.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --output-dir &quot;$(ProjectDir)release&quot; --refresh-workshop" />
     <Message Importance="high"
              Text="Built clean $(Configuration) package at $(DlumaPackageDir). Any enabled local deployment runs only after package and PE verification." />
@@ -1416,7 +1423,7 @@
            Text="Local deployment requires Configuration=Debug or Release and Platform=x64." />
     <Error Condition="'$(DlumaSkipPackage)' == 'true'"
            Text="Local deployment cannot run when DlumaSkipPackage=true." />
-    <Exec Command="python &quot;$(ProjectDir)tools\verify_package_manifest.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --mod-name &quot;$(TargetFileName)&quot; --require-editor-wiki --require-editor-git --require-editor-splash" />
+    <Exec Command="python &quot;$(ProjectDir)tools\verify_package_manifest.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --mod-name &quot;$(TargetFileName)&quot; --require-editor-wiki --require-editor-git --require-editor-splash --require-player-splash" />
     <Exec Command="python &quot;$(ProjectDir)tools\verify_pe.py&quot; &quot;$(DlumaPackageDir)$(TargetFileName)&quot;" />
     <Exec Command="python &quot;$(ProjectDir)tools\deploy_local_package.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --subscribed-dir &quot;$(DlumaSubscribedWorkshopModsDir).&quot; --devtools-dir &quot;$(DlumaDevToolsWorkshopModsDir).&quot; --built-mod &quot;$(TargetPath)&quot; --built-pak &quot;$(DlumaContentPackPath)&quot; --mod-name &quot;$(TargetFileName)&quot;"
           StandardOutputImportance="High" />

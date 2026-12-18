@@ -248,9 +248,10 @@ static unsigned int g_dluma_managed_map_exit_generation;
 static char g_dluma_managed_crash_context[
     DLUMA_MANAGED_CRASH_CONTEXT_CAPACITY];
 
-static void dluma_managed_dispatch_event(
+static int dluma_managed_dispatch_event(
     DlumaManagedModEntry* entry,
-    const DlumaManagedQueuedEvent* queued);
+    const DlumaManagedQueuedEvent* queued,
+    const DlumaProjectileImpact* impact);
 static int dluma_managed_phase_sink(void* user, uint32_t kind, uint64_t callback_id,
     uint64_t token, const DlumaQuestPhaseEvent* phase);
 static int dluma_managed_handler_sink(void* user, const DlumaModHandlerEventV1* handler);
@@ -1969,6 +1970,8 @@ static int dluma_managed_api_initialize_entry(
     DlumaModOwnerDefinition definition;
     DlumaGameHostContextDefinition host_definition;
     DlumaModConfigIdentity config_identity;
+    uint32_t allowed_access[DLUMA_MOD_MANIFEST_MAX_ACCESS];
+    unsigned int access_count = 0;
     if (!entry || !entry->package.valid ||
         entry->package.manifest.language !=
             DLUMA_MOD_LANGUAGE_CSHARP)
@@ -1995,10 +1998,16 @@ static int dluma_managed_api_initialize_entry(
         entry->snapshot.id;
     definition.stable_id.size =
         (uint64_t)strlen(entry->snapshot.id);
-    definition.access_ids =
-        entry->package.manifest.access_ids;
-    definition.access_count =
-        entry->package.manifest.access_count;
+    for (unsigned int i = 0; i < entry->package.manifest.access_count; ++i) {
+        uint32_t access = entry->package.manifest.access_ids[i];
+        if (access == DLUMA_ACCESS_COMBAT_WRITE &&
+            (entry->package.manifest.scope == DLUMA_SCOPE_GLOBAL ||
+             !(g_dluma.config.lua_local_permission_policy & DLUMA_LOCAL_LUA_POLICY_COMBAT_WRITE)))
+            continue;
+        allowed_access[access_count++] = access;
+    }
+    definition.access_ids = allowed_access;
+    definition.access_count = access_count;
     definition.max_handles = 256U;
     definition.max_subscriptions = 128U;
     definition.max_timers = 128U;
@@ -2888,13 +2897,17 @@ int dluma_managed_host_enqueue_game_event(
     return queued;
 }
 
-static void dluma_managed_dispatch_event(
+static int dluma_managed_dispatch_event(
     DlumaManagedModEntry* entry,
-    const DlumaManagedQueuedEvent* queued)
+    const DlumaManagedQueuedEvent* queued,
+    const DlumaProjectileImpact* impact)
 {
     DlumaManagedEventV1 event_value;
+    struct { DlumaManagedEventV1 base; DlumaProjectileImpact impact; } impact_event;
+    DlumaManagedEventV1* event_arg = &event_value;
     char diagnostic[
         DLUMA_MANAGED_DIAGNOSTIC_CAPACITY];
+    int success = 0;
     /* A global managed owner survives map reconciliation before queue drain.
      * Never deliver an old-map observation against its new active context. */
     if (!entry || !queued ||
@@ -2907,7 +2920,7 @@ static void dluma_managed_dispatch_event(
         entry->api_owner.map_generation != queued->map_generation ||
         entry->lifecycle_phase !=
             DLUMA_MANAGED_PHASE_READY)
-        return;
+        return 0;
     memset(&event_value, 0, sizeof(event_value));
     memset(diagnostic, 0, sizeof(diagnostic));
     event_value.struct_size =
@@ -2930,13 +2943,23 @@ static void dluma_managed_dispatch_event(
     event_value.map =
         dluma_managed_view(
             g_dluma_managed.current_map);
+    if (impact) {
+        memset(&impact_event, 0, sizeof(impact_event));
+        impact_event.base = event_value;
+        impact_event.base.struct_size = (uint32_t)sizeof(impact_event);
+        impact_event.impact = *impact;
+        event_arg = &impact_event.base;
+    }
     entry->lifecycle_phase =
         DLUMA_MANAGED_PHASE_CALLBACK;
-    if (!g_dluma_managed.runtime.api.dispatch(
+    __try {
+        success = g_dluma_managed.runtime.api.dispatch(
             entry->managed_handle,
-            &event_value,
+            event_arg,
             diagnostic,
-            DLUMA_ARRAY_COUNT(diagnostic))) {
+            DLUMA_ARRAY_COUNT(diagnostic));
+    } __except(1) { success = 0; }
+    if (!success) {
         char cleanup_diagnostic[
             DLUMA_MANAGED_DIAGNOSTIC_CAPACITY];
         memset(
@@ -2961,6 +2984,7 @@ static void dluma_managed_dispatch_event(
         entry->lifecycle_phase =
             DLUMA_MANAGED_PHASE_READY;
     }
+    return success;
 }
 
 typedef struct DlumaManagedExtendedEventV1 {
@@ -3068,7 +3092,43 @@ static void dluma_managed_host_event_sink(
         queued.name,
         DLUMA_ARRAY_COUNT(queued.name),
         name ? name : "");
-    dluma_managed_dispatch_event(entry, &queued);
+    dluma_managed_dispatch_event(entry, &queued, NULL);
+}
+
+int dluma_managed_host_projectile_impact(
+    DlumaModOwner* owner, uint64_t callback_id, uint64_t token,
+    const DlumaProjectileImpact* impact)
+{
+    DlumaManagedModEntry* entry = NULL;
+    DlumaManagedQueuedEvent queued;
+    DlumaModPackageSnapshot current;
+    unsigned int index;
+    if (!owner || !callback_id || !token || !impact ||
+        impact->struct_size < sizeof(*impact) || impact->struct_version != 1U ||
+        impact->map_generation != owner->map_generation ||
+        !impact->projectile.data || !impact->projectile.size ||
+        owner->game_thread_id != GetCurrentThreadId() ||
+        (owner->scope != DLUMA_SCOPE_PROJECT && owner->scope != DLUMA_SCOPE_MAP) ||
+        !dluma_mod_owner_has_access(owner, DLUMA_ACCESS_COMBAT_WRITE)) return 0;
+    for (index = 0; index < g_dluma_managed.count; ++index) {
+        if (&g_dluma_managed.entries[index].api_owner == owner) {
+            entry = &g_dluma_managed.entries[index];
+            break;
+        }
+    }
+    if (!entry || !g_dluma_managed.runtime.api.dispatch ||
+        !g_dluma_managed.current_project[0] || !g_dluma_managed.current_map[0]) return 0;
+    memset(&current, 0, sizeof(current));
+    current.struct_size = sizeof(current);
+    if (dluma_mod_package_revalidate(&entry->package, &current) != DLUMA_STATUS_OK ||
+        !dluma_mod_manifest_has_access(&current.manifest, DLUMA_ACCESS_COMBAT_WRITE)) return 0;
+    memset(&queued, 0, sizeof(queued));
+    queued.owner_id = owner->owner_id;
+    queued.map_generation = impact->map_generation;
+    queued.callback_id = callback_id;
+    queued.token = token;
+    queued.kind = DLUMA_MOD_EVENT_PROJECTILE_IMPACT;
+    return dluma_managed_dispatch_event(entry, &queued, impact);
 }
 
 void dluma_managed_host_prepare_game_frame(DlumaGameCapabilitySample* sample)
@@ -3142,7 +3202,7 @@ void dluma_managed_host_game_thread_pump(
                         queued.name);
                 else
                     dluma_managed_dispatch_event(
-                        entry, &queued);
+                        entry, &queued, NULL);
                 dluma_managed_finish_pending_cleanup(
                     entry);
                 break;

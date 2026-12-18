@@ -96,6 +96,12 @@
       "name": "editor.quest.extend",
       "risk": "elevated",
       "description": "Run approved pointer-free validators for declared quest phase handlers inside Chrome Editor."
+    },
+    {
+      "id": 17,
+      "name": "combat.write",
+      "risk": "elevated",
+      "description": "Request authorized local combat effects against eligible hostile infected."
     }
   ]
 }

@@ -225,6 +225,24 @@ C# operation. The script name can stay `HUD` across swaps. Use the swap token
 to track the selected replacement and its restoration. An absent screen
 returns `not_found`. Live XML retrieval is unsupported.
 
+`dluma.xui.document_available(screen[, expected_script])` checks a named,
+already registered XUI document in the current game-frame callback. Pass an
+explicit screen name such as `HUD.xui` or the name of a resolvable authored
+screen. The optional `expected_script` must exactly match the script identity
+returned by `get_registered_document`. The check uses the same `ui.overlay`
+permission and registered-screen resolver as that getter.
+
+The helper returns `true` when the document is available. An unresolved
+screen or a different script returns `nil, error` with retryable `not_ready`.
+A host without a usable document reader returns `unsupported_capability`.
+Permission, thread, and other errors are returned unchanged. Each call queries
+the current registration. The script name identifies the registered document
+for comparison. Access is still checked for the calling mod, and the HUD
+document transaction has its own authorization and lifetime.
+
+The public API has no native character-menu registration callback that makes
+the live `MenuSkills` screen name and script identity available to this reader.
+
 `dluma.xui.document_source(token)` returns the project-relative path that the
 loader last confirmed through a native rebuild for your transaction. After a
 successful swap it returns the replacement. After a successful restoration

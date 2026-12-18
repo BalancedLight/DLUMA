@@ -907,7 +907,8 @@ static int dluma_companion_audio_parse_bank(
                bank->bank_identifier,
                DLUMA_ARRAY_COUNT(bank->bank_identifier)) &&
            dluma_native_companion_path_valid(bank->bank_path) &&
-           dluma_native_companion_str_equal(bank->route, "music");
+           (dluma_native_companion_str_equal(bank->route, "music") ||
+            dluma_native_companion_str_equal(bank->route, "positional"));
 }
 
 static int dluma_companion_audio_parse_banks(

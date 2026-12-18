@@ -148,6 +148,8 @@ static void fake_diag_code(void) {
 static int repeat_child;
 static int stale_file_lookup;
 static int rooted_tree;
+static int missing_screen_lookup,screen_variant,fake_root_visible;
+static unsigned lookup_reads;
 static char ids[9000][24];
 static const HudString script_name={"HUD.xui",7,7};
 static void* element(unsigned i) {
@@ -214,11 +216,12 @@ static void __fastcall fake_set_animation_speed(void* p, float speed)
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
 static void* __fastcall fake_visual(void* p) { (void)p; ++fake_visual_calls; return 0; }
 #endif
-static int __fastcall fake_lookup(void* p,const HudString* key) { (void)p; if(stale_file_lookup) return !strcmp(key->data,"HUD.xui")?6:!strcmp(key->data,"HUD")?7:-1; return 7; }
-static void* __fastcall fake_screen(void* p,int id) { (void)p; if(stale_file_lookup && id==6)return 0; assert(id==7); return element(0); }
+static int __fastcall fake_lookup(void* p,const HudString* key) { (void)p; ++lookup_reads; if(missing_screen_lookup && strncmp(key->data,"HUD",3)) return -1; if(stale_file_lookup) return !strcmp(key->data,"HUD.xui")?6:!strcmp(key->data,"HUD")?7:-1; return 7; }
+static void* __fastcall fake_screen(void* p,int id) { (void)p; if(stale_file_lookup && id==6)return 0; assert(id==7); return element(screen_variant?1U:0U); }
 static const HudString* __fastcall fake_script(void* p) { (void)p; return &script_name; }
 static int __fastcall fake_screen_id(void* p) { (void)p; return 7; }
 static void __fastcall fake_visible_write(void* p,unsigned char visible) { (void)p; (void)visible; ++visibility_writes; if(reset_in_write) { reset_in_write=0; dluma_hud_visibility_backend_reset(); } }
+static unsigned char __fastcall fake_visible_read(void* p) { return (unsigned char)(p==element(0)?fake_root_visible:1); }
 static int reset_during_visitor(void* user,void* element_value)
 { (void)user; (void)element_value; dluma_hud_visibility_backend_reset(); return 1; }
 __declspec(dllimport) void WINAPI RaiseException(DWORD,DWORD,DWORD,const ULONG_PTR*);
@@ -257,6 +260,7 @@ static void setup(unsigned count)
     g_hud.lookup=fake_lookup; g_hud.screen=fake_screen; g_hud.owner=fake_object;
     g_hud.script=fake_script; g_hud.screen_id=fake_screen_id;
     children_count=count-1U; child_reads=name_reads=0; repeat_child=0;
+    missing_screen_lookup=screen_variant=0; fake_root_visible=1; lookup_reads=0;
     for(i=0;i<count;i++) {
         int n=sprintf_s(ids[i],sizeof(ids[i]),"Node%u",i);
         assert(n>0); names[i].data=ids[i]; names[i].size=(unsigned)n; names[i].capacity=(unsigned)n;
@@ -558,6 +562,48 @@ int main(void)
     assert(scan_screen("HUD.xui") && g_hud.node_count==6);
     setup(4); repeat_child=1;
     assert(!add_node(element(0),element(0),0,"HUD.xui","",0));
+    {
+        DlumaHudVisibilityRule rule={0}; HudNode* found=0; unsigned after;
+        uint64_t first=0,second=0;
+        assert(dluma_hud_visibility_reconciliation_due(0,100,100));
+        assert(!dluma_hud_visibility_reconciliation_due(1,299,100));
+        assert(dluma_hud_visibility_reconciliation_due(1,300,100));
+        assert(dluma_hud_visibility_reconciliation_due(1,99,100));
+        setup(4); frame_ready=1; g_hud.installed=1;
+        strcpy_s(rule.screen,sizeof(rule.screen),"HUD.xui");
+        strcpy_s(rule.target,sizeof(rule.target),"Node1");
+        names[2]=names[1];
+        assert(resolve_indexed(&rule,&found)==-1);
+        dluma_hud_nodes_clear(); names[2].data=ids[2]; names[2].size=names[2].capacity=(unsigned)strlen(ids[2]);
+        assert(resolve_indexed(&rule,&found)==1 && found->element==element(1));
+        dluma_hud_nodes_clear(); missing_screen_lookup=1; lookup_reads=0;
+        assert(scan_screen("Missing.xui")); after=lookup_reads;
+        assert(after==2 && scan_screen("Missing.xui") && lookup_reads==after);
+        dluma_hud_nodes_clear(); assert(scan_screen("Missing.xui") && lookup_reads==after+2);
+        missing_screen_lookup=0; g_hud.visible=fake_visible_read;
+        assert(dluma_hud_visibility_backend_screen_stamp(&rule,1,&first));
+        fake_root_visible=0;
+        assert(dluma_hud_visibility_backend_screen_stamp(&rule,1,&second) && first!=second);
+        fake_root_visible=1;
+        screen_variant=1;
+        assert(dluma_hud_visibility_backend_screen_stamp(&rule,1,&second) && first!=second);
+        screen_variant=0;
+    }
+    {
+        DlumaHudVisibilityRule rule={0};
+        setup(4); frame_ready=1; g_hud.installed=1; g_hud.original=fake_visible_write;
+        g_hud.visible=fake_visible_read; visibility_writes=0;
+        strcpy_s(rule.screen,sizeof(rule.screen),"HUD.xui");
+        strcpy_s(rule.target,sizeof(rule.target),"Node1"); rule.hidden=1;
+        dluma_hud_visibility_backend_apply(&rule,1);
+        assert(visibility_writes==1 && g_hud.tracked_count==1);
+        dluma_hud_visibility_backend_apply(&rule,1);
+        assert(visibility_writes==1 && g_hud.tracked_count==1);
+        intercept(element(1),1);
+        assert(visibility_writes==2 && g_hud.tracked[0].requested==1);
+        dluma_hud_visibility_backend_apply(0,0);
+        assert(visibility_writes==3 && g_hud.tracked_count==0);
+    }
     {
         DlumaHudVisibilityRule rule = {0};
         HudNode* found;

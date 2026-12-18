@@ -30,6 +30,8 @@ public enum DlumaCapabilityId : uint
     PlayerAppearance = 24,
     /// <summary>A local-player appearance can be selected.</summary>
     PlayerAppearanceWrite = 25,
+    /// <summary>Learned stock skill ranks can be read for the local player.</summary>
+    PlayerSkills = 26,
     /// <summary>Named sensor state and edge events are available.</summary>
     EventsSensor = 30,
     /// <summary>Validated interaction observations are available.</summary>
@@ -84,6 +86,12 @@ public enum DlumaCapabilityId : uint
     HudFlashbackTextures = 73,
     /// <summary>Private experiment for calls to named game and engine scalar exports.</summary>
     ActionsGameExports = 74,
+    /// <summary>An authorized local host can apply one directional health and physics hit.</summary>
+    CombatDealDamage = 75,
+    /// <summary>An authorized local host can apply bounded line-of-sight radial damage.</summary>
+    CombatRadialDamage = 76,
+    /// <summary>An authorized local host can report attributable projectile impacts.</summary>
+    CombatProjectileImpact = 77,
     /// <summary>Typed manifest-declared mod configuration is available.</summary>
     ConfigurationMod = 80,
     /// <summary>Owner-isolated persistent scalar storage is available.</summary>
@@ -104,6 +112,13 @@ public enum DlumaOperationStatus
     /// <summary>The operation is removed.</summary>
     Removed,
 }
+
+/// <summary>The learned stock skill rank and map generation copied from the local player.</summary>
+public readonly record struct DlumaPlayerSkillRankResult(
+    DlumaCallResult Call,
+    uint Rank,
+    uint MapGeneration
+);
 
 /// <summary>One copied local-player sample: current health, computed maximum health, stock alive state, and map generation.</summary>
 public readonly record struct DlumaPlayerVitalsResult(
@@ -706,6 +721,54 @@ public readonly record struct DlumaMusicSequenceStateResult(
     bool Failed
 );
 
+/// <summary>A directional hit against an eligible hostile infected; impact_id is zero for a standalone hit.</summary>
+public readonly record struct DlumaDealDamageRequest(
+    DlumaObjectHandle Target,
+    DlumaVec3 Direction,
+    float HealthDamage,
+    float PhysicsDamage,
+    ulong ImpactId
+);
+
+/// <summary>A bounded radial hit; impact_id is zero for a standalone request.</summary>
+public readonly record struct DlumaRadialDamageRequest(
+    DlumaVec3 Origin,
+    float Radius,
+    float HealthDamage,
+    float PhysicsDamage,
+    float EdgeHealthDamage,
+    float EdgePhysicsDamage,
+    float KnockdownRadius,
+    ulong ImpactId
+);
+
+/// <summary>Counts of affected, blocked, failed, and uncertain targets; uncertain outcomes must not be automatically retried.</summary>
+public readonly record struct DlumaDamageResult(
+    DlumaCallResult Call,
+    uint Affected,
+    uint Blocked,
+    uint Failed,
+    uint Uncertain
+);
+
+/// <summary>Copied attributable impact; target is zero when absent. The projectile string view is borrowed only during the callback.</summary>
+public readonly record struct DlumaProjectileImpact(
+    ulong ImpactId,
+    uint MapGeneration,
+    DlumaVec3 Position,
+    DlumaVec3 Direction,
+    DlumaObjectHandle Target,
+    string Projectile
+);
+
+/// <summary>A host-confirmed projectile impact for an owner-bound subscription.</summary>
+public sealed class DlumaProjectileImpactEventArgs(ulong callbackId, ulong token, DlumaProjectileImpact impact) : EventArgs
+{
+    public ulong CallbackId { get; } = callbackId;
+    public ulong Token { get; } = token;
+    public DlumaProjectileImpact Impact { get; } = impact;
+}
+
 /// <summary>Managed facade for dluma.core.v1.</summary>
 public interface ICoreApi
 {
@@ -775,6 +838,8 @@ public interface IPlayerApi
     DlumaAppearanceSetResult SetAppearance(DlumaAppearanceSetRequest request);
     /// <summary>Reads health, computed maximum health and stock alive state together from one validated local-player sample. Does not allocate a player handle or write player state. Lua returns a copy tagged with the map generation; call again after a reload or respawn rather than retaining it as live state.</summary>
     DlumaPlayerVitalsResult Vitals(DlumaNoRequest request);
+    /// <summary>Reads the local player's learned rank for an exact stock skill ID. Zero means the known skill is unlearned. The read does not change skills or saves.</summary>
+    DlumaPlayerSkillRankResult GetSkillRank(DlumaNamedRequest request);
 }
 
 /// <summary>Managed facade for dluma.events.v1.</summary>
@@ -1003,6 +1068,18 @@ public interface IModHandlersApi
     event EventHandler<DlumaModHandlerEventArgs>? Invoked;
 }
 
+/// <summary>Managed facade for dluma.combat.v1.</summary>
+public interface ICombatApi
+{
+    /// <summary>Available only with actual authorized host authority in single-player. Eligible targets are hostile infected in line of sight. Apply health and physics in one hit per actor; never automatically retry uncertain outcomes. A zero impact_id denotes a standalone hit.</summary>
+    DlumaDamageResult DealDamage(DlumaDealDamageRequest request);
+    /// <summary>Available only with actual authorized host authority in single-player. Eligible targets are hostile infected in line of sight. Apply health and physics in one hit per actor; never automatically retry uncertain outcomes. A zero impact_id denotes a standalone hit.</summary>
+    DlumaDamageResult RadialDamage(DlumaRadialDamageRequest request);
+    /// <summary>Subscribe by exact projectile name and callback ID to host-confirmed impacts in the current map. Requires actual authorized host authority in single-player. Callback payload is DlumaProjectileImpact; the projectile string view is valid only during the callback.</summary>
+    DlumaTokenResult OnProjectileImpact(DlumaEventSubscribeRequest request);
+    event EventHandler<DlumaProjectileImpactEventArgs>? ProjectileImpact;
+}
+
 /// <summary>Idiomatic owner-attributed logging over dluma.core.v1.</summary>
 public interface IDlumaLogger
 {
@@ -1052,6 +1129,8 @@ public interface IModContext
     IHudApi Hud { get; }
     /// <summary>Gets the dluma.mod_handlers.v1 facade.</summary>
     IModHandlersApi ModHandlers { get; }
+    /// <summary>Gets the dluma.combat.v1 facade.</summary>
+    ICombatApi Combat { get; }
 }
 
 /// <summary>A generated catalog operation descriptor.</summary>
@@ -1072,7 +1151,7 @@ public static class DlumaApiCatalog
     /// <summary>The public DLUMA API version.</summary>
     public const string Version = "1.0";
     /// <summary>The SHA-256 of the canonical API catalog.</summary>
-    public const string Sha256 = "E34A5BAF6111D7B24F9645927B66B4E4C2E577B62F0227C1B30BC83DA8564518";
+    public const string Sha256 = "E2E3CF38369A260C183247E4F443686D617D7B7789564D7634AC53F74A33FE6F";
     /// <summary>Every public operation in stable numeric order.</summary>
     public static IReadOnlyList<DlumaOperationDescriptor> Operations { get; } =
     [
@@ -1346,6 +1425,16 @@ public static class DlumaApiCatalog
             ["global", "project", "map"],
             "game",
             @"Reads health, computed maximum health and stock alive state together from one validated local-player sample. Does not allocate a player handle or write player state. Lua returns a copy tagged with the map generation; call again after a reload or respawn rather than retaining it as live state."),
+        new(
+            3017u,
+            "player.get_skill_rank",
+            "player",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.PlayerSkills,
+            ["player.read"],
+            ["global", "project", "map"],
+            "game",
+            @"Reads the local player's learned rank for an exact stock skill ID. Zero means the known skill is unlearned. The read does not change skills or saves."),
         new(
             4001u,
             "events.update.subscribe",
@@ -2096,5 +2185,35 @@ public static class DlumaApiCatalog
             ["global", "project", "map"],
             "game",
             @"Unregisters one handler owned by the calling mod."),
+        new(
+            16001u,
+            "combat.deal_damage",
+            "combat",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.CombatDealDamage,
+            ["combat.write"],
+            ["project", "map"],
+            "game",
+            @"Available only with actual authorized host authority in single-player. Eligible targets are hostile infected in line of sight. Apply health and physics in one hit per actor; never automatically retry uncertain outcomes. A zero impact_id denotes a standalone hit."),
+        new(
+            16002u,
+            "combat.radial_damage",
+            "combat",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.CombatRadialDamage,
+            ["combat.write"],
+            ["project", "map"],
+            "game",
+            @"Available only with actual authorized host authority in single-player. Eligible targets are hostile infected in line of sight. Apply health and physics in one hit per actor; never automatically retry uncertain outcomes. A zero impact_id denotes a standalone hit."),
+        new(
+            16003u,
+            "combat.on_projectile_impact",
+            "combat",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.CombatProjectileImpact,
+            ["combat.write"],
+            ["project", "map"],
+            "game",
+            @"Subscribe by exact projectile name and callback ID to host-confirmed impacts in the current map. Requires actual authorized host authority in single-player. Callback payload is DlumaProjectileImpact; the projectile string view is valid only during the callback."),
     ];
 }

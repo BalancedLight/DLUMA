@@ -5,6 +5,8 @@
 extern "C" {
 #include "../../dlw_common.h"
 #include "../../dlw_custom_main_menu_music.h"
+#include "../../dlw_frontend_policy.h"
+#include "../../dlw_player_media_adapter.h"
 }
 
 #include <cstdint>
@@ -281,6 +283,7 @@ void* StopBaseMenuMusic(void* screen) noexcept
 
 void ResumeBaseMenuMusic(void* main_menu_module) noexcept
 {
+    if (dluma_frontend_silence_music()) return;
     if (!main_menu_module || !g_play_background_music ||
         !dluma_is_readable(main_menu_module, sizeof(void*)) ||
         !IsInGamedll(*reinterpret_cast<void**>(main_menu_module))) {
@@ -299,6 +302,7 @@ void StartOwnedCue(void* screen) noexcept
     if (!screen || !g_play_sound_2d || !IsFrontEndCredits(screen))
         return;
     StopOwnedCueFor(g_owned_screen);
+    if (dluma_frontend_silence_music()) return;
     if (!dluma_custom_main_menu_music_release_screen_override()) {
         dluma_log_pair(
             "WARN", "main_menu_credits_music_handoff",
@@ -485,6 +489,21 @@ bool ValidateMainMenuMusicTargets(const RuntimeContext& context) noexcept
 }
 
 }  // namespace
+
+extern "C" void dluma_frontend_check_menu_music(void* screen)
+{
+    if (!screen || !dluma_frontend_silence_music()) return;
+    HMODULE engine = GetModuleHandleW(L"engine_x64_rwdi.dll");
+    if (!engine) return;
+    const auto get_level = reinterpret_cast<GetObjectLevelFn>(
+        GetProcAddress(engine, kGetObjectLevelExport));
+    if (!get_level) return;
+    __try {
+        dluma_player_media_adapter_quiet_menu(get_level(screen));
+    } __except (1) {
+        return;
+    }
+}
 
 FixStatus Initialize(const RuntimeContext& context, bool enabled)
 {

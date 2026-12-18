@@ -1,6 +1,7 @@
 #include "../src/dlw_common.h"
 #include "../src/dlw_native_gameplay.h"
 #include "../src/bindings/dlw_player_actor_binding.h"
+#include "../src/bindings/dlw_player_variables_binding.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -20,6 +21,7 @@
 #define FAKE_BASE_INTERACTIVE_ITEM (1u << 2)
 #define FAKE_BASE_ILOCAL_ENABLE (1u << 3)
 #define FAKE_BASE_CONTROL_OBJECT (1u << 4)
+#define FAKE_BASE_AI (1u << 5)
 
 #define FAKE_VTABLE_MODEL_OBJECT 0x10000001ULL
 #define FAKE_VTABLE_SENSOR_AREA 0x0188EEC8ULL
@@ -60,6 +62,13 @@ int dluma_player_actor_binding_frame_ready(void)
 int dluma_player_actor_binding_current_frame(DlumaPlayerActorFrame* output)
 {
     (void)output;
+    return 0;
+}
+
+int dluma_player_state_binding_borrow(void* gamedll, void** out_player_state)
+{
+    (void)gamedll;
+    if (out_player_state) *out_player_state = NULL;
     return 0;
 }
 
@@ -349,11 +358,23 @@ void dluma_log_u64(const char* level, const char* label, ULONGLONG value)
     (void)value;
 }
 
-int dluma_engine_query_level(DlumaEngineState* state, char* map_out, unsigned int map_cap)
+DlumaEngineLevelQueryResult dluma_engine_query_level_identity(
+    DlumaEngineState* state, char* map_out, unsigned int map_cap,
+    void** level_out, ULONG_PTR* level_vtable_out)
 {
     (void)state;
     if (map_out && map_cap) map_out[0] = 0;
-    return 0;
+    if (level_out) *level_out = 0;
+    if (level_vtable_out) *level_vtable_out = 0;
+    return DLUMA_ENGINE_LEVEL_QUERY_INVALID;
+}
+
+int dluma_engine_query_session_level_identity(
+    DlumaEngineState* state, char* map_out, unsigned int map_cap,
+    void** level_out, ULONG_PTR* level_vtable_out)
+{
+    return dluma_engine_query_level_identity(state, map_out, map_cap,
+        level_out, level_vtable_out) == DLUMA_ENGINE_LEVEL_QUERY_SUCCESS;
 }
 
 int dluma_lua_runtime_enqueue_event(
@@ -525,6 +546,8 @@ static int fake_object_is_a(void* user, void* object, const char* class_name)
              fake_streq(class_name, "InteractiveItem")) result = 1;
     else if ((value->base_class_flags & FAKE_BASE_ILOCAL_ENABLE) &&
              fake_streq(class_name, "ILocalEnable")) result = 1;
+    else if ((value->base_class_flags & FAKE_BASE_AI) &&
+             fake_streq(class_name, "AI")) result = 1;
     if (world->world_find_epoch_change_on_is_a) {
         world->world_find_epoch_change_on_is_a = 0;
         fake_change_generation(world, world->world_find_epoch_generation);
@@ -1042,6 +1065,62 @@ static int case_index_incomplete_not_ready(void)
     return 1;
 }
 
+static unsigned int g_fake_quest_mutation_calls;
+static int fake_quest_mutation_unexpected(
+    void* user,
+    const DlumaGameQuestRequest* request,
+    DlumaGameQuestResult* result,
+    DlumaGameError* error)
+{
+    (void)user;
+    (void)request;
+    (void)result;
+    (void)error;
+    ++g_fake_quest_mutation_calls;
+    return 0;
+}
+
+static int case_quest_capability_tracks_map_index_lifecycle(void)
+{
+    FakeWorld world;
+    DlumaNativeGameplayBackend backend;
+    const uint32_t supported = DLUMA_NATIVE_READY_WORLD_FIND |
+                               DLUMA_NATIVE_READY_QUEST_MUTATION;
+    fake_init_world(&world);
+    fake_link_linear(&world);
+    g_fake_quest_mutation_calls = 0;
+    backend = fake_backend(&world, supported);
+    backend.quest_mutate = fake_quest_mutation_unexpected;
+    CHECK(dluma_native_gameplay_start_with_backend(&backend));
+    CHECK(dluma_native_gameplay_supported_capabilities() & DLUMA_LUA54_CAP_QUEST_NATIVE_CONTROL);
+    CHECK(!(dluma_native_gameplay_readiness() & DLUMA_NATIVE_READY_QUEST_MUTATION));
+    fake_change_generation(&world, 301);
+    CHECK(!(dluma_native_gameplay_readiness() & DLUMA_NATIVE_READY_QUEST_MUTATION));
+    CHECK(fake_scan_to_terminal());
+    CHECK(dluma_native_gameplay_index_phase() == DLUMA_NATIVE_INDEX_COMPLETE);
+    CHECK(dluma_native_gameplay_readiness() & DLUMA_NATIVE_READY_QUEST_MUTATION);
+    CHECK(g_fake_quest_mutation_calls == 0);
+    CHECK(dluma_native_gameplay_capabilities() & DLUMA_LUA54_CAP_QUEST_NATIVE_CONTROL);
+    fake_change_generation(&world, 302);
+    CHECK(!(dluma_native_gameplay_readiness() & DLUMA_NATIVE_READY_QUEST_MUTATION));
+    CHECK(fake_scan_to_terminal());
+    CHECK(dluma_native_gameplay_index_phase() == DLUMA_NATIVE_INDEX_COMPLETE);
+    CHECK(dluma_native_gameplay_readiness() & DLUMA_NATIVE_READY_QUEST_MUTATION);
+    dluma_native_gameplay_stop();
+
+    fake_init_world(&world);
+    fake_link_linear(&world);
+    backend = fake_backend(&world, supported);
+    CHECK(dluma_native_gameplay_start_with_backend(&backend));
+    fake_change_generation(&world, 303);
+    CHECK(fake_scan_to_terminal());
+    CHECK(dluma_native_gameplay_index_phase() == DLUMA_NATIVE_INDEX_COMPLETE);
+    CHECK(!(dluma_native_gameplay_readiness() & DLUMA_NATIVE_READY_QUEST_MUTATION));
+    CHECK(!(dluma_native_gameplay_capabilities() & DLUMA_LUA54_CAP_QUEST_NATIVE_CONTROL));
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
 static int case_generation_change_during_scan_restarts_builder(void)
 {
     FakeWorld world;
@@ -1066,6 +1145,45 @@ static int case_generation_change_during_scan_restarts_builder(void)
     CHECK(fake_scan_to_terminal());
     CHECK(fake_find(1, 41, "DLUMA_LocalA", "ModelObject", &object, &error));
     CHECK(object.map_generation == 41u);
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_index_scan_waits_for_active_level(void)
+{
+    FakeWorld world;
+    DlumaNativeIndexDiagnostics before, during, resumed;
+    uint32_t lookup_calls, i;
+    fake_init_world(&world);
+    fake_link_linear(&world);
+    CHECK(fake_begin(&world, DLUMA_NATIVE_READY_WORLD_FIND, 304));
+    dluma_native_gameplay_game_thread_tick();
+    memset(&before, 0, sizeof(before));
+    before.struct_size = sizeof(before);
+    CHECK(dluma_native_gameplay_index_diagnostics(&before));
+    CHECK(before.phase == DLUMA_NATIVE_INDEX_SCANNING_IDS && before.ids_scanned == 2048u);
+    lookup_calls = world.object_by_id_calls;
+
+    world.active_level_available = 0;
+    for (i = 0; i < 3; ++i) {
+        world.clock_ms += 100;
+        dluma_native_gameplay_game_thread_tick();
+        memset(&during, 0, sizeof(during));
+        during.struct_size = sizeof(during);
+        CHECK(dluma_native_gameplay_index_diagnostics(&during));
+        CHECK(during.phase == before.phase && during.scan_cursor == before.scan_cursor &&
+              during.ids_scanned == before.ids_scanned);
+        CHECK(world.object_by_id_calls == lookup_calls);
+    }
+
+    world.active_level_available = 1;
+    dluma_native_gameplay_game_thread_tick();
+    memset(&resumed, 0, sizeof(resumed));
+    resumed.struct_size = sizeof(resumed);
+    CHECK(dluma_native_gameplay_index_diagnostics(&resumed));
+    CHECK(resumed.ids_scanned > before.ids_scanned);
+    CHECK(fake_scan_to_terminal());
+    CHECK(dluma_native_gameplay_index_phase() == DLUMA_NATIVE_INDEX_COMPLETE);
     dluma_native_gameplay_stop();
     return 1;
 }
@@ -1507,6 +1625,121 @@ static int case_marker_position_rejects_stale_and_duplicates(void)
     return 1;
 }
 
+
+static int case_quiet_actor_unnamed_late_and_restore(void)
+{
+    FakeWorld world;
+    uint32_t live = 0, disabled = 0, i;
+    int status = 0;
+    fake_init_world(&world);
+    fake_init_object(&world, 1, 11, "AlreadyOff", "HumanAI");
+    fake_add_local_enable_base(&world.objects[1]);
+    fake_init_object(&world, 2, 12, 0, "AI");
+    fake_add_local_enable_base(&world.objects[2]);
+    world.objects[2].enabled = 1;
+    fake_init_object(&world, 4, 14, "Player", "PlayerDI");
+    fake_add_local_enable_base(&world.objects[4]);
+    world.objects[4].enabled = 1;
+    fake_link_linear(&world);
+    /* Request the actor pass before index construction, as the Player does
+     * while its index is still being populated. */
+    (void)dluma_native_quiet_actors(205, 1, &live, &disabled);
+    CHECK(fake_start_ready(&world,
+        DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_LOCAL_ENABLE, 205));
+    g_fake_authoritative_frame = 1;
+    for (i = 0; i < 10000 && status == 0; ++i)
+        status = dluma_native_quiet_actors(205, 1, &live, &disabled);
+    if (status != 1 || live != 2 || disabled != 1)
+        fprintf(stderr, "quiet actor pass: status=%d live=%u disabled=%u iterations=%u\n",
+            status, live, disabled, i);
+    CHECK(status == 1 && live == 2 && disabled == 1);
+    CHECK(!world.objects[1].enabled && !world.objects[2].enabled && world.objects[4].enabled);
+    /* Re-enabling the first occupied slot must not exhaust the ledger. */
+    world.objects[2].enabled=1;
+    for (i=0; i<1000 && world.objects[2].enabled; ++i)
+        CHECK(dluma_native_quiet_actors(205,1,&live,&disabled)>=0);
+    CHECK(!world.objects[2].enabled && disabled==1);
+    /* Object 13 was not an AI when the original index was built. */
+    fake_init_object(&world, 3, 13, 0, "AI");
+    fake_add_local_enable_base(&world.objects[3]);
+    world.objects[3].enabled = 1;
+    world.objects[3].level = world.same_map_level;
+    fake_init_object(&world, 5, 15, 0, "HumanAI");
+    fake_add_local_enable_base(&world.objects[5]);
+    world.objects[5].enabled = 1;
+    world.objects[5].level = world.foreign_level;
+    for (i = 0; i < 10000 && world.objects[3].enabled; ++i)
+        (void)dluma_native_quiet_actors(205, 1, &live, &disabled);
+    CHECK(!world.objects[3].enabled && disabled == 2 && world.objects[5].enabled);
+    status = 0;
+    for (i = 0; i < 10000 && status == 0; ++i)
+        status = dluma_native_quiet_actors(205, 0, &live, &disabled);
+    CHECK(status == 1 && disabled == 0);
+    CHECK(!world.objects[1].enabled && world.objects[2].enabled &&
+          world.objects[3].enabled && world.objects[4].enabled);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_quiet_actor_indexed_subclass(void)
+{
+    FakeWorld world;
+    uint32_t live = 0, disabled = 0, i;
+    int status = 0;
+    fake_init_world(&world);
+    fake_init_object(&world, 2, 12, 0, "InfectedSubtype");
+    world.objects[2].base_class_flags |= FAKE_BASE_AI;
+    fake_add_local_enable_base(&world.objects[2]);
+    world.objects[2].enabled = 1;
+    fake_link_linear(&world);
+    (void)dluma_native_quiet_actors(206, 1, &live, &disabled);
+    CHECK(fake_start_ready(&world,
+        DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_LOCAL_ENABLE, 206));
+    g_fake_authoritative_frame = 1;
+    for (i = 0; i < 10000 && world.objects[2].enabled; ++i)
+        (void)dluma_native_quiet_actors(206, 1, &live, &disabled);
+    CHECK(!world.objects[2].enabled && disabled == 1);
+    for (i = 0; i < 10000 && status == 0; ++i)
+        status = dluma_native_quiet_actors(206, 0, &live, &disabled);
+    CHECK(status == 1 && world.objects[2].enabled && disabled == 0);
+    g_fake_authoritative_frame = 0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
+
+static int case_quiet_child_spawns(void)
+{
+    FakeWorld world;
+    uint32_t live=0,disabled=0,i;
+    fake_init_world(&world);
+    world.owner_scoped_lookup=1;
+    world.reject_distinct_owner_lookup=1;
+    world.object_count=4;
+    fake_init_object(&world,0,2,"RootSeed","LevelDI");
+    fake_init_object(&world,1,7935,0,"AISpawnBoxCompound");
+    fake_init_object(&world,2,7936,0,"AI");
+    fake_init_object(&world,3,7937,0,"AI");
+    for(i=1;i<4;i++) {
+        world.objects[i].level=i==3 ? world.foreign_level : world.same_map_level;
+        fake_add_local_enable_base(&world.objects[i]);
+        world.objects[i].enabled=1;
+    }
+    fake_link_linear(&world);
+    (void)dluma_native_quiet_actors(207,1,&live,&disabled);
+    CHECK(fake_start_ready(&world,
+        DLUMA_NATIVE_READY_WORLD_FIND | DLUMA_NATIVE_READY_LOCAL_ENABLE,207));
+    g_fake_authoritative_frame=1;
+    for(i=0;i<200 && disabled!=2;++i)
+        (void)dluma_native_quiet_actors(207,1,&live,&disabled);
+    CHECK(!world.objects[1].enabled && !world.objects[2].enabled && world.objects[3].enabled);
+    for(i=0;i<200 && disabled;++i)
+        (void)dluma_native_quiet_actors(207,0,&live,&disabled);
+    CHECK(!disabled && world.objects[1].enabled && world.objects[2].enabled);
+    g_fake_authoritative_frame=0;
+    dluma_native_gameplay_stop();
+    return 1;
+}
 
 static int case_ai_nearby_indexed_scope_and_order(void)
 {
@@ -2985,7 +3218,9 @@ int main(void)
         {"readiness_fail_closed", case_readiness_fail_closed},
         {"hud_readiness_survives_index_resets", case_hud_readiness_survives_index_resets},
         {"index_incomplete_not_ready", case_index_incomplete_not_ready},
+        {"quest_capability_tracks_map_index_lifecycle", case_quest_capability_tracks_map_index_lifecycle},
         {"generation_change_during_scan_restarts_builder", case_generation_change_during_scan_restarts_builder},
+        {"index_scan_waits_for_active_level", case_index_scan_waits_for_active_level},
         {"bad_seed_then_sparse_7935", case_bad_seed_then_sparse_7935},
         {"rejected_head_walks_to_valid_tail", case_rejected_head_walks_to_valid_tail},
         {"disconnected_components", case_disconnected_components},
@@ -3002,6 +3237,9 @@ int main(void)
         {"world_position_revalidates_handle_and_copies_vector", case_world_position_revalidates_handle_and_copies_vector},
         {"marker_position_exact_name_class_and_copy", case_marker_position_exact_name_class_and_copy},
         {"marker_position_rejects_stale_and_duplicates", case_marker_position_rejects_stale_and_duplicates},
+        {"quiet_actor_unnamed_late_and_restore", case_quiet_actor_unnamed_late_and_restore},
+        {"quiet_actor_indexed_subclass", case_quiet_actor_indexed_subclass},
+        {"quiet_child_spawns", case_quiet_child_spawns},
         {"ai_nearby_indexed_scope_and_order", case_ai_nearby_indexed_scope_and_order},
         {"ai_nearby_indexed_stale_or_unreadable", case_ai_nearby_indexed_stale_or_unreadable},
         {"ai_nearby_indexed_budget_no_sampling", case_ai_nearby_indexed_budget_no_sampling},

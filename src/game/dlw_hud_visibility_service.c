@@ -13,6 +13,12 @@ typedef struct HudOverride {
 static HudOverride g_rules[DLUMA_HUD_RULE_LIMIT];
 static void* g_rule_lock;
 static uint32_t g_surface_mask;
+static DlumaHudVisibilityRule g_last_rules[DLUMA_HUD_RULE_LIMIT];
+static unsigned g_last_rule_count;
+static uint64_t g_last_stamp,g_last_pump_ms,g_rules_version;
+static int g_last_valid,g_last_had_stamp;
+int dluma_hud_visibility_backend_screen_stamp(const DlumaHudVisibilityRule*,unsigned,uint64_t*);
+int dluma_hud_visibility_reconciliation_due(int,uint64_t,uint64_t);
 __declspec(dllimport) void WINAPI AcquireSRWLockExclusive(void* lock);
 __declspec(dllimport) void WINAPI ReleaseSRWLockExclusive(void* lock);
 static const char* const g_friendly[]={"health","stamina","radar","weapons","crosshair","reload"};
@@ -110,6 +116,7 @@ void dluma_hud_visibility_prepare_capabilities(DlumaCapabilityRegistry* registry
 void dluma_hud_visibility_pump(void)
 {
     DlumaHudVisibilityRule rules[DLUMA_HUD_RULE_LIMIT]; unsigned i,count=0; uint32_t mask;
+    uint64_t stamp=0,now,version; int have_stamp,skip;
     if(!dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine)) return;
     AcquireSRWLockExclusive(&g_rule_lock);
     for(i=0;i<DLUMA_HUD_RULE_LIMIT;i++) if(g_rules[i].owner) rules[count++]=g_rules[i].rule;
@@ -119,8 +126,32 @@ void dluma_hud_visibility_pump(void)
         dluma_str_copy(rule->screen,sizeof(rule->screen),"HUD.xui");
         dluma_str_copy(rule->target,sizeof(rule->target),g_authored[i]); rule->hidden=1;
     }
+    version=g_rules_version;
+    if (!count && !g_last_rule_count && g_last_valid && g_last_had_stamp &&
+        GetTickCount64()-g_last_pump_ms < 200U) {
+        ReleaseSRWLockExclusive(&g_rule_lock);
+        return;
+    }
     ReleaseSRWLockExclusive(&g_rule_lock);
+    now=GetTickCount64();
+    have_stamp=dluma_hud_visibility_backend_screen_stamp(rules,count,&stamp);
+    AcquireSRWLockExclusive(&g_rule_lock);
+    skip=!dluma_hud_visibility_reconciliation_due(
+       version==g_rules_version && g_last_valid && count==g_last_rule_count &&
+       have_stamp==g_last_had_stamp && (!have_stamp || stamp==g_last_stamp) &&
+       !memcmp(rules,g_last_rules,count*sizeof(*rules)),now,g_last_pump_ms);
+    ReleaseSRWLockExclusive(&g_rule_lock);
+    if(skip) return;
     dluma_hud_visibility_backend_apply(rules,count);
+    AcquireSRWLockExclusive(&g_rule_lock);
+    /* Bound retries while a screen is absent or the resolver is temporarily
+     * busy. A recovered stamp causes immediate reconciliation. */
+    if(version==g_rules_version) {
+        memcpy(g_last_rules,rules,count*sizeof(*rules)); g_last_rule_count=count;
+        g_last_stamp=stamp; g_last_had_stamp=have_stamp;
+        g_last_pump_ms=now; g_last_valid=1;
+    } else g_last_valid=0;
+    ReleaseSRWLockExclusive(&g_rule_lock);
 }
 DlumaStatus dluma_hud_visibility_invoke(DlumaModOwner* owner,uint32_t operation_id,const void* request,void* result)
 {
@@ -331,24 +362,27 @@ DlumaStatus dluma_hud_visibility_invoke(DlumaModOwner* owner,uint32_t operation_
         g_rules[i].rule=candidate; dluma_str_copy(g_rules[i].rule.target,sizeof(g_rules[i].rule.target),ids[j]);
         g_rules[i].rule.hidden=operation_id==14002U;
     }
+    ++g_rules_version;
     ReleaseSRWLockExclusive(&g_rule_lock);
     dluma_hud_visibility_pump(); ((DlumaBoolResult*)result)->value=1;
     return DLUMA_STATUS_OK;
 }
 void dluma_hud_visibility_revoke_owner(uint64_t owner_id)
 {
-    unsigned i; AcquireSRWLockExclusive(&g_rule_lock);
-    for(i=0;i<DLUMA_HUD_RULE_LIMIT;i++) if(g_rules[i].owner && (!owner_id || g_rules[i].owner==owner_id)) memset(&g_rules[i],0,sizeof(g_rules[i]));
+    unsigned i; int changed=0; AcquireSRWLockExclusive(&g_rule_lock);
+    for(i=0;i<DLUMA_HUD_RULE_LIMIT;i++) if(g_rules[i].owner && (!owner_id || g_rules[i].owner==owner_id)) { memset(&g_rules[i],0,sizeof(g_rules[i])); changed=1; }
+    if(changed) ++g_rules_version;
     ReleaseSRWLockExclusive(&g_rule_lock); dluma_hud_visibility_pump();
 }
 void dluma_hud_visibility_surface_mask(uint32_t mask)
 {
-    AcquireSRWLockExclusive(&g_rule_lock); g_surface_mask=mask&63U; ReleaseSRWLockExclusive(&g_rule_lock);
-    dluma_hud_visibility_pump();
+    int changed; mask&=63U;
+    AcquireSRWLockExclusive(&g_rule_lock); changed=g_surface_mask!=mask; g_surface_mask=mask; if(changed) ++g_rules_version; ReleaseSRWLockExclusive(&g_rule_lock);
+    if(changed) dluma_hud_visibility_pump();
 }
 void dluma_hud_visibility_reset_map(uint32_t generation)
 {
-    (void)generation; AcquireSRWLockExclusive(&g_rule_lock); memset(g_rules,0,sizeof(g_rules)); g_surface_mask=0; ReleaseSRWLockExclusive(&g_rule_lock);
+    (void)generation; AcquireSRWLockExclusive(&g_rule_lock); memset(g_rules,0,sizeof(g_rules)); g_surface_mask=0; ++g_rules_version; g_last_valid=0; ReleaseSRWLockExclusive(&g_rule_lock);
     /* A map transition may reuse the live HUD. Restore its last game state
      * while the validated tree is still available, then retire references. */
     dluma_hud_visibility_pump();
@@ -357,5 +391,6 @@ void dluma_hud_visibility_reset_map(uint32_t generation)
 int dluma_hud_visibility_shutdown(void)
 {
     dluma_hud_visibility_revoke_owner(0); dluma_hud_visibility_surface_mask(0);
+    AcquireSRWLockExclusive(&g_rule_lock); g_last_valid=0; ++g_rules_version; ReleaseSRWLockExclusive(&g_rule_lock);
     return dluma_hud_visibility_backend_shutdown();
 }

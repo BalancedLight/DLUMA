@@ -45,6 +45,28 @@ static int read_vitals(void* user, uint32_t id, const void* q, uint32_t qn,
     const DlumaNoRequest* request = q;
     DlumaPlayerVitalsResult* result = r;
     ++host->reads;
+    if (id == 3017U) {
+        const DlumaNamedRequest* skill = q;
+        DlumaPlayerSkillRankResult* rank = r;
+        if (qn != sizeof(*skill) || rn != sizeof(*rank) ||
+            skill->struct_size != qn || rank->struct_size != rn ||
+            skill->struct_version != 1U || rank->struct_version != 1U ||
+            skill->name.size != 4U || memcmp(skill->name.data, "step", 4U)) {
+            host->bad_call = 1;
+            return 0;
+        }
+        if (!strcmp(host->mode, "skill_missing")) {
+            strcpy(error->code, "not_found");
+            return 0;
+        }
+        if (!strcmp(host->mode, "skill_unavailable")) {
+            strcpy(error->code, "unsupported_capability");
+            return 0;
+        }
+        rank->rank = !strcmp(host->mode, "skill_learned") ? 1U : 0U;
+        rank->map_generation = !strcmp(host->mode, "skill_stale") ? 16U : host->generation;
+        return 1;
+    }
     if (id != 3016U || qn != sizeof(*request) || rn != sizeof(*result) ||
         request->struct_size != qn || result->struct_size != rn ||
         request->struct_version != 1U || result->struct_version != 1U) {
@@ -234,14 +256,15 @@ static int run(const DlumaLua54Api* api, const char* source, size_t length, cons
     TestHost host = {mode, 0, 0, 0, 0, 1000U, 17U, living, 75.5F, 140.0F};
     int watch = !strncmp(mode,"watch_",6) || !strncmp(mode,"health_",7);
     DlumaLua54ScriptConfig c = {0};
-    unsigned reads = strcmp(mode, "denied") && strcmp(mode, "editor") && strcmp(mode, "no_map");
+    unsigned reads = strcmp(mode, "denied") && strcmp(mode, "editor") && strcmp(mode, "no_map") &&
+        strcmp(mode, "skill_denied") && strcmp(mode, "skill_invalid");
     void* script;
     int ok;
     c.struct_size = sizeof(c);
     c.scope = !strcmp(mode, "health_scope") ? DLUMA_LUA54_SCOPE_GLOBAL :
               !strcmp(mode, "health_reload") ? DLUMA_LUA54_SCOPE_PROJECT : DLUMA_LUA54_SCOPE_MAP;
     c.map_generation = 17U;
-    c.approved_permissions = strcmp(mode, "denied") && strcmp(mode,"watch_denied") && strcmp(mode,"health_denied")
+    c.approved_permissions = strcmp(mode, "denied") && strcmp(mode,"watch_denied") && strcmp(mode,"health_denied") && strcmp(mode,"skill_denied")
         ? DLUMA_LUA54_PERMISSION_PLAYER_READ : 0U;
     if (watch && strcmp(mode,"watch_timer_denied") && strcmp(mode,"health_timer_denied"))
         c.approved_permissions |= DLUMA_LUA54_PERMISSION_GAME_READ;
@@ -288,6 +311,7 @@ static int run(const DlumaLua54Api* api, const char* source, size_t length, cons
 int main(int argc, char** argv)
 {
     static const char* const modes[] = {
+        "skill_zero", "skill_learned", "skill_missing", "skill_unavailable", "skill_stale", "skill_denied", "skill_invalid",
         "alive", "acting_dead", "zero", "denied", "legacy", "unsupported", "editor", "no_map",
         "stale", "stale_owner_map", "retired", "invalid_bool", "invalid_health", "invalid_max", "invalid_size",
         "watch_edges", "watch_gap", "watch_pause", "watch_reload", "watch_unload", "watch_cancel", "watch_fault",

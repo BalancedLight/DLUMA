@@ -44,6 +44,26 @@ def test_localized_get_detour_is_removed_and_initial_load_is_post_bind() -> None
     assert "dluma_localization_shutdown();" in exports
 
 
+def test_map_text_reload_leaves_list_refresh_to_each_live_screen() -> None:
+    # A Workshop transition may reload texts after the previous Logs or
+    # Settings screen has been destroyed, before the first gameplay tick.
+    ui = (ROOT / "src" / "dlw_ui.c").read_text(encoding="utf-8")
+    tick = ui[ui.rindex("static void dluma_ui_game_thread_tick_impl("):
+              ui.index("int dluma_ui_start(void)")]
+    post = ui[ui.index("static void __fastcall dluma_ui_workshop_post_hook("):
+              ui.index("static void __fastcall dluma_ui_workshop_show_hook(")]
+    for page, check in (("logs", "logs"), ("settings", "loader_settings")):
+        populate = f"dluma_ui_{page}_populate_list"
+        assert populate not in tick
+        assert f"{populate}(g_dluma_ui_" not in ui
+        start = post.index(f"dluma_ui_is_{check}_screen(screen)")
+        refresh = post.index(
+            f"g_dluma_{page}_locale_generation != dluma_localization_generation()", start
+        )
+        assert post.index("g_dluma_base_main_menu_post(screen);", start) < refresh
+        assert f"{populate}(screen);" in post[refresh:]
+
+
 def test_mods_capacity_uses_native_ten_row_viewport() -> None:
     source = RUNTIME_UI.read_text(encoding="utf-8")
     xui = MODS_XUI.read_text(encoding="utf-8")

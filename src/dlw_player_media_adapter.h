@@ -22,6 +22,7 @@
 #define DLUMA_MEDIA_RESULT_STALE (-5)
 #define DLUMA_MEDIA_STRUCT_VERSION 1U
 #define DLUMA_MEDIA_ROUTE_MUSIC 1U
+#define DLUMA_MEDIA_ROUTE_POSITIONAL 2U
 #define DLUMA_MEDIA_CUE_FLAG_LOOP 0x00000001U
 #define DLUMA_MEDIA_MUSIC_ACQUIRING 1U
 #define DLUMA_MEDIA_MUSIC_OWNED 2U
@@ -33,6 +34,8 @@
 typedef uint64_t DlumaMediaToken;
 
 /* Game-frame-only stock one-shot. No native handle leaves this call. */
+int dluma_player_media_voice2d(uint64_t owner, uint32_t generation,
+    void* object, const char* cue);
 DlumaPositionalAudioStatus dluma_player_media_adapter_play_3d(
     const DlumaPositionalAudioRequest* request);
 
@@ -113,6 +116,7 @@ int dluma_player_media_adapter_publish_frontend_main_menu_module(
     void* main_menu_module);
 int dluma_player_media_adapter_clear_frontend_main_menu_module(
     void* main_menu_module);
+void dluma_player_media_adapter_quiet_menu(void* main_menu_module);
 int dluma_player_media_adapter_get_session_level(
     void** level_interface_out);
 /* Read-only session owner query for an exact, serialized frame callback.
@@ -145,6 +149,12 @@ int dluma_player_media_adapter_play(
     DlumaMediaToken bank, const char* bank_entry,
     const DlumaMediaCuePlayRequest* request,
     DlumaMediaToken* wave_out);
+/* The point is copied during the current game frame. The returned token has
+ * the same owner and retirement rules as the other adapter wave tokens. */
+int dluma_player_media_adapter_play_positional(
+    DlumaMediaToken bank, const char* bank_entry,
+    const DlumaMediaCuePlayRequest* request,
+    const DlumaVec3* point, DlumaMediaToken* wave_out);
 int dluma_player_media_adapter_music_sensor(
     void** manager, const void** sensor, const void** preset,
     char* name, unsigned int capacity, int* occupied);

@@ -648,6 +648,9 @@ static int dluma_manifest_validate(DlumaModManifest* output)
     if ((output->host_flags & DLUMA_MOD_HOST_EDITOR) &&
         output->language != DLUMA_MOD_LANGUAGE_NATIVE)
         return 0;
+    if (output->scope == DLUMA_SCOPE_GLOBAL &&
+        dluma_mod_manifest_has_access(output, dluma_manifest_access_id("combat.write")))
+        return 0;
     if (output->required_for_map &&
         (output->language != DLUMA_MOD_LANGUAGE_NATIVE ||
          output->scope == DLUMA_SCOPE_GLOBAL ||

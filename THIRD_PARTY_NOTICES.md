@@ -30,4 +30,6 @@ The source-code license does not grant rights to Dying Light game data or to sep
 
 The startup illustration in `assets/editor-splash/startup.gif` contains Dying Light game artwork, characters, and Techland branding. These elements remain subject to their original rights and are excluded from DLUMA's MIT license. The theme palette in `assets/editor-theme/palette.json` is part of DLUMA.
 
+`assets/splash/splash_player.png` and `assets/splash/splash_game.png` also contain Dying Light artwork and Techland branding. The artwork is excluded from DLUMA's MIT source-code license; all original rights are reserved by their respective holders. This notice does not grant new redistribution rights or imply Techland endorsement.
+
 Check the ownership and license of any additional artwork, audio, or game content before adding it to a public source repository or Workshop item.

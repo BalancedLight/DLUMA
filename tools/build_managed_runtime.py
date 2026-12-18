@@ -118,6 +118,7 @@ def collect_sources(
     loader_symbol_manifest: Path | None = None,
     editor_wiki_output: Path | None = None,
     editor_git_output: Path | None = None,
+    player_splash: Path | None = None,
 ) -> list[SourceFile]:
     hostfxr = require_regular_file(
         dotnet_root / "host" / "fxr" / runtime_version / "hostfxr.dll",
@@ -274,6 +275,13 @@ def collect_sources(
             SourceFile(
                 require_regular_file(splash, "custom Editor startup image"),
                 PurePosixPath("editor/startup.gif"),
+            )
+        )
+    if player_splash is not None:
+        files.append(
+            SourceFile(
+                require_regular_file(player_splash, "custom Player startup PNG"),
+                PurePosixPath("player/startup.png"),
             )
         )
     if loader_symbol_manifest is not None:
@@ -563,6 +571,7 @@ def main() -> int:
     parser.add_argument("--editor-git-output", type=Path)
     parser.add_argument("--require-editor-git", action="store_true")
     parser.add_argument("--editor-theme-output", type=Path)
+    parser.add_argument("--player-splash", type=Path)
     parser.add_argument("--prepare-runtime", action="store_true")
     parser.add_argument("--dotnet-root", type=Path)
     parser.add_argument(
@@ -595,6 +604,7 @@ def main() -> int:
             args.loader_symbol_manifest,
             args.editor_wiki_output,
             args.editor_git_output,
+            player_splash=args.player_splash,
         )
         manifest = build_manifest(
             sources,

@@ -47,7 +47,8 @@ int dluma_orderly_close_token_publish(
     if (!token || !generation || !reason || !reason[0] ||
         !requester_thread ||
         (origin != DLUMA_CLOSE_ORIGIN_ASSET_ISOLATION_FAIL_CLOSED &&
-         origin != DLUMA_CLOSE_ORIGIN_FIRST_LAUNCH_DECLINED) ||
+         origin != DLUMA_CLOSE_ORIGIN_FIRST_LAUNCH_DECLINED &&
+         origin != DLUMA_CLOSE_ORIGIN_ENCOUNTER_COMPLETED) ||
         (token->generation && !token->consumed))
         return 0;
     dluma_orderly_close_token_initialize(token);
@@ -131,6 +132,8 @@ const char *dluma_orderly_close_origin_name(DlumaOrderlyCloseOrigin origin)
         return "asset_isolation_fail_closed";
     case DLUMA_CLOSE_ORIGIN_FIRST_LAUNCH_DECLINED:
         return "first_launch_declined";
+    case DLUMA_CLOSE_ORIGIN_ENCOUNTER_COMPLETED:
+        return "encounter_completed";
     default:
         return "invalid";
     }

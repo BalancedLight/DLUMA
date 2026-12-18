@@ -26,6 +26,20 @@ enum DlumaNativeGameplayReadiness {
     DLUMA_NATIVE_READY_QUEST_HUD = 1u << 9
 };
 
+/* Private game-thread helper. Counts describe only revalidated root-ID scan
+ * entries and owned local-disable states. Returns 1 after a complete
+ * pass, 0 while a bounded pass is in progress, and -1 when unavailable or
+ * a mutation/restoration could not be verified. Call active=0 repeatedly
+ * until completion before retiring the owning run. */
+int dluma_native_quiet_actors(uint32_t generation, int active,
+    uint32_t* live, uint32_t* disabled);
+typedef struct DlumaQuietActorDiagnostics {
+    uint32_t generation, candidate_count, fallback_ids, stale_candidates;
+    uint32_t mutation_failures, last_frame_us, peak_frame_us;
+} DlumaQuietActorDiagnostics;
+int dluma_native_quiet_actor_diagnostics(uint32_t generation,
+    DlumaQuietActorDiagnostics* out);
+
 typedef enum DlumaNativeCapabilityState {
     DLUMA_NATIVE_CAP_STATIC_UNSUPPORTED = 0,
     DLUMA_NATIVE_CAP_STATIC_VALIDATED = 1,
@@ -126,6 +140,22 @@ int dluma_native_gameplay_player_control_forward_supported(void);
 int dluma_native_gameplay_player_control_forward(uint32_t generation, DlumaGameVec3* output);
 int dluma_native_gameplay_player_position_supported(void);
 int dluma_native_gameplay_player_position(uint32_t generation, DlumaGameVec3* output);
+int dluma_native_player_scene_interfaces(void* player, void** game_object, void** control);
+/* Private Player-only obstruction check for an already admitted radial candidate.
+ * Only CLEAR produces a copied world-space center. UNKNOWN must reject the hit. */
+typedef enum DlumaRadialSight {
+    DLUMA_RADIAL_SIGHT_UNKNOWN = -1,
+    DLUMA_RADIAL_SIGHT_BLOCKED = 0,
+    DLUMA_RADIAL_SIGHT_CLEAR = 1
+} DlumaRadialSight;
+int dluma_native_radial_sight_ready(void);
+DlumaRadialSight dluma_native_radial_sight(
+    uint64_t owner_id, uint64_t handle_id, uint32_t generation,
+    const DlumaGameVec3* origin, float radius, DlumaGameVec3* center);
+/* Returns 1 for a copied rank, 0 when unavailable, or -1 for an unknown ID. */
+int dluma_native_gameplay_player_skill_rank_supported(void);
+int dluma_native_gameplay_read_player_skill_rank(uint32_t generation,
+    const char* skill_id, uint32_t* out_rank);
 int dluma_native_gameplay_start_with_backend(
     const DlumaNativeGameplayBackend* backend);
 void dluma_native_gameplay_quiesce(void);

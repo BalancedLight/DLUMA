@@ -84,6 +84,11 @@
       "description": "A local-player appearance can be selected."
     },
     {
+      "id": 26,
+      "name": "player.skills",
+      "description": "Learned stock skill ranks can be read for the local player."
+    },
+    {
       "id": 30,
       "name": "events.sensor",
       "description": "Named sensor state and edge events are available."
@@ -219,6 +224,21 @@
       "description": "Private experiment for calls to named game and engine scalar exports."
     },
     {
+      "id": 75,
+      "name": "combat.deal_damage",
+      "description": "An authorized local host can apply one directional health and physics hit."
+    },
+    {
+      "id": 76,
+      "name": "combat.radial_damage",
+      "description": "An authorized local host can apply bounded line-of-sight radial damage."
+    },
+    {
+      "id": 77,
+      "name": "combat.projectile_impact",
+      "description": "An authorized local host can report attributable projectile impacts."
+    },
+    {
       "id": 80,
       "name": "configuration.mod",
       "description": "Typed manifest-declared mod configuration is available."
@@ -330,9 +350,29 @@
       "name": "editor.quest.extend",
       "risk": "elevated",
       "description": "Run approved pointer-free validators for declared quest phase handlers inside Chrome Editor."
+    },
+    {
+      "id": 17,
+      "name": "combat.write",
+      "risk": "elevated",
+      "description": "Request authorized local combat effects against eligible hostile infected."
     }
   ],
   "types": [
+    {
+      "name": "DlumaPlayerSkillRankResult",
+      "documentation": "The learned stock skill rank and map generation copied from the local player.",
+      "fields": [
+        {
+          "name": "rank",
+          "type": "u32"
+        },
+        {
+          "name": "map_generation",
+          "type": "u32"
+        }
+      ]
+    },
     {
       "name": "DlumaPlayerVitalsResult",
       "documentation": "One copied local-player sample: current health, computed maximum health, stock alive state, and map generation.",
@@ -1786,6 +1826,122 @@
           "type": "bool"
         }
       ]
+    },
+    {
+      "name": "DlumaDealDamageRequest",
+      "documentation": "A directional hit against an eligible hostile infected; impact_id is zero for a standalone hit.",
+      "fields": [
+        {
+          "name": "target",
+          "type": "object_handle"
+        },
+        {
+          "name": "direction",
+          "type": "vec3"
+        },
+        {
+          "name": "health_damage",
+          "type": "f32"
+        },
+        {
+          "name": "physics_damage",
+          "type": "f32"
+        },
+        {
+          "name": "impact_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "DlumaRadialDamageRequest",
+      "documentation": "A bounded radial hit; impact_id is zero for a standalone request.",
+      "fields": [
+        {
+          "name": "origin",
+          "type": "vec3"
+        },
+        {
+          "name": "radius",
+          "type": "f32"
+        },
+        {
+          "name": "health_damage",
+          "type": "f32"
+        },
+        {
+          "name": "physics_damage",
+          "type": "f32"
+        },
+        {
+          "name": "edge_health_damage",
+          "type": "f32"
+        },
+        {
+          "name": "edge_physics_damage",
+          "type": "f32"
+        },
+        {
+          "name": "knockdown_radius",
+          "type": "f32"
+        },
+        {
+          "name": "impact_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "DlumaDamageResult",
+      "documentation": "Counts of affected, blocked, failed, and uncertain targets; uncertain outcomes must not be automatically retried.",
+      "fields": [
+        {
+          "name": "affected",
+          "type": "u32"
+        },
+        {
+          "name": "blocked",
+          "type": "u32"
+        },
+        {
+          "name": "failed",
+          "type": "u32"
+        },
+        {
+          "name": "uncertain",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaProjectileImpact",
+      "documentation": "Copied attributable impact; target is zero when absent. The projectile string view is borrowed only during the callback.",
+      "fields": [
+        {
+          "name": "impact_id",
+          "type": "u64"
+        },
+        {
+          "name": "map_generation",
+          "type": "u32"
+        },
+        {
+          "name": "position",
+          "type": "vec3"
+        },
+        {
+          "name": "direction",
+          "type": "vec3"
+        },
+        {
+          "name": "target",
+          "type": "object_handle"
+        },
+        {
+          "name": "projectile",
+          "type": "string_view"
+        }
+      ]
     }
   ],
   "domains": [
@@ -2850,6 +3006,48 @@
             "player_vitals_owner_generation_and_native_failure"
           ],
           "numeric_id": 3016
+        },
+        {
+          "id": "player.get_skill_rank",
+          "ordinal": 17,
+          "status": "gated",
+          "capability": "player.skills",
+          "access": [
+            "player.read"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaNamedRequest",
+          "result": "DlumaPlayerSkillRankResult",
+          "limits": {
+            "name_bytes": 128
+          },
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "not_ready",
+            "owner_revoked",
+            "stale_handle",
+            "not_found"
+          ],
+          "documentation": "Reads the local player's learned rank for an exact stock skill ID. Zero means the known skill is unlearned. The read does not change skills or saves.",
+          "adapters": {
+            "core": "dluma_game_player_get_skill_rank",
+            "lua": "dluma.player.get_skill_rank",
+            "csharp": "IModContext.Player.GetSkillRank",
+            "c": "DlumaPlayerV1.get_skill_rank",
+            "cpp": "context.player().get_skill_rank"
+          },
+          "tests": [
+            "player_skill_rank_contract"
+          ],
+          "numeric_id": 3017
         }
       ]
     },
@@ -6018,7 +6216,131 @@
           "numeric_id": 15003
         }
       ]
+    },
+    {
+      "$schema": "../schemas/api-domain.schema.json",
+      "domain": "combat",
+      "service": {
+        "id": "dluma.combat.v1",
+        "version": 1
+      },
+      "operations": [
+        {
+          "id": "combat.deal_damage",
+          "ordinal": 1,
+          "status": "gated",
+          "capability": "combat.deal_damage",
+          "access": [
+            "combat.write"
+          ],
+          "scopes": [
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaDealDamageRequest",
+          "result": "DlumaDamageResult",
+          "limits": {},
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "scope_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "owner_revoked"
+          ],
+          "documentation": "Available only with actual authorized host authority in single-player. Eligible targets are hostile infected in line of sight. Apply health and physics in one hit per actor; never automatically retry uncertain outcomes. A zero impact_id denotes a standalone hit.",
+          "adapters": {
+            "core": "dluma_game_combat_deal_damage",
+            "lua": "dluma.combat.deal_damage",
+            "csharp": "IModContext.Combat.DealDamage",
+            "c": "DlumaCombatV1.deal_damage",
+            "cpp": "context.combat().deal_damage"
+          },
+          "tests": [
+            "api_catalog_contract"
+          ],
+          "numeric_id": 16001
+        },
+        {
+          "id": "combat.radial_damage",
+          "ordinal": 2,
+          "status": "gated",
+          "capability": "combat.radial_damage",
+          "access": [
+            "combat.write"
+          ],
+          "scopes": [
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaRadialDamageRequest",
+          "result": "DlumaDamageResult",
+          "limits": {},
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "scope_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "owner_revoked"
+          ],
+          "documentation": "Available only with actual authorized host authority in single-player. Eligible targets are hostile infected in line of sight. Apply health and physics in one hit per actor; never automatically retry uncertain outcomes. A zero impact_id denotes a standalone hit.",
+          "adapters": {
+            "core": "dluma_game_combat_radial_damage",
+            "lua": "dluma.combat.radial_damage",
+            "csharp": "IModContext.Combat.RadialDamage",
+            "c": "DlumaCombatV1.radial_damage",
+            "cpp": "context.combat().radial_damage"
+          },
+          "tests": [
+            "api_catalog_contract"
+          ],
+          "numeric_id": 16002
+        },
+        {
+          "id": "combat.on_projectile_impact",
+          "ordinal": 3,
+          "status": "gated",
+          "capability": "combat.projectile_impact",
+          "access": [
+            "combat.write"
+          ],
+          "scopes": [
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaEventSubscribeRequest",
+          "result": "DlumaTokenResult",
+          "limits": {
+            "name_bytes": 96,
+            "subscriptions_per_owner": 128
+          },
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "scope_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "owner_revoked"
+          ],
+          "documentation": "Subscribe by exact projectile name and callback ID to host-confirmed impacts in the current map. Requires actual authorized host authority in single-player. Callback payload is DlumaProjectileImpact; the projectile string view is valid only during the callback.",
+          "adapters": {
+            "core": "dluma_game_combat_on_projectile_impact",
+            "lua": "dluma.combat.on_projectile_impact",
+            "csharp": "IModContext.Combat.OnProjectileImpact",
+            "c": "DlumaCombatV1.on_projectile_impact",
+            "cpp": "context.combat().on_projectile_impact"
+          },
+          "tests": [
+            "api_catalog_contract"
+          ],
+          "numeric_id": 16003
+        }
+      ]
     }
   ],
-  "catalog_sha256": "E34A5BAF6111D7B24F9645927B66B4E4C2E577B62F0227C1B30BC83DA8564518"
+  "catalog_sha256": "E2E3CF38369A260C183247E4F443686D617D7B7789564D7634AC53F74A33FE6F"
 }

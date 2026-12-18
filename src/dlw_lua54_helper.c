@@ -42,6 +42,8 @@ typedef struct DlumaHelperCallback {
     int ref;
     uint32_t token;
     uint32_t kind;
+    uint64_t combat_token;
+    uint32_t combat_generation;
     int active;
     int native_registered;
     /* SensorArea's native edge sampler deliberately establishes a baseline
@@ -3112,6 +3114,8 @@ static int dluma_helper_world_find(lua_State* state)
     return 1;
 }
 
+#include "dlw_lua54_combat.inc"
+
 typedef struct DlumaHelperIndexCursor {
     uint64_t epoch;
     uint32_t generation;
@@ -3659,6 +3663,11 @@ static int dluma_helper_mod_off(lua_State* state)
     for (i = 0; i < DLUMA_HELPER_MAX_CALLBACKS; ++i) {
         DlumaHelperCallback* callback = &script->callbacks[i];
         if (!callback->active || callback->token != token) continue;
+        if (callback->kind == DLUMA_LUA54_EVENT_PROJECTILE_IMPACT &&
+            !combat_cancel(script, callback))
+            return dluma_helper_push_error(state, "native_unsubscribe_failed",
+                "combat subscription could not be removed", "combat.projectile_impact",
+                "combat.write", callback->key, 1);
         if (callback->native_registered) {
             DlumaLua54Error error;
             memset(&error, 0, sizeof(error));
@@ -3708,6 +3717,27 @@ static int dluma_helper_mod_off(lua_State* state)
     }
     return dluma_helper_push_error(state, "unknown_subscription",
         "subscription token is not active", "lua.runtime", NULL, NULL, 0);
+}
+
+static int dluma_helper_combat_off(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    lua_Integer token = luaL_checkinteger(state, 1);
+    unsigned int i;
+    for (i = 0; i < DLUMA_HELPER_MAX_CALLBACKS; ++i) {
+        const DlumaHelperCallback* callback = &script->callbacks[i];
+        if (callback->active && callback->kind == DLUMA_LUA54_EVENT_PROJECTILE_IMPACT &&
+            token > 0 && (uint64_t)token == callback->token)
+            break;
+    }
+    if (i == DLUMA_HELPER_MAX_CALLBACKS)
+        return dluma_helper_push_error(state, "unknown_subscription",
+            "impact subscription is not active", "combat.projectile_impact",
+            "combat.write", NULL, 0);
+    lua_settop(state, 2);
+    lua_pushvalue(state, 1);
+    lua_replace(state, 2);
+    return dluma_helper_mod_off(state);
 }
 
 static void dluma_helper_set_mod_method(
@@ -4688,6 +4718,64 @@ static int dluma_helper_player_set_appearance(lua_State* state)
         return dluma_helper_appearance_error(state, &error, result.reason, "player.appearance_write", "world.write");
     lua_newtable(state); lua_pushboolean(state, result.changed != 0); lua_setfield(state, -2, "changed");
     dluma_helper_make_readonly(state); return 1;
+}
+
+static int dluma_helper_player_get_skill_rank(lua_State* state)
+{
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    DlumaNamedRequest request = {0};
+    DlumaPlayerSkillRankResult result = {0};
+    DlumaLua54Error error = {0};
+    size_t length;
+    const char* name;
+    uint32_t generation, lifetime;
+    const char* capability = "player.skills";
+    if (lua_gettop(state) != 1 || lua_type(state, 1) != LUA_TSTRING)
+        return dluma_helper_push_error(state, "invalid_argument", "expected one stock skill ID",
+            capability, "player.read", NULL, 0);
+    name = lua_tolstring(state, 1, &length);
+    if (!length || length > 128 || strlen(name) != length)
+        return dluma_helper_push_error(state, "invalid_argument", "invalid stock skill ID",
+            capability, "player.read", NULL, 0);
+    if (!script) return dluma_helper_public_api_unavailable(state, capability, "player.read");
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_PLAYER_READ,
+            capability, "player.read")) return 2;
+    if (!script->is_player || script->is_editor)
+        return dluma_helper_push_error(state, "unsupported_capability",
+            "stock skill ranks require a supported Player build", capability, "player.read", NULL, 0);
+    if (!script->host.api_invoke)
+        return dluma_helper_public_api_unavailable(state, capability, "player.read");
+    if (!dluma_helper_has_current_map(script))
+        return dluma_helper_push_error(state, "not_ready", "stock skill ranks require an active map",
+            capability, "player.read", NULL, 1);
+    generation = script->map_generation;
+    lifetime = script->game_timer_lifetime;
+    request.struct_size = sizeof(request);
+    request.struct_version = 1U;
+    request.name.data = name;
+    request.name.size = length;
+    result.struct_size = sizeof(result);
+    result.struct_version = 1U;
+    error.struct_size = sizeof(error);
+    if (!dluma_helper_host_api_invoke(script, 3017U, &request, sizeof(request),
+            &result, sizeof(result), &error)) {
+        if (!strcmp(error.code, "stale_handle"))
+            return dluma_helper_push_error(state, "stale_map_generation", "map changed during the skill rank read",
+                capability, "player.read", NULL, 1);
+        if (!strcmp(error.code, "invalid_argument") && !error.capability[0] && !error.permission[0])
+            return dluma_helper_public_api_unavailable(state, capability, "player.read");
+        return dluma_helper_push_host_error(state, &error, "player_skill_rank_unavailable",
+            "no validated local player skill rank is available", capability, "player.read", NULL);
+    }
+    if (!dluma_helper_has_current_map(script) || result.map_generation != generation ||
+        script->map_generation != generation || script->game_timer_lifetime != lifetime)
+        return dluma_helper_push_error(state, "stale_map_generation", "map changed during the skill rank read",
+            capability, "player.read", NULL, 1);
+    if (result.struct_size != sizeof(result) || result.struct_version != 1U)
+        return dluma_helper_push_error(state, "invalid_host_result", "invalid stock skill rank result",
+            capability, "player.read", NULL, 0);
+    lua_pushinteger(state, result.rank);
+    return 1;
 }
 
 static int dluma_helper_player_vitals(lua_State* state)
@@ -6837,6 +6925,33 @@ static int dluma_helper_stdlib_plain_table(lua_State* state)
     return 1;
 }
 
+/* Keep a mod coroutine on the same thread, but never suspend a skill
+ * transaction inside its callback. A yield becomes a protected error. */
+static int dluma_helper_stdlib_call_sync(lua_State* state)
+{
+    int result = lua_pcall(state, lua_gettop(state) - 1, LUA_MULTRET, 0);
+    lua_pushboolean(state, result == LUA_OK);
+    lua_insert(state, 1);
+    return lua_gettop(state);
+}
+
+static int dluma_helper_stdlib_load_module(lua_State* state)
+{
+    static const char* const names[] = {
+        "=dluma.skills", "=dluma.project_ranks", "=dluma.secondary_slots",
+        "=dluma.ui_actions", "=dluma.owned_inventory"
+    };
+    const char* source;
+    size_t size;
+    lua_Integer index = luaL_checkinteger(state, 1);
+    if (index < 1 || index > 5 ||
+        !dluma_lua54_stdlib_module((unsigned int)index, &source, &size))
+        return luaL_error(state, "invalid standard library module");
+    if (luaL_loadbufferx(state, source, size, names[index - 1], "t") != LUA_OK)
+        return lua_error(state);
+    return 1;
+}
+
 static int dluma_helper_build_api(DlumaHelperScript* script)
 {
     lua_State* state = script->state;
@@ -6953,6 +7068,13 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     dluma_helper_set_namespace(state, root, "world");
 
     lua_newtable(state);
+    dluma_helper_set_function(state, -1, "deal_damage", script, combat_deal_damage);
+    dluma_helper_set_function(state, -1, "radial_damage", script, combat_radial_damage);
+    dluma_helper_set_function(state, -1, "on_projectile_impact", script, combat_subscribe);
+    dluma_helper_set_function(state, -1, "off", script, dluma_helper_combat_off);
+    dluma_helper_set_namespace(state, root, "combat");
+
+    lua_newtable(state);
     dluma_helper_set_function(state, -1, "inspect", script, dluma_helper_ai_inspect);
     dluma_helper_set_function(state, -1, "nearby_indexed", script, dluma_helper_ai_nearby_indexed);
     dluma_helper_set_namespace(state, root, "ai");
@@ -6987,6 +7109,7 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
         state, -1, "vehicle_state", script,
         dluma_helper_player_vehicle_state);
     dluma_helper_set_function(state, -1, "vitals", script, dluma_helper_player_vitals);
+    dluma_helper_set_function(state, -1, "get_skill_rank", script, dluma_helper_player_get_skill_rank);
     dluma_helper_set_function(state, -1, "control_forward", script, dluma_helper_player_control_forward);
     dluma_helper_set_function(state, -1, "position", script, dluma_helper_player_position);
     dluma_helper_set_function(state, -1, "list_appearances", script, dluma_helper_player_list_appearances);
@@ -7143,13 +7266,16 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
      * have been attached below. */
     lua_pushvalue(state, root);
     lua_setglobal(state, "dluma");
+    lua_gc(state, LUA_GCCOLLECT, 0);
     result = luaL_loadbufferx(state, g_dluma_lua54_stdlib_source,
                               g_dluma_lua54_stdlib_source_size,
                               "=dluma.stdlib", "t");
     if (result == LUA_OK) {
         lua_pushcfunction(state, dluma_helper_stdlib_plain_table);
+        lua_pushcfunction(state, dluma_helper_stdlib_call_sync);
+        lua_pushcfunction(state, dluma_helper_stdlib_load_module);
         dluma_helper_begin_budget(script);
-        result = dluma_helper_pcall(state, 1, 1);
+        result = dluma_helper_pcall(state, 3, 1);
         if (!dluma_helper_finish_protected(script, result, "dluma.stdlib")) return 0;
         if (!lua_istable(state, -1)) {
             dluma_helper_record_error(script, "dluma.stdlib",
@@ -7220,6 +7346,8 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     lua_pushnil(state);
     lua_setglobal(state, "dlua");
     lua_pop(state, 1);
+    /* Release initialization-only allocations before loading authored code. */
+    lua_gc(state, LUA_GCCOLLECT, 0);
     return 1;
 }
 
@@ -7630,6 +7758,11 @@ static int dluma_helper_dispatch_impl(void* handle, const DlumaLua54Event* event
         !script->alive ||
         event->kind == DLUMA_HELPER_EVENT_GAME_PAUSE_CHANGED)
         return 0;
+    if (event->kind == DLUMA_LUA54_EVENT_PROJECTILE_IMPACT) {
+        if (event->struct_size < sizeof(DlumaLua54ProjectileImpactEvent) ||
+            script->map_scope_closed) return 0;
+        return combat_dispatch(script, (const DlumaLua54ProjectileImpactEvent*)event);
+    }
     /* Named handlers added a size-versioned tail. Requiring it for existing
      * events would silently reject update/timer and lifecycle dispatch from
      * compatible callers using the original private ABI record. */
@@ -7683,6 +7816,7 @@ static int dluma_helper_dispatch_impl(void* handle, const DlumaLua54Event* event
         script->game_timer_context_observed = 1;
         script->last_update_pause = DLUMA_LUA54_UPDATE_PAUSE_UNKNOWN;
         if (!initial_announcement) {
+            combat_retire(script);
             dluma_helper_retire_game_timers(script);
             /* The helper also accepts hosts which reannounce the same numeric
              * map generation. Drain idle Lua timer handles at the same edge. */
@@ -7820,6 +7954,7 @@ static int dluma_helper_destroy_script_impl(void* handle)
     if (script->state) {
         uint32_t i;
         int removal_failed = 0;
+        combat_retire(script);
         /* Native registrations are removed in a first phase while every Lua
          * reference and callback record is still intact.  Successful removals
          * are remembered so a failed teardown can be retried safely without

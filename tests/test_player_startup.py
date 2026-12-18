@@ -1,4 +1,5 @@
 from pathlib import Path
+import shutil
 import re
 import subprocess
 
@@ -10,7 +11,7 @@ EXPORTS = ROOT / "src" / "dlw_exports.c"
 PROJECT = ROOT / "DLUMA.vcxproj"
 
 
-def test_player_startup_native_fake_harness():
+def test_player_startup_native_fake_harness(tmp_path):
     subprocess.run(
         [
             "cmd.exe",
@@ -32,6 +33,20 @@ def test_player_startup_native_fake_harness():
         cwd=ROOT,
         check=True,
     )
+
+    splash_harness = tmp_path / "player_splash_art_harness.exe"
+    shutil.copyfile(ROOT / "build/player-startup-fake" / splash_harness.name,
+                    splash_harness)
+    subprocess.run([splash_harness, "absent"], check=True)
+    splash = tmp_path / "dluma_runtime/player/startup.png"
+    splash.parent.mkdir(parents=True)
+    splash.write_bytes(b"not a PNG" * 4)
+    subprocess.run([splash_harness, "invalid"], check=True)
+    splash.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+                       b"\x7f\xff\xff\xff" + bytes(13))
+    subprocess.run([splash_harness, "oversized"], check=True)
+    shutil.copyfile(ROOT / "assets/splash/splash_player.png", splash)
+    subprocess.run([splash_harness, "loaded"], check=True)
 
 
 def test_startup_is_player_only_and_uses_exact_profiles_and_imports():

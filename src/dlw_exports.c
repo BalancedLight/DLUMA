@@ -6,6 +6,7 @@ extern "C" {
 #include "dlw_asset_mod_native.h"
 #include "dlw_custom_main_menu.h"
 #include "dlw_custom_main_menu_runtime.h"
+#include "dlw_frontend_policy.h"
 #include "dlw_log.h"
 #include "dlw_lua_discovery_internal.h"
 #include "dlw_new_mod_ticker.h"
@@ -611,6 +612,25 @@ static void* dluma_player_initialize(void)
      * native identity and cold-bootstrap review gates are qualified. */
     (void)dluma_player_infection_callbacks_prepare_cold((uintptr_t)g_original_game_dll);
     dluma_native_mods_pre_game_init(g_original_game_dll);
+    /* Native approval has now been checked. The original initializer has
+     * not yet registered the menu. Keep the configured theme for next boot. */
+    if (pack_mounted && !editor_playtest && dluma_frontend_use_stock()) {
+        if (!dluma_custom_main_menu_static_background_acquire(g_original_game_dll))
+            dluma_log_line("WARN", "Static Player menu background unavailable.");
+        else if (dluma_custom_main_menu_static_background_active())
+            dluma::fixes::PrepareStaticSessionExit(
+                dluma::fixes::RuntimeContext(g_original_game_dll));
+        if (dluma_frontend_silence_music() &&
+            !dluma_custom_main_menu_silence_acquire(g_original_game_dll))
+            dluma_log_line("WARN", "Frontend music start gate unavailable.");
+        if (dluma_custom_main_menu_selected_ready())
+            dluma_custom_main_menu_disable_for_process("native_stock_menu_request");
+        if (!dluma_custom_main_menu_selected_ready()) {
+            dluma_ui_restore_main_menu_redirect();
+            if (!dluma_ui_prepare_main_menu_redirect())
+                dluma_log_line("WARN", "Could not select the standard Player menu.");
+        }
+    }
     dluma_log_pair("INFO", "native_mod_chain_phase", "pre_game_complete");
     manager = g_original_initialize();
     dluma_atomic_increment(&g_original_initialize_count);

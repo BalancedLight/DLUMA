@@ -57,6 +57,11 @@
       "description": "A local-player appearance can be selected."
     },
     {
+      "id": 26,
+      "name": "player.skills",
+      "description": "Learned stock skill ranks can be read for the local player."
+    },
+    {
       "id": 30,
       "name": "events.sensor",
       "description": "Named sensor state and edge events are available."
@@ -205,6 +210,21 @@
       "id": 56,
       "name": "audio.music_sequence",
       "description": "DLUMA sequences and one-shots over owner-bound companion cues are available."
+    },
+    {
+      "id": 75,
+      "name": "combat.deal_damage",
+      "description": "An authorized local host can apply one directional health and physics hit."
+    },
+    {
+      "id": 76,
+      "name": "combat.radial_damage",
+      "description": "An authorized local host can apply bounded line-of-sight radial damage."
+    },
+    {
+      "id": 77,
+      "name": "combat.projectile_impact",
+      "description": "An authorized local host can report attributable projectile impacts."
     }
   ]
 }

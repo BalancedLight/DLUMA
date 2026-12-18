@@ -354,6 +354,7 @@ static uint32_t dluma_lua_runtime_permission_bit(const char* start, unsigned int
     DLUMA_PERMISSION_TOKEN("ui.overlay", DLUMA_LUA54_PERMISSION_UI_OVERLAY);
     DLUMA_PERMISSION_TOKEN("audio.play", DLUMA_LUA54_PERMISSION_AUDIO_PLAY);
     DLUMA_PERMISSION_TOKEN("world.write", DLUMA_LUA54_PERMISSION_WORLD_WRITE);
+    DLUMA_PERMISSION_TOKEN("combat.write", DLUMA_LUA54_PERMISSION_COMBAT_WRITE);
     DLUMA_PERMISSION_TOKEN("world.transform", DLUMA_LUA54_PERMISSION_WORLD_TRANSFORM);
     DLUMA_PERMISSION_TOKEN("player.write", DLUMA_LUA54_PERMISSION_PLAYER_WRITE);
     DLUMA_PERMISSION_TOKEN("model.write", DLUMA_LUA54_PERMISSION_MODEL_WRITE);
@@ -407,6 +408,7 @@ static uint32_t dluma_lua_runtime_requested_permissions(const char* text)
     X(DLUMA_LOCAL_LUA_POLICY_UI_OVERLAY, DLUMA_LUA54_PERMISSION_UI_OVERLAY) \
     X(DLUMA_LOCAL_LUA_POLICY_AUDIO_PLAY, DLUMA_LUA54_PERMISSION_AUDIO_PLAY) \
     X(DLUMA_LOCAL_LUA_POLICY_WORLD_WRITE, DLUMA_LUA54_PERMISSION_WORLD_WRITE) \
+    X(DLUMA_LOCAL_LUA_POLICY_COMBAT_WRITE, DLUMA_LUA54_PERMISSION_COMBAT_WRITE) \
     X(DLUMA_LOCAL_LUA_POLICY_QUEST_WRITE, DLUMA_LUA54_PERMISSION_QUEST_WRITE) \
     X(DLUMA_LOCAL_LUA_POLICY_EVENTS_ENEMY_KILLED, DLUMA_LUA54_PERMISSION_EVENTS_ENEMY_KILLED) \
     X(DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_HANDLE, DLUMA_LUA54_PERMISSION_QUEST_PHASE_HANDLE) \
@@ -2368,7 +2370,12 @@ static int dluma_lua_runtime_dispatch_helper_event(
         !slot->helper_script ||
         !g_dluma_lua_runtime.api.dispatch)
         return 0;
-    event->struct_size = sizeof(*event);
+    if (event->kind == DLUMA_LUA54_EVENT_PROJECTILE_IMPACT) {
+        if (event->struct_size != sizeof(DlumaLua54ProjectileImpactEvent))
+            return 0;
+    } else {
+        event->struct_size = sizeof(*event);
+    }
     event->map_generation =
         g_dluma_lua_runtime.map_generation;
     event->project =
@@ -2392,6 +2399,48 @@ static int dluma_lua_runtime_dispatch_helper_event(
             dluma_log_pair("ERROR", "lua_state_last_error", slot->status.last_error);
     }
     return callback_count > 0 ? callback_count : 0;
+}
+
+int dluma_lua_runtime_projectile_impact(
+    DlumaModOwner* owner, uint64_t callback_id, uint64_t token,
+    const DlumaProjectileImpact* impact)
+{
+    unsigned int i;
+    DlumaLuaRuntimeSlot* slot = 0;
+    DlumaModPackageSnapshot current;
+    DlumaLua54ProjectileImpactEvent event;
+    if (!owner || !impact || !callback_id || callback_id > UINT32_MAX || !token ||
+        impact->struct_size < sizeof(*impact) ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine))
+        return 0;
+    for (i = 0; i < DLUMA_LUA_RUNTIME_MAX_STATES; ++i) {
+        if (&g_dluma_lua_runtime.slots[i].api_owner == owner) {
+            slot = &g_dluma_lua_runtime.slots[i];
+            break;
+        }
+    }
+    if (!slot || !slot->occupied || slot->teardown_pending || !slot->helper_script ||
+        !slot->owner_id || slot->owner_id != owner->owner_id ||
+        owner->state != DLUMA_MOD_OWNER_ACTIVE ||
+        owner->game_thread_id != GetCurrentThreadId() ||
+        slot->metadata.scope == DLUMA_LUA_SCOPE_GLOBAL ||
+        owner->map_generation != g_dluma_lua_runtime.map_generation ||
+        owner->map_generation != impact->map_generation ||
+        !(slot->approved_permissions & DLUMA_LUA54_PERMISSION_COMBAT_WRITE) ||
+        !dluma_mod_owner_has_access(owner, DLUMA_ACCESS_COMBAT_WRITE))
+        return 0;
+    memset(&current, 0, sizeof(current));
+    current.struct_size = sizeof(current);
+    if (dluma_mod_package_revalidate(&slot->api_package, &current) != DLUMA_STATUS_OK ||
+        !dluma_mod_manifest_has_access(&current.manifest, DLUMA_ACCESS_COMBAT_WRITE))
+        return 0;
+    memset(&event, 0, sizeof(event));
+    event.base.struct_size = sizeof(event);
+    event.base.kind = DLUMA_LUA54_EVENT_PROJECTILE_IMPACT;
+    event.callback_id = callback_id;
+    event.token = token;
+    event.impact = impact;
+    return dluma_lua_runtime_dispatch_helper_event(slot, &event.base) > 0;
 }
 
 static int dluma_lua_runtime_dispatch_slot(
@@ -3341,6 +3390,8 @@ static int dluma_lua_runtime_initialize_api(
     DlumaModConfigIdentity config_identity;
     DlumaLuaConfigSchema* local_schema = NULL;
     DlumaStatus host_status;
+    uint32_t allowed_access[DLUMA_MOD_MANIFEST_MAX_ACCESS];
+    unsigned int access_count = 0;
     if (!slot || !metadata) return 0;
     memset(&definition, 0, sizeof(definition));
     definition.struct_size = (uint32_t)sizeof(definition);
@@ -3354,8 +3405,15 @@ static int dluma_lua_runtime_initialize_api(
     definition.stable_id.data = metadata->id;
     definition.stable_id.size =
         (uint64_t)strlen(metadata->id);
-    definition.access_ids = metadata->access_ids;
-    definition.access_count = metadata->access_count;
+    for (unsigned int i = 0; i < metadata->access_count; ++i) {
+        if (metadata->access_ids[i] == DLUMA_ACCESS_COMBAT_WRITE &&
+            (metadata->scope == DLUMA_SCOPE_GLOBAL ||
+             !(g_dluma.config.lua_local_permission_policy & DLUMA_LOCAL_LUA_POLICY_COMBAT_WRITE)))
+            continue;
+        allowed_access[access_count++] = metadata->access_ids[i];
+    }
+    definition.access_ids = allowed_access;
+    definition.access_count = access_count;
     definition.max_handles = 256U;
     definition.max_subscriptions =
         g_dluma.config.lua_max_callbacks;
@@ -4764,6 +4822,11 @@ static void dluma_lua_runtime_dispatch_keys(void)
         int edge = dluma_key_edge(&g_dluma_lua_runtime.key_edges[key], down, allowed);
         char name[16];
         if (!edge) continue;
+#if defined(DLUMA_PRIVATE_SKILLS_ACTION_PROBE) && DLUMA_PRIVATE_SKILLS_ACTION_PROBE
+        if (key == VK_F8 && edge > 0 && g_dluma_lua_runtime.map_generation)
+            dluma_ui_probe_skills_action(g_dluma_lua_runtime.current_map,
+                g_dluma_lua_runtime.current_project_root);
+#endif
         dluma_u64_to_text(key, name, DLUMA_ARRAY_COUNT(name));
         for (i = 0; i < DLUMA_LUA_RUNTIME_MAX_STATES; ++i) {
             DlumaLuaRuntimeSlot *slot = &g_dluma_lua_runtime.slots[i];
@@ -4890,6 +4953,10 @@ void dluma_lua_runtime_game_thread_pump(void)
     }
     dluma_lua_runtime_dispatch_config_events();
     dluma_lua_runtime_dispatch_queued_events();
+#if defined(DLUMA_PRIVATE_SKILLS_ACTION_PROBE) && DLUMA_PRIVATE_SKILLS_ACTION_PROBE
+    dluma_ui_tick_private_skills_page(g_dluma_lua_runtime.current_map,
+        g_dluma_lua_runtime.current_project_root, g_dluma_lua_runtime.map_generation);
+#endif
     dluma_lua_runtime_dispatch_keys();
     /* One copied exact-build observation for all Lua owners. */
     pause_sample = dluma_lua_runtime_sample_game_pause();

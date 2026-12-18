@@ -296,6 +296,8 @@ def validate_manifest(mod_dir: Path) -> tuple[dict[str, Any], bytes]:
             or item not in known_access
         ):
             raise PackageError(f"unknown access declaration: {item!r}")
+    if scope == "global" and "combat.write" in access:
+        raise PackageError("combat.write is available only to project or map mods")
 
     hosts = manifest.get("hosts", ["player"])
     if (

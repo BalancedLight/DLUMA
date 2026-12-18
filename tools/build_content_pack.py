@@ -20,13 +20,16 @@ from validate_localization import SUPPORTED as LOCALE_CODES, validate as validat
 from generate_nightly_popup import validate as validate_nightly_popup
 
 SOURCES = (
+    (ROOT / 'PakAssets/Loading/QuietLoading.scr', 'data/locale/dluma_quiet_loading.scr'),
     (ROOT / 'PakAssets/Audio/DLUMAMusicPhases.def', 'data/dlumamusicphases.def'),
     (ROOT / 'PakAssets/Animations/dluma_thriller_ee.rpack', 'Anims/dluma_thriller_ee.rpack'),
     (ROOT / 'PakAssets/Animations/dluma_menu_animations.scr', 'data/characters/animations/animscripts/dluma_menu_animations.scr'),
     (ROOT / 'PakAssets/XUI/DLUMA_Main_PC_workshop.xui', 'data/menu/scr/DLM_Main_PC_workshop.xui'),
+    (ROOT / 'PakAssets/XUI/DLUMA_Main_PC_workshop.xui', 'data/menu/scr/DLM_Dusk_PC_workshop.xui'),
     (ROOT / 'PakAssets/XUI/DLUMA_MenuExtras.xui', 'data/menu/scr/MenuExtras.xui'),
     (ROOT / 'PakAssets/XUI/MenuDLUMAMods.xui', 'data/menu/scr/MenuDLUMAMods.xui'),
     (ROOT / 'PakAssets/XUI/DLUMA_SurfaceCanvas.xui', 'data/menu/scr/DLUMA_SurfaceCanvas.xui'),
+    (ROOT / 'PakAssets/XUI/DLUMA_NightHint.xui', 'data/menu/scr/DLUMA_NightHint.xui'),
     (ROOT / 'PakAssets/XUI/MenuDLUMALogs.xui', 'data/menu/scr/MenuDLUMALogs.xui'),
     (ROOT / 'PakAssets/XUI/MenuDLUMAModDetails.xui', 'data/menu/scr/MenuDLUMAModDetails.xui'),
     (ROOT / 'PakAssets/XUI/MenuDLUMAModConfig.xui', 'data/menu/scr/MenuDLUMAModConfig.xui'),
@@ -56,11 +59,51 @@ def packed_source_bytes(source: Path, entry_name: str) -> bytes:
     Transcode only locale SCR entries at the deterministic PAK boundary.
     """
     normalized_entry = entry_name.replace('\\', '/')
-    if normalized_entry.startswith('data/locale/') and normalized_entry.endswith('/loader_texts_all.scr'):
+    if normalized_entry == 'data/menu/scr/DLM_Dusk_PC_workshop.xui':
+        return dusk_main_menu_bytes(source)
+    if normalized_entry == 'data/locale/dluma_quiet_loading.scr' or (
+            normalized_entry.startswith('data/locale/') and normalized_entry.endswith('/loader_texts_all.scr')):
         text = source.read_text(encoding='utf-8-sig')
         text = text.replace('\r\n', '\n').replace('\r', '\n')
         return ('\ufeff' + text.replace('\n', '\r\n')).encode('utf-16le')
     return source.read_bytes()
+
+
+def dusk_main_menu_bytes(source: Path) -> bytes:
+    """Derive the static Player menu while retaining its stock controls."""
+    text = source.read_text(encoding='utf-8')
+    template = '''        <MyImage>
+            <Properties>
+                <Id>I_DLMainMenu_template</Id>
+                <Width>1280.000000</Width>
+                <Height>720.000000</Height>
+                <DesignTime>true</DesignTime>
+                <ImagePath>DLMainMenu_template</ImagePath>
+            </Properties>
+        </MyImage>'''
+    background = '''        <MyImage>
+            <Properties>
+                <Id>I_DLMainMenu_template</Id>
+                <Width>1280.000000</Width>
+                <Height>720.000000</Height>
+                <ImagePath>menu_bg</ImagePath>
+            </Properties>
+        </MyImage>'''
+    ticker = '''                <Id>newsfeed</Id>
+                <Width>1280.000000</Width>
+                <Height>32.000000</Height>'''
+    hidden_ticker = '''                <Id>newsfeed</Id>
+                <Width>1280.000000</Width>
+                <Height>0.000000</Height>
+                <Show>false</Show>'''
+    if text.count(template) != 1 or text.count(ticker) != 1:
+        raise ValueError('main menu no longer matches the static-menu source')
+    result = text.replace(template, background, 1).replace(ticker, hidden_ticker, 1)
+    try:
+        ET.fromstring(result)
+    except ET.ParseError as exc:
+        raise ValueError(f'derived static menu is not valid XML: {exc}') from exc
+    return result.encode('utf-8')
 
 
 def validate_quest_binding_preflight(

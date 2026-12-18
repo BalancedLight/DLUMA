@@ -4,6 +4,8 @@
 
 extern "C" {
 #include "../../dlw_common.h"
+#include "../../dlw_frontend_policy.h"
+#include "../../dlw_custom_main_menu_runtime.h"
 
 __declspec(dllimport) DWORD WINAPI GetCurrentThreadId(void);
 __declspec(dllimport) BOOL WINAPI IsProcessorFeaturePresent(DWORD);
@@ -122,6 +124,8 @@ std::array<AtomicTailSite, 3> g_sites = {{{
 bool g_initialized;
 bool g_enabled;
 bool g_patch_owned;
+bool g_static_only;
+bool g_terminal_scope;
 std::uintptr_t g_gamedll_base;
 PVOID g_unaligned_handler;
 volatile LONG g_pending_scope = 0;
@@ -132,7 +136,8 @@ FixStatus g_status = {kFixId, kFixDisplayName, FixState::UnsupportedBuild, 0,
 
 FixStatus MakeStatus(FixState state, std::uintptr_t address = 0,
                      bool owned = false) noexcept {
-    g_status = {kFixId, kFixDisplayName, state, address, kPrimaryFaultRva, owned};
+    g_status = {kFixId, kFixDisplayName, state, address,
+        g_static_only ? g_sites.back().patch_rva : kPrimaryFaultRva, owned};
     return g_status;
 }
 
@@ -313,7 +318,7 @@ void LogSuppressionCounts() noexcept {
 
 bool BeginVerifiedCustomCampaignFinishedTeardown(int destroy_mode,
     bool project_complete, const char* map, const char* project) noexcept {
-    if (!g_initialized || !g_enabled || destroy_mode != kDestroyActiveLevelCampaignFinished ||
+    if (g_static_only || !g_initialized || !g_enabled || destroy_mode != kDestroyActiveLevelCampaignFinished ||
         !project_complete || !map || !map[0] || !project || !project[0]) return false;
     if (project[0] == '<' || dluma_atomic_compare_exchange(
             &g_dluma_campaign_credits_exit_guard_active, 0, 0) != 0) {
@@ -379,8 +384,50 @@ void EndVerifiedCustomCampaignFinishedSessionDestroy(bool armed) noexcept {
     LogSuppressionCounts();
 }
 
+static int EnterOwnedStaticExit(unsigned int generation, const void* level)
+{
+    if (!g_initialized || !g_enabled || !g_patch_owned ||
+        !dluma_custom_main_menu_static_background_active() ||
+        !dluma_frontend_exit_level_matches(generation, level) ||
+        dluma_atomic_compare_exchange(&g_pending_scope, 0, 0) != 0 ||
+        dluma_atomic_compare_exchange(&g_dluma_campaign_credits_exit_guard_active, -1, 0) != 0)
+        return 0;
+    if (!dluma_frontend_exit_level_matches(generation, level) ||
+        dluma_atomic_compare_exchange(&g_pending_scope, 0, 0) != 0) {
+        dluma_atomic_exchange(&g_dluma_campaign_credits_exit_guard_active, 0);
+        return 0;
+    }
+    dluma_atomic_exchange(&g_dluma_campaign_credits_exit_guard_thread_id,
+                          static_cast<LONG>(GetCurrentThreadId()));
+    dluma_atomic_exchange(&g_dluma_campaign_credits_exit_guard_active, 1);
+    dluma_log_u64("FIX", "static_session_exit_guard_generation", generation);
+    return 1;
+}
+
+extern "C" int dluma_static_session_exit_begin(unsigned int state,
+    unsigned int generation, const void* level)
+{
+    if (state != 5U) return 0;
+    return EnterOwnedStaticExit(generation,level);
+}
+
+extern "C" void dluma_static_session_final_exit(unsigned int generation, const void* level)
+{
+    if (g_static_only && EnterOwnedStaticExit(generation,level)) {
+        g_terminal_scope=true;
+        dluma_log_line("FIX","Static session cleanup retained on the closing window thread.");
+    }
+}
+
+extern "C" void dluma_static_session_exit_end(int armed)
+{
+    EndVerifiedCustomCampaignFinishedSessionDestroy(armed != 0);
+}
+
 FixStatus Initialize(const RuntimeContext& context, bool enabled,
-                     bool ownership_tracking_enabled) {
+                     bool ownership_tracking_enabled, bool static_session_only) {
+    g_static_only = static_session_only;
+    g_terminal_scope = false;
     g_enabled = false; g_initialized = false; g_patch_owned = false;
     g_gamedll_base = 0; g_unaligned_handler = nullptr;
     for (auto& site : g_sites) site.owned = false;
@@ -397,7 +444,7 @@ FixStatus Initialize(const RuntimeContext& context, bool enabled,
     g_dluma_campaign_credits_exit_guard_resume_1074c13 = 0;
     g_dluma_campaign_credits_exit_guard_resume_1078a40 = 0;
     if (!enabled) return MakeStatus(FixState::Disabled);
-    if (!ownership_tracking_enabled) {
+    if (!ownership_tracking_enabled && !g_static_only) {
         dluma_log_pair("FIX", "custom_campaign_credits_exit_guard", "disabled; CustomMapAssetIsolation ownership evidence is off");
         return MakeStatus(FixState::Disabled);
     }
@@ -420,6 +467,8 @@ FixStatus Initialize(const RuntimeContext& context, bool enabled,
     g_dluma_campaign_credits_exit_guard_resume_1078a40 = context.gamedll_base + 0x01078A57U;
     const auto original = OriginalPatchBytes();
     for (auto& site : g_sites) {
+        /* Ordinary static-menu exit was observed at the 1078A40 site only. */
+        if (g_static_only && &site != &g_sites.back()) continue;
         const std::uintptr_t target = g_gamedll_base + site.patch_rva;
         const auto route = BuildAbsoluteTailJump(site.stub);
         if (ReadExact(target, route.data(), route.size()) ||
@@ -433,18 +482,27 @@ FixStatus Initialize(const RuntimeContext& context, bool enabled,
         }
         site.owned = true;
     }
-    g_unaligned_handler = AddVectoredExceptionHandler(1, &GuardUnalignedFault);
-    if (!g_unaligned_handler) {
+    if (!g_static_only)
+        g_unaligned_handler = AddVectoredExceptionHandler(1, &GuardUnalignedFault);
+    if (!g_static_only && !g_unaligned_handler) {
         if (!RestoreOwnedRoutes()) PinLoaderForProcessExit();
         g_gamedll_base = 0;
         return MakeStatus(FixState::ApplyFailed, context.gamedll_base + kUnalignedFaultRva, false);
     }
     g_patch_owned = true; g_enabled = true; g_initialized = true;
-    dluma_log_pair("FIX", "custom_campaign_credits_exit_guard", "validated DevTools animation-cleanup family installed");
-    return MakeStatus(FixState::Applied, context.gamedll_base + kPrimaryFaultRva, true);
+    dluma_log_pair("FIX", "custom_campaign_credits_exit_guard", g_static_only ?
+        "static session exit protection installed" : "validated DevTools animation-cleanup family installed");
+    return MakeStatus(FixState::Applied, context.gamedll_base +
+        (g_static_only ? g_sites.back().patch_rva : kPrimaryFaultRva), true);
 }
 
 FixStatus Shutdown() {
+    if (g_terminal_scope &&
+        dluma_atomic_compare_exchange(&g_dluma_campaign_credits_exit_guard_thread_id,0,0)
+            == static_cast<LONG>(GetCurrentThreadId())) {
+        g_terminal_scope=false;
+        EndVerifiedCustomCampaignFinishedSessionDestroy(true);
+    }
     g_enabled = false; g_initialized = false;
     ClearPendingScope();
     if (!g_patch_owned) return g_status;

@@ -11,7 +11,7 @@ RUNTIME = (ROOT / "src/dlw_lua_runtime.c").read_text(encoding="utf-8")
 HEADER = (ROOT / "src/dlw_native_gameplay.h").read_text(encoding="utf-8")
 HARNESS = (ROOT / "tests/native_gameplay_fake_harness.c").read_text(encoding="utf-8")
 
-EXPECTED_FAKE_CASES = 67
+EXPECTED_FAKE_CASES = 77
 
 
 def test_01_fake_backend_executes_all_named_adapter_cases():
@@ -31,6 +31,8 @@ def test_01_fake_backend_executes_all_named_adapter_cases():
         timeout=30,
     )
     assert completed.stdout.count("[PASS]") == EXPECTED_FAKE_CASES
+    assert "[PASS] quiet_actor_unnamed_late_and_restore" in completed.stdout
+    assert "[PASS] quiet_actor_indexed_subclass" in completed.stdout
     assert (
         f"native gameplay fake-backend cases passed: {EXPECTED_FAKE_CASES}"
         in completed.stdout
@@ -523,6 +525,13 @@ def test_21_player_read_is_advertised_without_broad_native_player_access():
         RUNTIME.index("static uint32_t dluma_lua_runtime_capabilities_for_script") :
         RUNTIME.index("static int dluma_lua_runtime_create_slot")
     ]
-    assert "DLUMA_LUA54_CAP_PLAYER_READ" in capability_block
-    assert "DLUMA_LUA54_PERMISSION_PLAYER_READ" in capability_block
-    assert "player" not in NATIVE.lower()
+    assert ("if (permissions & DLUMA_LUA54_PERMISSION_PLAYER_READ)\n"
+            "        capabilities |= DLUMA_LUA54_CAP_PLAYER_READ;") in capability_block
+    assert "DLUMA_LUA54_CAP_PLAYER_READ" not in NATIVE
+    # The private actor borrow and the copied public position have different
+    # lifetimes. Only a fresh result from the current frame may escape.
+    reader = (ROOT / "src/game/dlw_player_vector_read.h").read_text(encoding="utf-8")
+    assert "dluma_player_vector_read_detailed(&backend, generation," in NATIVE
+    for check in ("after.player != before.player", "after.level != before.level",
+                  "after.token != before.token", "after.gamedll != before.gamedll"):
+        assert reader.index(check) < reader.index("*output = value")

@@ -19,7 +19,8 @@ def test_media_service_fake_harness() -> None:
         text=True,
         timeout=90,
     )
-    assert completed.stdout.count("[PASS]") == 11
+    assert completed.stdout.count("[PASS]") == 12
+    assert "[PASS] positional companion routing, ownership, seek and hard stop" in completed.stdout
     assert "[PASS] music sequence API, contention, interruption, and owner drain" in completed.stdout
 
 

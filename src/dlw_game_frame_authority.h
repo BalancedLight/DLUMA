@@ -32,7 +32,8 @@ typedef enum DlumaGameFrameAuthorityProof {
     DLUMA_GAME_FRAME_AUTHORITY_PROOF_SUBSEQUENT_ROUTE_CONFIRMATION = 1U << 11,
     DLUMA_GAME_FRAME_AUTHORITY_PROOF_VALIDATED_PLAYTEST_HANDOFF = 1U << 12,
     DLUMA_GAME_FRAME_AUTHORITY_PROOF_STANDALONE_START_INTENT = 1U << 13,
-    DLUMA_GAME_FRAME_AUTHORITY_PROOF_STANDALONE_SESSION_PLAYER = 1U << 14
+    DLUMA_GAME_FRAME_AUTHORITY_PROOF_STANDALONE_SESSION_PLAYER = 1U << 14,
+    DLUMA_GAME_FRAME_AUTHORITY_PROOF_OWNED_STATIC_SESSION = 1U << 15
 } DlumaGameFrameAuthorityProof;
 
 #define DLUMA_GAME_FRAME_AUTHORITY_STATIC_PROOF                         \
@@ -234,6 +235,8 @@ typedef struct DlumaGameFrameAuthorityState {
     volatile LONG game_frame_playtest_handoff_latched;
     volatile LONG game_frame_standalone_start_configured;
     volatile LONG game_frame_standalone_start_latched;
+    volatile LONG game_frame_owned_static_session_enabled;
+    volatile LONG game_frame_owned_static_session_latched;
     ULONGLONG standalone_confirmed_callbacks;
     char expected_standalone_level_name[
         DLUMA_GAME_FRAME_AUTHORITY_LEVEL_NAME_CAPACITY];
@@ -301,6 +304,11 @@ int dluma_game_frame_authority_configure_validated_playtest_handoff(
 /* Configure only after validating an explicit physical AutoStart request. */
 int dluma_game_frame_authority_configure_standalone_start(
     DlumaGameFrameAuthorityState* state, const char* expected_level_name);
+
+/* Enable only while an approved owner holds the verified static background.
+ * A live session still needs matching pre/post player and level observations. */
+void dluma_game_frame_authority_set_owned_static_session(
+    DlumaGameFrameAuthorityState* state, int enabled);
 
 int dluma_game_frame_authority_identity_latched(
     const DlumaGameFrameAuthorityState* state);

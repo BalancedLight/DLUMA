@@ -2,6 +2,7 @@
 
 #include "dlw_custom_main_menu.h"
 #include "dlw_custom_main_menu_music.h"
+#include "dlw_frontend_policy.h"
 #include "dlw_asset_mod_runtime.h"
 #include "dlw_custom_main_menu_runtime_core.h"
 #include "dlw_frontend_level.h"
@@ -14,6 +15,7 @@
 #include <intrin.h>
 
 #pragma intrinsic(_InterlockedCompareExchange128)
+#pragma intrinsic(_InterlockedCompareExchange8)
 
 #define DLUMA_CMM_LOAD_RVA 0x007547D0UL
 #define DLUMA_CMM_UNLOAD_RVA 0x00754A70UL
@@ -683,6 +685,77 @@ static int dluma_cmm_bytes(
            dluma_cmm_executable(address, size) &&
            dluma_is_readable(address, size) &&
            memcmp(address, expected, size) == 0;
+}
+
+/* Use Player's stock DisableMenu3dBackground switch. Clearing the flag leaves UI startup
+ * in place while LoadBackgroundLevel takes its ordinary empty-background path. */
+static PVOID volatile g_dluma_static_background_flag;
+static int g_dluma_static_background_changed;
+
+/* A static frontend has no outgoing LevelDI. Publish the validated option
+ * only for the lifetime of the approved frontend policy. */
+int dluma_custom_main_menu_static_background_active(void)
+{
+    volatile char *flag = (volatile char *)dluma_atomic_pointer_load(
+        &g_dluma_static_background_flag);
+    if (!flag || g_dluma.stop_requested || !dluma_frontend_use_stock()) return 0;
+    __try {
+        return *flag == 0 &&
+            dluma_atomic_pointer_load(&g_dluma_static_background_flag) == (const void *)flag;
+    } __except (1) { return 0; }
+}
+
+int dluma_custom_main_menu_static_background_acquire(HMODULE gamedll)
+{
+    static const BYTE reader[] = {
+        0x38,0x05,0x5e,0x60,0x54,0x01,0x0f,0x84,0x35,0x02,0x00,0x00
+    };
+    static const BYTE writer[] = {
+        0x40,0x88,0x35,0xd5,0xf3,0x8c,0x01,0xb0,0x01
+    };
+    BYTE *base = (BYTE *)gamedll;
+    WCHAR path[DLUMA_MAX_WPATH];
+    char digest[DLUMA_SHA256_HEX_CAPACITY];
+    DWORD timestamp, image_size;
+    volatile char *flag;
+    char previous;
+    if (dluma_atomic_pointer_load(&g_dluma_static_background_flag))
+        return dluma_custom_main_menu_static_background_active();
+    if (!dluma_cmm_get_pe_identity(gamedll, &timestamp, &image_size) ||
+        timestamp != 0x623397AAUL || image_size != 0x02082000UL ||
+        !dluma_get_module_path_checked(gamedll, path, DLUMA_ARRAY_COUNT(path)) ||
+        !dluma_sha256_file_hex(path, 64ULL * 1024ULL * 1024ULL, digest) ||
+        dluma_stricmp(digest, DLUMA_CMM_SUPPORTED_GAMEDLL_SHA256) ||
+        !dluma_cmm_bytes(base + 0x0075481EUL, reader, sizeof(reader)) ||
+        !dluma_cmm_bytes(base + 0x003CB4A6UL, writer, sizeof(writer)))
+        return 0;
+    flag = (volatile char *)(base + 0x01C9A882UL);
+    if (!dluma_cmm_writable((const void *)flag, sizeof(*flag))) return 0;
+    previous = _InterlockedCompareExchange8(flag, 0, 1);
+    if (previous != 0 && previous != 1) return 0;
+    g_dluma_static_background_changed = previous == 1;
+    dluma_atomic_pointer_exchange(&g_dluma_static_background_flag, (void *)flag);
+    dluma_log_pair("INFO", "static_menu_background",
+        previous ? "stock_3d_disabled" : "already_static");
+    return 1;
+}
+
+static int dluma_cmm_static_background_release(void)
+{
+    volatile char *flag = (volatile char *)dluma_atomic_pointer_load(&g_dluma_static_background_flag);
+    if (!flag) return 1;
+    if (!g_dluma_static_background_changed) {
+        dluma_atomic_pointer_exchange(&g_dluma_static_background_flag, 0);
+        return 1;
+    }
+    if (!dluma_cmm_writable((const void *)flag, sizeof(*flag))) return 0;
+    if (_InterlockedCompareExchange8(flag, 1, 0) != 0) {
+        dluma_log_pair("WARN", "static_menu_background", "ownership_changed");
+        return 0;
+    }
+    dluma_atomic_pointer_exchange(&g_dluma_static_background_flag, 0);
+    g_dluma_static_background_changed = 0;
+    return 1;
 }
 
 static int dluma_cmm_type_descriptor(
@@ -2221,6 +2294,180 @@ static int dluma_cmm_prepare_music_assign_relay(
     return 1;
 }
 
+/* Gate the PlayWave2D call in Player's menu-music start routine while retaining its scheduler
+ * and screen bookkeeping. */
+typedef int (__fastcall *DlumaCmmMenuWaveFn)(
+    void *, const DlumaCmmTtlString *, unsigned char, float, float,
+    unsigned int, float, int, unsigned int, unsigned char);
+typedef struct DlumaCmmSilenceHook {
+    BYTE *block;
+    void *relay;
+    DlumaCmmMenuWaveFn original;
+    BYTE before[16], after[16];
+    DWORD protection;
+    volatile LONG active;
+    unsigned char installed;
+    unsigned char protection_pending;
+    unsigned char drain_pending;
+} DlumaCmmSilenceHook;
+static DlumaCmmSilenceHook g_dluma_cmm_silence;
+
+static int __fastcall dluma_cmm_silence_wave(
+    void *owner, const DlumaCmmTtlString *name, unsigned char loop,
+    float fade_in, float fade_out, unsigned int group, float start_seconds,
+    int start_sample, unsigned int routing, unsigned char routing_flag)
+{
+    int result = 0;
+    DlumaCmmMenuWaveFn original;
+    dluma_atomic_increment(&g_dluma_cmm_silence.active);
+    original = g_dluma_cmm_silence.original;
+    if (!dluma_frontend_silence_music() && original)
+        result = original(owner, name, loop, fade_in, fade_out, group,
+                          start_seconds, start_sample, routing, routing_flag);
+    dluma_atomic_decrement(&g_dluma_cmm_silence.active);
+    return result;
+}
+
+static int dluma_cmm_silence_exchange(
+    const BYTE expected[16], const BYTE desired[16], DWORD requested_protection,
+    DWORD *previous_protection, int *did_exchange)
+{
+    __declspec(align(16)) LONGLONG compare[2], replacement[2];
+    DWORD old_protect, ignored;
+    int exchanged, flushed, restored;
+    BYTE *block = g_dluma_cmm_silence.block;
+    if (did_exchange) *did_exchange = 0;
+    if (!block || ((ULONG_PTR)block & 15U) ||
+        !VirtualProtect(block, 16U, PAGE_EXECUTE_READWRITE, &old_protect))
+        return 0;
+    if (previous_protection) *previous_protection = old_protect;
+    memcpy(compare, expected, sizeof(compare));
+    memcpy(replacement, desired, sizeof(replacement));
+    exchanged = _InterlockedCompareExchange128(
+        (volatile LONGLONG *)block, replacement[1], replacement[0], compare) != 0;
+    if (did_exchange) *did_exchange = exchanged;
+    flushed = !exchanged || FlushInstructionCache(GetCurrentProcess(), block, 16U);
+    restored = VirtualProtect(block, 16U,
+        requested_protection ? requested_protection : old_protect, &ignored) != 0;
+    return exchanged && flushed && restored;
+}
+
+int dluma_custom_main_menu_silence_acquire(HMODULE gamedll)
+{
+    static const BYTE original_block[16] = {
+        0xff,0x15,0xd2,0x7f,0x21,0x00,0x48,0x8b,
+        0x4c,0x24,0x50,0x89,0x86,0x18,0x0b,0x00
+    };
+    static const BYTE wave_prefix[16] = {
+        0x48,0x8b,0xc4,0x48,0x89,0x58,0x08,0x48,
+        0x89,0x70,0x10,0x48,0x89,0x78,0x18,0x55
+    };
+    static const char wave_export[] =
+        "?PlayWave2D@IGSObject@@QEBAHAEBV?$string_base@D@ttl@@_NMMIMHI1@Z";
+    HMODULE engine = GetModuleHandleW(L"engine_x64_rwdi.dll");
+    WCHAR path[DLUMA_MAX_WPATH];
+    char digest[DLUMA_SHA256_HEX_CAPACITY];
+    BYTE *base = (BYTE *)gamedll;
+    BYTE *block;
+    void *target = 0;
+    int displacement, exchanged = 0;
+    DWORD previous = 0, engine_size, timestamp;
+    if (g_dluma_cmm_silence.installed) return 1;
+    if (!gamedll || !engine ||
+        !dluma_cmm_get_pe_identity(gamedll, &timestamp, &engine_size) ||
+        timestamp != 0x623397AAUL || engine_size != 0x02082000UL ||
+        !dluma_get_module_path_checked(gamedll, path, DLUMA_ARRAY_COUNT(path)) ||
+        !dluma_sha256_file_hex(path, 64ULL * 1024ULL * 1024ULL, digest) ||
+        dluma_stricmp(digest, DLUMA_CMM_SUPPORTED_GAMEDLL_SHA256) ||
+        !dluma_cmm_get_pe_identity(engine, &timestamp, &engine_size) ||
+        !dluma_get_module_path_checked(engine, path, DLUMA_ARRAY_COUNT(path)) ||
+        !dluma_sha256_file_hex(path, 64ULL * 1024ULL * 1024ULL, digest) ||
+        dluma_stricmp(digest,
+            "a18ca1103614947ae7ff956c6852f45123b440563a967d9e1e496c42fa574a3c") ||
+        !dluma_cmm_export(engine, engine_size, wave_export, 0x0027C890UL,
+                          wave_prefix, sizeof(wave_prefix), &target))
+        return 0;
+    block = base + 0x011B7320UL;
+    if (!dluma_cmm_bytes(block, original_block, sizeof(original_block)) ||
+        !dluma_is_readable(base + 0x013CF2F8UL, sizeof(void *)) ||
+        *(void **)(base + 0x013CF2F8UL) != target)
+        return 0;
+    g_dluma_cmm_silence.relay = dluma_cmm_allocate_relay_near(block);
+    if (!g_dluma_cmm_silence.relay) return 0;
+    if (!dluma_custom_main_menu_runtime_relative_call_displacement(
+            (ULONGLONG)(ULONG_PTR)(block + 5U),
+            (ULONGLONG)(ULONG_PTR)g_dluma_cmm_silence.relay, &displacement) ||
+        !dluma_cmm_prepare_music_assign_relay(
+            g_dluma_cmm_silence.relay, (const void *)dluma_cmm_silence_wave)) {
+        VirtualFree(g_dluma_cmm_silence.relay, 0, MEM_RELEASE);
+        memset(&g_dluma_cmm_silence, 0, sizeof(g_dluma_cmm_silence));
+        return 0;
+    }
+    g_dluma_cmm_silence.block = block;
+    g_dluma_cmm_silence.original = (DlumaCmmMenuWaveFn)target;
+    memcpy(g_dluma_cmm_silence.before, original_block, sizeof(original_block));
+    memcpy(g_dluma_cmm_silence.after, original_block, sizeof(original_block));
+    g_dluma_cmm_silence.after[0] = 0xe8;
+    memcpy(g_dluma_cmm_silence.after + 1U, &displacement, sizeof(displacement));
+    g_dluma_cmm_silence.after[5] = 0x90;
+    if (!dluma_cmm_silence_exchange(g_dluma_cmm_silence.before,
+            g_dluma_cmm_silence.after, 0, &previous, &exchanged)) {
+        g_dluma_cmm_silence.protection = previous;
+        g_dluma_cmm_silence.installed = exchanged ? 1U : 0U;
+        if (!exchanged) {
+            DWORD ignored;
+            if (previous && !VirtualProtect(block, 16U, previous, &ignored)) {
+                g_dluma_cmm_silence.protection_pending = 1U;
+                return 0;
+            }
+            VirtualFree(g_dluma_cmm_silence.relay, 0, MEM_RELEASE);
+            memset(&g_dluma_cmm_silence, 0, sizeof(g_dluma_cmm_silence));
+        }
+        return 0;
+    }
+    g_dluma_cmm_silence.protection = previous;
+    g_dluma_cmm_silence.installed = 1U;
+    dluma_log_pair("INFO", "frontend_music_policy", "native_menu_call_gated");
+    return 1;
+}
+
+static int dluma_cmm_silence_release(void)
+{
+    ULONGLONG started;
+    int exchanged = 0;
+    DWORD ignored;
+    if (!g_dluma_cmm_silence.installed &&
+        !g_dluma_cmm_silence.protection_pending &&
+        !g_dluma_cmm_silence.drain_pending) return 1;
+    if (g_dluma_cmm_silence.installed) {
+        int restored = dluma_cmm_silence_exchange(g_dluma_cmm_silence.after,
+            g_dluma_cmm_silence.before, g_dluma_cmm_silence.protection,
+            0, &exchanged);
+        if (!restored && !exchanged) return 0;
+        g_dluma_cmm_silence.installed = 0U;
+        g_dluma_cmm_silence.protection_pending = restored ? 0U : 1U;
+        g_dluma_cmm_silence.drain_pending = 1U;
+    }
+    if (g_dluma_cmm_silence.protection_pending) {
+        if (!VirtualProtect(g_dluma_cmm_silence.block, 16U,
+                g_dluma_cmm_silence.protection, &ignored) ||
+            !FlushInstructionCache(
+                GetCurrentProcess(), g_dluma_cmm_silence.block, 16U))
+            return 0;
+        g_dluma_cmm_silence.protection_pending = 0U;
+    }
+    started = GetTickCount64();
+    while (dluma_atomic_compare_exchange(&g_dluma_cmm_silence.active, 0, 0) &&
+           GetTickCount64() - started < DLUMA_CMM_DRAIN_TIMEOUT_MS)
+        Sleep(1);
+    if (dluma_atomic_compare_exchange(&g_dluma_cmm_silence.active, 0, 0))
+        return 0;
+    g_dluma_cmm_silence.drain_pending = 0U;
+    /* Retain the tiny relay until process exit, in case a thread already
+     * fetched the call instruction immediately before the atomic restore. */
+    return 1;
+}
+
 static int dluma_cmm_atomic_music_block_exchange(
     const BYTE expected[DLUMA_CMM_MUSIC_ASSIGN_BLOCK_SIZE],
     const BYTE desired[DLUMA_CMM_MUSIC_ASSIGN_BLOCK_SIZE],
@@ -2570,6 +2817,7 @@ static int dluma_cmm_refresh_main_music_once(void *module)
     int resolve_state = DLUMA_CMM_MUSIC_RESOLVE_RETRY;
     int engine_attempted = 0;
     int completed = 0;
+    if (dluma_frontend_silence_music()) return 1;
     if (!dluma_custom_main_menu_runtime_audio_ready())
         return 0;
     state = dluma_atomic_compare_exchange(
@@ -3005,6 +3253,8 @@ static __int64 __fastcall dluma_cmm_screen_shown_hook(
     {
         if (original)
             result = original(screen_manager, screen);
+        if (dluma_frontend_silence_music())
+            dluma_frontend_check_menu_music(screen);
         if (dluma_atomic_compare_exchange(
                 &g_dluma_cmm_runtime.stopping, 0, 0) == 0 &&
             dluma_cmm_screen_snapshot(
@@ -3036,6 +3286,8 @@ static __int64 __fastcall dluma_cmm_screen_hidden_hook(
     {
         (void)dluma_cmm_screen_snapshot(
             screen, &screen_id, script, DLUMA_ARRAY_COUNT(script));
+        if (dluma_frontend_silence_music())
+            dluma_frontend_check_menu_music(screen);
         if (original)
             result = original(screen_manager, screen);
         dluma_atomic_increment(&g_dluma_cmm_runtime.screen_hidden_events);
@@ -5910,8 +6162,9 @@ void dluma_custom_main_menu_runtime_quiesce(void)
 int dluma_custom_main_menu_runtime_stop(void)
 {
     ULONGLONG started;
+    if (!dluma_cmm_silence_release()) return 0;
     if (!g_dluma_cmm_runtime.started)
-        return 1;
+        return dluma_cmm_static_background_release();
     dluma_custom_main_menu_runtime_quiesce();
     started = GetTickCount64();
     while (dluma_atomic_compare_exchange(
@@ -5955,6 +6208,8 @@ int dluma_custom_main_menu_runtime_stop(void)
             "texture_definitions_not_unloaded_dependencies_retained");
         return 0;
     }
+    if (!dluma_cmm_static_background_release())
+        return 0;
     dluma_cmm_stop_started_fx_emitters(
         g_dluma_cmm_runtime.active_background);
     dluma_cmm_restore_fx(g_dluma_cmm_runtime.active_background);

@@ -30,6 +30,9 @@ extern "C" {
  * into the generated DLUMA API records. */
 int dluma_player_variables_binding_configured(void);
 int dluma_player_variables_binding_ready(void);
+/* Caller must supply an exact-build gamedll. The borrowed state is valid only
+ * for the caller's current game-frame context. */
+int dluma_player_state_binding_borrow(void* gamedll, void** out_player_state);
 int dluma_player_variables_binding_local_state(void** out_player_state);
 uint32_t dluma_player_variables_binding_definition_count(void);
 const DlumaPlayerVariableDefinition*

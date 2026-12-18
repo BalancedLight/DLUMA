@@ -255,12 +255,18 @@ static DlumaStatus dluma_api_validate_request(
     }
     case 4003U:
     case 4004U:
-    case 4005U: {
+    case 4005U:
+    case 16003U: {
         const DlumaEventSubscribeRequest* value =
             (const DlumaEventSubscribeRequest*)request;
         return value->callback_id &&
                dluma_api_view_valid(value->name, 96U, 0)
             ? DLUMA_STATUS_OK : DLUMA_STATUS_INVALID_ARGUMENT;
+    }
+    case 16001U: {
+        const DlumaDealDamageRequest* value =
+            (const DlumaDealDamageRequest*)request;
+        return dluma_api_handle_valid(owner, value->target);
     }
     case 5001U: {
         const DlumaSubtitleRequest* value =
@@ -623,7 +629,12 @@ DlumaStatus dluma_api_runtime_invoke(
     if (!runtime || !policy || !request || !result ||
         request_size < sizeof(*request_prefix) ||
         result_size < sizeof(*result) ||
+        (operation_id == 16001U && (request_size != sizeof(DlumaDealDamageRequest) || result_size != sizeof(DlumaDamageResult))) ||
+        (operation_id == 16002U && (request_size != sizeof(DlumaRadialDamageRequest) || result_size != sizeof(DlumaDamageResult))) ||
+        (operation_id == 16003U && (request_size != sizeof(DlumaEventSubscribeRequest) || result_size != sizeof(DlumaTokenResult))) ||
         request_prefix->struct_size < request_size ||
+        (operation_id >= 16001U && operation_id <= 16003U &&
+            (request_prefix->struct_size != request_size || result->struct_size != result_size)) ||
         request_prefix->struct_version != 1U ||
         result->struct_size < result_size ||
         result->struct_version != 1U) {

@@ -1,5 +1,30 @@
 -- Exercise the embedded skill API inside the production helper's sandbox.
 assert(getmetatable == nil and setmetatable == nil and rawget == nil)
+local magic_tree = {id="test:magic",label="Magic",skills={
+  {id="spark",label="Spark",description="Cast a spark",icon="magic_spark",action="test:spark"},
+  {id="flare",label="Flare",icon="magic_flare",requires={"spark"}}
+}}
+local magic = assert(dluma.std.new_skill_session(magic_tree,{},1))
+assert(type(magic.describe_tree) == "function", "custom tree presentation missing")
+local view = assert(magic.describe_tree())
+assert(view.id == "test:magic" and view.label == "Magic" and view.points == 1)
+assert(#view.skills == 2 and view.skills[1].icon == "magic_spark")
+assert(view.skills[1].description == "Cast a spark" and view.skills[1].cost == 1)
+assert(not view.skills[1].can_unlock and view.skills[1].reason == "skill_action_missing")
+assert(view.skills[2].reason == "skill_prerequisite_missing")
+view.skills[2].requires[1] = "other"
+assert(magic.bind_action("test:spark", function() end))
+assert(magic.describe_tree().skills[1].can_unlock)
+assert(magic.unlock("spark"))
+view = assert(magic.describe_tree())
+assert(view.skills[1].rank == 1 and view.skills[1].active and view.skills[1].reason == "skill_max_rank")
+assert(view.skills[2].requires[1] == "spark" and view.skills[2].reason == "skill_points_insufficient")
+assert(magic.grant_points(1) and magic.set_enabled("flare", false))
+assert(magic.describe_tree().skills[2].reason == "skill_disabled")
+assert(magic.set_enabled("flare", true) and magic.describe_tree().skills[2].can_unlock)
+assert(magic.close())
+local no_view, closed_view = magic.describe_tree()
+assert(not no_view and closed_view.code == "skill_session_closed")
 local skill_fixture = {id="test:tree",label="Tree",skills={
   {id="step",label="Step",action="test:step"}
 }}

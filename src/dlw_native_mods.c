@@ -3,6 +3,9 @@
 #include "core/dlw_api_runtime.h"
 #include "core/dlw_mod_package_runtime.h"
 #include "game/dlw_game_backend.h"
+#include "game/dlw_hud_surface_backend.h"
+#include "game/dlw_media_service.h"
+#include "game/dlw_player_appearance_native.h"
 #include "game/dlw_quest_phase_service.h"
 #include "game/dlw_mod_handler_service.h"
 #include "dlw_dual_host_runtime.h"
@@ -10,6 +13,12 @@
 #include "dlw_lua_config.h"
 #include "dlw_native_companion_source_owner.h"
 #include "dlw_native_gameplay.h"
+#include "dlw_player_media_adapter.h"
+#include "dlw_frontend_policy.h"
+#include "dlw_encounter_close.h"
+#include "dlw_quest_hud.h"
+#include "dlw_frontend_level.h"
+#include "dlw_asset_mod_runtime.h"
 #include "dlw_native_mod_config.h"
 #include "dlw_path_security.h"
 #include "dlw_project_root_identity.h"
@@ -63,6 +72,7 @@ typedef struct DlumaNativeModEntry {
     WCHAR project_root[DLUMA_MAX_WPATH];
     char active_project[128];
     char active_map[128];
+    unsigned int level_kind;
     unsigned int lifecycle_phase;
     unsigned int scope_active;
     unsigned int cleanup_pending;
@@ -172,6 +182,609 @@ static void dluma_native_lock(void)
 static void dluma_native_unlock(void)
 {
     dluma_atomic_exchange(&g_dluma_native_mods.lock, 0);
+}
+
+/* Only the flags cross from the native callback thread into menu callbacks.
+ * The registry lock protects the exclusive owner, including failed startup. */
+static uint64_t g_dluma_frontend_owner;
+static uint64_t g_dluma_script_provider;
+static volatile LONG g_dluma_frontend_flags;
+static volatile LONG g_dluma_run_generation;
+/* Identity only. Never dereference a level retained across callbacks. */
+static PVOID volatile g_dluma_run_level;
+static volatile LONG g_dluma_quit_generation;
+static volatile LONG g_dluma_restore_actors;
+static volatile LONG g_dluma_debug_settings[10];
+static char g_dluma_debug_text[1536];
+static volatile LONG g_dluma_ui_last_us, g_dluma_ui_max_us;
+
+__declspec(dllimport) BOOL WINAPI QueryPerformanceFrequency(LARGE_INTEGER* frequency);
+
+void dluma_frontend_record_ui_time(uint64_t ticks)
+{
+    LARGE_INTEGER frequency;
+    LONG elapsed;
+    if (ticks > UINT64_MAX / 1000000ULL ||
+        !QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return;
+    ticks = ticks * 1000000ULL / (uint64_t)frequency.QuadPart;
+    elapsed = (LONG)(ticks > INT32_MAX ? INT32_MAX : ticks);
+    dluma_atomic_exchange(&g_dluma_ui_last_us, elapsed);
+    if (elapsed > dluma_atomic_compare_exchange(&g_dluma_ui_max_us, 0, 0))
+        dluma_atomic_exchange(&g_dluma_ui_max_us, elapsed);
+}
+
+/* UI and the dialog worker only observe published values. Never borrow a
+ * player, level, mod callback or renderer object on either thread. */
+int dluma_frontend_generation_active(unsigned int generation)
+{
+    return generation && (unsigned int)dluma_atomic_compare_exchange(
+        &g_dluma_run_generation, 0, 0) == generation;
+}
+
+int dluma_frontend_run_active(void)
+{
+    return dluma_atomic_compare_exchange(&g_dluma_run_generation, 0, 0) != 0;
+}
+
+int dluma_frontend_exit_level_matches(unsigned int generation, const void* level)
+{
+    return level && dluma_frontend_generation_active(generation) &&
+        dluma_atomic_pointer_load(&g_dluma_run_level) == level &&
+        dluma_frontend_generation_active(generation);
+}
+
+int dluma_frontend_developer_mode(void)
+{
+    return dluma_frontend_run_active() && dluma_frontend_debug_setting(8);
+}
+
+int dluma_frontend_quit_locked(void)
+{
+    return !dluma_frontend_developer_mode() && dluma_frontend_generation_active((unsigned int)
+        dluma_atomic_compare_exchange(&g_dluma_quit_generation, 0, 0));
+}
+
+void dluma_frontend_note_final_close(void)
+{
+    const unsigned int generation=(unsigned int)dluma_atomic_compare_exchange(
+        &g_dluma_run_generation,0,0);
+    const void* level=dluma_atomic_pointer_load(&g_dluma_run_level);
+    if (dluma_frontend_exit_level_matches(generation,level))
+        dluma_static_session_final_exit(generation,level);
+}
+
+int dluma_frontend_surface_allowed(uint64_t owner, uint32_t generation)
+{
+    int allowed;
+    if (!owner || !dluma_frontend_generation_active(generation)) return 0;
+    dluma_native_lock();
+    allowed = owner == g_dluma_frontend_owner && dluma_frontend_generation_active(generation);
+    dluma_native_unlock();
+    return allowed;
+}
+
+static void dluma_native_retire_run(void)
+{
+    unsigned int index;
+    dluma_atomic_exchange(&g_dluma_run_generation, 0);
+    dluma_atomic_pointer_exchange(&g_dluma_run_level, 0);
+    dluma_atomic_exchange(&g_dluma_quit_generation, 0);
+    dluma_atomic_exchange(&g_dluma_ui_max_us, 0);
+    /* Respawn and developer mode are persistent owner preferences. */
+    for (index = 1; index < DLUMA_ARRAY_COUNT(g_dluma_debug_settings); ++index)
+        if (index != 8U) dluma_atomic_exchange(&g_dluma_debug_settings[index], 0);
+}
+
+int dluma_frontend_debug_text(char* out, unsigned int capacity)
+{
+    uint32_t hits[2];
+    DlumaGameQuestHudSnapshot hud;
+    char number[24];
+    if (!out || !capacity) return 0;
+    out[0] = 0;
+    if (!g_dluma.config.developer_mode || !dluma_frontend_run_active() ||
+        dluma_atomic_compare_exchange(&g_dluma_native_mods.lock, 1, 0)) return 0;
+    if (dluma_frontend_run_active())
+        dluma_str_copy(out, capacity, g_dluma_debug_text);
+    dluma_native_unlock();
+    if (!out[0]) return 0;
+    if (dluma_frontend_debug_setting(7)) {
+        dluma_str_append(out, capacity, "\nLoader UI last / peak (us)  ");
+        dluma_u64_to_text((uint32_t)dluma_atomic_compare_exchange(&g_dluma_ui_last_us, 0, 0),
+            number, sizeof(number));
+        dluma_str_append(out, capacity, number);
+        dluma_str_append(out, capacity, " / ");
+        dluma_u64_to_text((uint32_t)dluma_atomic_compare_exchange(&g_dluma_ui_max_us, 0, 0),
+            number, sizeof(number));
+        dluma_str_append(out, capacity, number);
+    }
+    dluma_asset_mod_runtime_hidden_hits(hits);
+    dluma_str_append(out, capacity, "\nBypassed files   startprop ");
+    dluma_u64_to_text(hits[0], number, sizeof(number));
+    dluma_str_append(out, capacity, number);
+    dluma_str_append(out, capacity, "   quest XML ");
+    dluma_u64_to_text(hits[1], number, sizeof(number));
+    dluma_str_append(out, capacity, number);
+    hud.struct_size = sizeof(hud);
+    if (dluma_quest_hud_snapshot(&hud, 0) &&
+        dluma_frontend_generation_active(hud.map_generation)) {
+        dluma_str_append(out, capacity, "\nTracked quest  ");
+        dluma_str_append(out, capacity, hud.has_header ? hud.header.text : "none shown");
+        dluma_str_append(out, capacity, "    HUD objectives  ");
+        dluma_u64_to_text(hud.objective_count, number, sizeof(number));
+        dluma_str_append(out, capacity, number);
+    }
+    return out[0] != 0;
+}
+
+int dluma_frontend_debug_setting(unsigned int index)
+{
+    if (index >= DLUMA_ARRAY_COUNT(g_dluma_debug_settings)) return 0;
+    return (int)dluma_atomic_compare_exchange(&g_dluma_debug_settings[index], 0, 0);
+}
+
+void dluma_frontend_set_debug_setting(unsigned int index, int enabled)
+{
+    if (index >= DLUMA_ARRAY_COUNT(g_dluma_debug_settings) ||
+        !g_dluma.config.developer_mode || !dluma_frontend_run_active()) return;
+    if (index == 2U || index == 6U) {
+        if (enabled < 0 || enabled > 3) return;
+    } else enabled = !!enabled;
+    if (enabled && (index == 3U || index == 4U))
+        dluma_atomic_exchange(&g_dluma_debug_settings[7U-index], 0);
+    dluma_atomic_exchange(&g_dluma_debug_settings[index], enabled);
+}
+
+int dluma_frontend_hide_ticker(void)
+{
+    return (dluma_atomic_compare_exchange(&g_dluma_frontend_flags, 0, 0) &
+        DLUMA_FRONTEND_HIDE_TICKER) != 0;
+}
+
+int dluma_frontend_silence_music(void)
+{
+    return (dluma_atomic_compare_exchange(&g_dluma_frontend_flags, 0, 0) &
+        DLUMA_FRONTEND_SILENCE_MUSIC) != 0;
+}
+
+int dluma_frontend_map_scripts(void)
+{
+    return (dluma_atomic_compare_exchange(&g_dluma_frontend_flags, 0, 0) &
+        DLUMA_FRONTEND_MAP_SCRIPTS) != 0;
+}
+
+int dluma_frontend_use_stock(void)
+{
+    return (dluma_atomic_compare_exchange(&g_dluma_frontend_flags, 0, 0) &
+        DLUMA_FRONTEND_USE_STOCK) != 0;
+}
+
+int dluma_frontend_hide_loading_text(void)
+{
+    return (dluma_atomic_compare_exchange(&g_dluma_frontend_flags, 0, 0) &
+        DLUMA_FRONTEND_HIDE_LOADING_TEXT) != 0;
+}
+
+static void dluma_native_frontend_release_locked(uint64_t owner)
+{
+    if (owner && owner == g_dluma_frontend_owner) {
+        dluma_native_retire_run();
+        dluma_atomic_exchange(&g_dluma_debug_settings[0], 0);
+        dluma_atomic_exchange(&g_dluma_debug_settings[1], 0);
+        dluma_atomic_exchange(&g_dluma_debug_settings[8], 0);
+        dluma_atomic_exchange(&g_dluma_frontend_flags, 0);
+        g_dluma_frontend_owner = 0;
+    }
+}
+
+static DlumaNativeModEntry* dluma_native_frontend_entry_locked(uint64_t owner)
+{
+    uint32_t slot = (uint32_t)owner;
+    DlumaNativeModEntry* entry;
+    if (!slot || slot > g_dluma_native_mods.count) return 0;
+    entry = &g_dluma_native_mods.entries[slot - 1U];
+    if (entry->api_owner.owner_id != owner ||
+        entry->api_owner.scope != DLUMA_SCOPE_GLOBAL ||
+        entry->api_owner.state != DLUMA_MOD_OWNER_ACTIVE ||
+        entry->api_owner.game_thread_id != GetCurrentThreadId()) return 0;
+    return entry;
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_frontend_set(
+    uint64_t owner, uint32_t flags)
+{
+    DlumaNativeModEntry* entry;
+    DlumaStatus status = DLUMA_STATUS_OK;
+    if (flags & ~(DLUMA_FRONTEND_HIDE_TICKER | DLUMA_FRONTEND_SILENCE_MUSIC |
+                  DLUMA_FRONTEND_MAP_SCRIPTS | DLUMA_FRONTEND_USE_STOCK |
+                  DLUMA_FRONTEND_HIDE_LOADING_TEXT))
+        return DLUMA_STATUS_INVALID_ARGUMENT;
+    dluma_native_lock();
+    entry = dluma_native_frontend_entry_locked(owner);
+    if (!entry) status = DLUMA_STATUS_OWNER_REVOKED;
+    else if (!flags) dluma_native_frontend_release_locked(owner);
+    else if (g_dluma_frontend_owner && owner != g_dluma_frontend_owner)
+        status = DLUMA_STATUS_LIMIT_EXCEEDED;
+    else if ((flags & DLUMA_FRONTEND_MAP_SCRIPTS) && owner != g_dluma_script_provider)
+        status = DLUMA_STATUS_ACCESS_DENIED;
+    else if ((flags & DLUMA_FRONTEND_SILENCE_MUSIC) &&
+             !dluma_mod_owner_has_access(&entry->api_owner, DLUMA_ACCESS_AUDIO_PLAY))
+        status = DLUMA_STATUS_ACCESS_DENIED;
+    else {
+        g_dluma_frontend_owner = owner;
+        dluma_atomic_exchange(&g_dluma_frontend_flags, (LONG)flags);
+    }
+    dluma_native_unlock();
+    return status;
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_install_map_scripts(uint64_t owner,
+    const char* spawn, const char* events, const char* horde, const char* invoke)
+{
+    int allowed;
+    dluma_native_lock();
+    allowed = dluma_native_frontend_entry_locked(owner) &&
+        owner == g_dluma_frontend_owner && !g_dluma_script_provider;
+    dluma_native_unlock();
+    if (!allowed) return DLUMA_STATUS_ACCESS_DENIED;
+    /* No registry lock across filesystem work or engine callbacks. */
+    if (!dluma_asset_mod_runtime_set_map_scripts(spawn, events, horde, invoke))
+        return DLUMA_STATUS_UNAVAILABLE;
+    dluma_native_lock();
+    if (owner == g_dluma_frontend_owner) g_dluma_script_provider = owner;
+    dluma_native_unlock();
+    return DLUMA_STATUS_OK;
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_level_kind(
+    uint64_t owner, uint32_t generation, uint32_t* kind)
+{
+    DlumaNativeModEntry* entry;
+    DlumaStatus status = DLUMA_STATUS_OK;
+    if (!kind) return DLUMA_STATUS_INVALID_ARGUMENT;
+    *kind = DLUMA_LEVEL_OTHER;
+    dluma_native_lock();
+    entry = dluma_native_frontend_entry_locked(owner);
+    if (!entry) status = DLUMA_STATUS_OWNER_REVOKED;
+    else if (entry->api_owner.map_generation != generation)
+        status = DLUMA_STATUS_STALE_HANDLE;
+    else *kind = entry->level_kind;
+    dluma_native_unlock();
+    if (*kind == DLUMA_LEVEL_CUSTOM && dluma_player_session_networked() == 1)
+        *kind = DLUMA_LEVEL_OTHER;
+    return status;
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_current_frame(
+    uint64_t owner, uint32_t generation, DlumaNativePlayerFrame* result)
+{
+    DlumaNativeModEntry* entry;
+    DlumaPlayerActorFrame frame;
+    int allowed;
+    if (!result) return DLUMA_STATUS_INVALID_ARGUMENT;
+    memset(result, 0, sizeof(*result));
+    dluma_native_lock();
+    entry = dluma_native_frontend_entry_locked(owner);
+    allowed = entry && owner == g_dluma_frontend_owner &&
+        entry->lifecycle_phase == DLUMA_NATIVE_PHASE_POSTING &&
+        entry->api_owner.map_generation == generation &&
+        entry->level_kind == DLUMA_LEVEL_CUSTOM &&
+        dluma_mod_owner_has_access(&entry->api_owner, DLUMA_ACCESS_PLAYER_READ) &&
+        dluma_mod_owner_has_access(&entry->api_owner, DLUMA_ACCESS_GAME_READ);
+    dluma_native_unlock();
+    if (!allowed) return DLUMA_STATUS_SCOPE_DENIED;
+    if (!dluma_player_actor_binding_current_frame(&frame) ||
+        dluma_player_frame_networked(&frame) == 1)
+        return DLUMA_STATUS_UNAVAILABLE;
+    result->gamedll = frame.gamedll;
+    result->image_size = frame.gamedll_size;
+    result->player = frame.player;
+    result->level = frame.level;
+    if (dluma_atomic_pointer_load(&g_dluma_run_level) != frame.level)
+        dluma_atomic_pointer_exchange(&g_dluma_run_level, frame.level);
+    return DLUMA_STATUS_OK;
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_encounter_sample(
+    uint64_t owner, uint32_t generation, DlumaEncounterFrame* result, uint32_t need_scene)
+{
+    DlumaStatus status;
+    DlumaGameVec3 position = {0};
+    int paused = 0;
+    if (!result) return DLUMA_STATUS_INVALID_ARGUMENT;
+    memset(result, 0, sizeof(*result));
+    status = dluma_native_current_frame(owner, generation, &result->actor);
+    if (status != DLUMA_STATUS_OK) {
+        /* Optional observation while the player actor is detached. This
+         * explicitly supplies no player, control or movement permissions. */
+        char name[512];
+        void* level=0;
+        ULONG_PTR vtable=0;
+        if (need_scene != 2U || status != DLUMA_STATUS_UNAVAILABLE ||
+            !g_dluma.config.developer_mode ||
+            !dluma_frontend_surface_allowed(owner,generation) ||
+            !dluma_engine_query_session_level_identity(&g_dluma.engine,name,
+                DLUMA_ARRAY_COUNT(name),&level,&vtable) ||
+            !dluma_frontend_exit_level_matches(generation,level)) return status;
+        result->actor.level=level;
+        result->actor.gamedll=(uintptr_t)GetModuleHandleW(L"gamedll_x64_rwdi.dll");
+        result->actor.image_size=0x02082000U;
+    }
+    result->developer_mode = g_dluma.config.developer_mode != 0;
+    result->debug_lines = g_dluma.config.developer_mode && dluma_frontend_debug_setting(1);
+    result->respawn = g_dluma.config.developer_mode && dluma_frontend_debug_setting(0);
+    if (dluma_engine_game_frame_pause_state(
+            dluma_engine_game_frame_route_subobject(&g_dluma.engine), &paused) && paused) {
+        result->paused = 1U;
+        return DLUMA_STATUS_OK;
+    }
+    if (!result->actor.player) return DLUMA_STATUS_OK;
+    if (dluma_native_gameplay_player_position(generation, &position)) {
+        result->position.x = position.x;
+        result->position.y = position.y;
+        result->position.z = position.z;
+        result->position_valid = 1U;
+    }
+    if (need_scene)
+        (void)dluma_native_player_scene_interfaces(result->actor.player,
+            &result->game_object, &result->control);
+    if (!dluma_atomic_compare_exchange(&g_dluma_restore_actors, 0, 0))
+        result->actor_counts_valid = dluma_native_quiet_actors(generation, 1,
+            &result->actors_sampled, &result->actors_suppressed) > 0;
+    return DLUMA_STATUS_OK;
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_encounter_frame(
+    uint64_t owner, uint32_t generation, DlumaEncounterFrame* result)
+{
+    return dluma_native_encounter_sample(owner, generation, result, 1U);
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_encounter_controls(
+    uint64_t owner, uint32_t generation, DlumaEncounterControls* out)
+{
+    DlumaAssetRouteDiagnostics routes = {0};
+    DlumaQuietActorDiagnostics actors = {0};
+    if (!out) return DLUMA_STATUS_INVALID_ARGUMENT;
+    memset(out, 0, sizeof(*out));
+    if (!g_dluma.config.developer_mode || !dluma_frontend_surface_allowed(owner, generation) ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine))
+        return DLUMA_STATUS_SCOPE_DENIED;
+    out->type = (uint32_t)dluma_frontend_debug_setting(2);
+    out->spawn = (uint32_t)dluma_atomic_exchange(&g_dluma_debug_settings[3], 0);
+    out->retire = (uint32_t)dluma_atomic_exchange(&g_dluma_debug_settings[4], 0);
+    out->frozen = (uint32_t)dluma_frontend_debug_setting(5);
+    out->clock = (uint32_t)dluma_atomic_exchange(&g_dluma_debug_settings[6], 0);
+    out->timings = (uint32_t)dluma_frontend_debug_setting(7);
+    dluma_asset_mod_runtime_route_diagnostics(&routes);
+    out->path_matches = routes.selected_absolute_matches;
+    out->opened = routes.replacements_opened;
+    out->failed = routes.replacements_failed;
+    out->bypassed = routes.bypasses;
+    if (dluma_native_quiet_actor_diagnostics(generation, &actors)) {
+        out->candidates = actors.candidate_count;
+        out->fallback_ids = actors.fallback_ids;
+        out->stale = actors.stale_candidates;
+        out->mutation_failures = actors.mutation_failures;
+        out->actor_us = actors.last_frame_us;
+        out->peak_actor_us = actors.peak_frame_us;
+    }
+    return DLUMA_STATUS_OK;
+}
+
+static int DLUMA_API_CALL dluma_native_encounter_line(
+    uint64_t owner, uint32_t generation, int visible, float x, float y)
+{
+    if (!dluma_frontend_surface_allowed(owner, generation)) return 0;
+    if (visible && (!g_dluma.config.developer_mode || !dluma_frontend_debug_setting(1)))
+        return 0;
+    return dluma_hud_backend_debug_line(owner, generation, visible, x, y);
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_encounter_report(uint64_t owner,
+    uint32_t generation, uint32_t active, uint32_t locked, DlumaStringView text)
+{
+    DlumaNativeModEntry* entry;
+    int valid;
+    if (active > 1U || locked > 1U || !generation || text.size >= sizeof(g_dluma_debug_text) ||
+        (text.size && !text.data)) return DLUMA_STATUS_INVALID_ARGUMENT;
+    dluma_native_lock();
+    entry = dluma_native_frontend_entry_locked(owner);
+    valid = entry && owner == g_dluma_frontend_owner &&
+        entry->api_owner.map_generation == generation &&
+        (!active || (entry->level_kind == DLUMA_LEVEL_CUSTOM &&
+            entry->lifecycle_phase == DLUMA_NATIVE_PHASE_POSTING));
+    if (valid && active) {
+        if (text.size) memcpy(g_dluma_debug_text, text.data, (SIZE_T)text.size);
+        g_dluma_debug_text[text.size] = 0;
+        dluma_atomic_exchange(&g_dluma_quit_generation, locked ? (LONG)generation : 0);
+        dluma_atomic_exchange(&g_dluma_run_generation, (LONG)generation);
+    } else if (valid) {
+        dluma_native_retire_run();
+    }
+    dluma_native_unlock();
+    if (valid && !active) {
+        uint32_t live = 0, disabled = 0;
+        if (dluma_native_quiet_actors(generation, 0, &live, &disabled) != 1)
+            dluma_atomic_exchange(&g_dluma_restore_actors, (LONG)generation);
+    }
+    return valid ? DLUMA_STATUS_OK : DLUMA_STATUS_STALE_HANDLE;
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_encounter_close(uint64_t owner, uint32_t generation)
+{
+    DlumaNativePlayerFrame frame;
+    if (!dluma_frontend_generation_active(generation) ||
+        (g_dluma.config.developer_mode && dluma_frontend_debug_setting(0)) ||
+        dluma_native_current_frame(owner, generation, &frame) != DLUMA_STATUS_OK)
+        return DLUMA_STATUS_SCOPE_DENIED;
+    return dluma_encounter_close(generation) ? DLUMA_STATUS_OK : DLUMA_STATUS_UNAVAILABLE;
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_encounter_settings(uint64_t owner, uint32_t respawn)
+{
+    int valid;
+    dluma_native_lock();
+    valid = owner && owner == g_dluma_frontend_owner &&
+        dluma_native_frontend_entry_locked(owner) && !dluma_frontend_run_active();
+    if (valid) dluma_atomic_exchange(&g_dluma_debug_settings[0], respawn ? 1 : 0);
+    dluma_native_unlock();
+    return valid ? DLUMA_STATUS_OK : DLUMA_STATUS_SCOPE_DENIED;
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_developer_preference(
+    uint64_t owner, uint32_t* enabled, int restore)
+{
+    int valid;
+    if (!enabled || (restore && *enabled > 1U)) return DLUMA_STATUS_INVALID_ARGUMENT;
+    dluma_native_lock();
+    valid = owner && owner == g_dluma_frontend_owner &&
+        dluma_native_frontend_entry_locked(owner) && (!restore || !dluma_frontend_run_active());
+    if (valid) {
+        if (restore) dluma_atomic_exchange(&g_dluma_debug_settings[8], (LONG)*enabled);
+        else *enabled = (uint32_t)dluma_frontend_debug_setting(8);
+    }
+    dluma_native_unlock();
+    return valid ? DLUMA_STATUS_OK : DLUMA_STATUS_SCOPE_DENIED;
+}
+
+static int DLUMA_API_CALL dluma_native_take_hint_request(uint64_t owner, uint32_t generation)
+{
+    if (!g_dluma.config.developer_mode ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine) ||
+        !dluma_frontend_surface_allowed(owner,generation)) return 0;
+    return dluma_atomic_exchange(&g_dluma_debug_settings[9],0)!=0;
+}
+
+static int DLUMA_API_CALL dluma_native_hint(uint64_t owner, uint32_t generation,
+    DlumaStringView message)
+{
+    if (!dluma_frontend_surface_allowed(owner, generation) ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine)) return 0;
+    return dluma_ui_encounter_hint(generation, message);
+}
+
+static int DLUMA_API_CALL dluma_native_voice2d(
+    uint64_t owner, uint32_t generation, DlumaStringView cue)
+{
+    DlumaNativePlayerFrame frame;
+    DlumaNativeModEntry* entry;
+    void *object=0,*control=0;
+    char name[100];
+    unsigned int i;
+    int allowed;
+    if ((cue.size && !cue.data) || cue.size>=sizeof(name) ||
+        !dluma_frontend_generation_active(generation)) return 0;
+    for (i=0; i<cue.size; ++i) {
+        char ch=cue.data[i];
+        if (!((ch>='a' && ch<='z') || (ch>='A' && ch<='Z') ||
+              (ch>='0' && ch<='9') || ch=='_')) return 0;
+        name[i]=ch;
+    }
+    name[i]=0;
+    dluma_native_lock();
+    entry=dluma_native_frontend_entry_locked(owner);
+    allowed=entry && dluma_mod_owner_has_access(&entry->api_owner,DLUMA_ACCESS_AUDIO_PLAY);
+    dluma_native_unlock();
+    if (!allowed || dluma_native_current_frame(owner,generation,&frame)!=DLUMA_STATUS_OK ||
+        !dluma_native_player_scene_interfaces(frame.player,&object,&control)) return 0;
+    return dluma_player_media_voice2d(owner,generation,object,name);
+}
+
+static int DLUMA_API_CALL dluma_native_stock3d(uint64_t owner, uint32_t generation,
+    DlumaStringView cue, DlumaVec3 position)
+{
+    DlumaPositionalAudioRequest request = {0};
+    DlumaNativeModEntry* entry;
+    int allowed;
+    if (!dluma_frontend_surface_allowed(owner,generation) ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine) ||
+        !dluma_positional_audio_name_valid(cue.data,cue.size)) return 0;
+    dluma_native_lock();
+    entry=dluma_native_frontend_entry_locked(owner);
+    allowed=entry && entry->api_owner.map_generation==generation &&
+        entry->lifecycle_phase==DLUMA_NATIVE_PHASE_POSTING &&
+        entry->level_kind==DLUMA_LEVEL_CUSTOM &&
+        dluma_mod_owner_has_access(&entry->api_owner,DLUMA_ACCESS_AUDIO_PLAY);
+    dluma_native_unlock();
+    if (!allowed || dluma_player_session_networked()==1) return 0;
+    request.map_generation=generation;
+    request.point.x=position.x;
+    request.point.y=position.y;
+    request.point.z=position.z;
+    request.volume=1.0f;
+    memcpy(request.event,cue.data,cue.size);
+    return dluma_player_media_adapter_play_3d(&request)==DLUMA_POSITIONAL_AUDIO_ACCEPTED;
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_native_play_positional(
+    uint64_t owner, uint32_t generation, const DlumaAudioCuePlayRequest* request,
+    const DlumaVec3* position, DlumaTokenResult* result)
+{
+    DlumaNativeModEntry* entry;
+    DlumaModOwner* active = 0;
+    if (!dluma_frontend_generation_active(generation)) return DLUMA_STATUS_STALE_HANDLE;
+    dluma_native_lock();
+    entry = dluma_native_frontend_entry_locked(owner);
+    if (entry && owner == g_dluma_frontend_owner &&
+        entry->api_owner.map_generation == generation &&
+        entry->level_kind == DLUMA_LEVEL_CUSTOM &&
+        entry->lifecycle_phase == DLUMA_NATIVE_PHASE_POSTING &&
+        dluma_mod_owner_has_access(&entry->api_owner, DLUMA_ACCESS_COMPANION_READ))
+        active = &entry->api_owner;
+    dluma_native_unlock();
+    if (!active || dluma_player_session_networked() == 1)
+        return DLUMA_STATUS_SCOPE_DENIED;
+    return dluma_media_play_positional(active, request, position, result);
+}
+
+static DlumaStatus dluma_native_frontend_service(
+    void* user, DlumaStringView id, uint32_t version, void* output, uint32_t size)
+{
+    static const char name[] = DLUMA_FRONTEND_POLICY_SERVICE;
+    DlumaFrontendPolicyV1 service;
+    unsigned int i;
+    if (!id.data || id.size != sizeof(name) - 1U ||
+        memcmp(name, id.data, sizeof(name) - 1U) != 0 || version > 1U)
+        return DLUMA_STATUS_NOT_FOUND;
+    if (dluma_dual_host_runtime_kind() != DLUMA_HOST_PLAYER_STANDALONE)
+        return DLUMA_STATUS_SCOPE_DENIED;
+    if (!output || size < offsetof(DlumaFrontendPolicyV1, encounter_frame))
+        return DLUMA_STATUS_INSUFFICIENT_BUFFER;
+    memset(&service, 0, sizeof(service));
+    dluma_native_lock();
+    for (i = 0; i < g_dluma_native_mods.count; ++i) {
+        DlumaNativeModEntry* entry = &g_dluma_native_mods.entries[i];
+        if (user == &entry->api_host &&
+            dluma_native_frontend_entry_locked(entry->api_owner.owner_id) == entry) {
+            service.owner = entry->api_owner.owner_id;
+            break;
+        }
+    }
+    dluma_native_unlock();
+    if (!service.owner) return DLUMA_STATUS_ACCESS_DENIED;
+    service.struct_size = (uint32_t)sizeof(service);
+    service.version = 1U;
+    service.set = dluma_native_frontend_set;
+    service.level_kind = dluma_native_level_kind;
+    service.install_map_scripts = dluma_native_install_map_scripts;
+    service.script_hits = dluma_asset_mod_runtime_script_hits;
+    service.current_frame = dluma_native_current_frame;
+    service.encounter_frame = dluma_native_encounter_frame;
+    service.report = dluma_native_encounter_report;
+    service.close_on_catch = dluma_native_encounter_close;
+    service.restore_settings = dluma_native_encounter_settings;
+    service.play_positional = dluma_native_play_positional;
+    service.controls = dluma_native_encounter_controls;
+    service.debug_line = dluma_native_encounter_line;
+    service.sample_frame = dluma_native_encounter_sample;
+    service.developer_preference = dluma_native_developer_preference;
+    service.hint = dluma_native_hint;
+    service.voice2d = dluma_native_voice2d;
+    service.stock3d = dluma_native_stock3d;
+    service.take_hint_request = dluma_native_take_hint_request;
+    memcpy(output, &service, size < sizeof(service) ? size : sizeof(service));
+    return DLUMA_STATUS_OK;
 }
 
 static DWORD dluma_native_next_lifecycle_epoch_locked(void)
@@ -2298,6 +2911,10 @@ const char* dluma_native_mods_state_text(const DlumaNativeModSnapshot* item)
 
 static void dluma_native_set_error(DlumaNativeModSnapshot* item, const char* stage)
 {
+    unsigned int i;
+    for (i = 0; i < g_dluma_native_mods.count; ++i)
+        if (item == &g_dluma_native_mods.entries[i].snapshot)
+            dluma_native_frontend_release_locked(g_dluma_native_mods.entries[i].api_owner.owner_id);
     item->state = DLUMA_NATIVE_STATE_LOAD_ERROR;
     dluma_str_copy(item->runtime_error, DLUMA_ARRAY_COUNT(item->runtime_error), stage);
 }
@@ -2572,6 +3189,7 @@ static DWORD dluma_native_access_policy_bit(unsigned int access_id)
     case DLUMA_ACCESS_PLAYER_READ: return DLUMA_LOCAL_LUA_POLICY_PLAYER_READ;
     case DLUMA_ACCESS_WORLD_QUERY: return DLUMA_LOCAL_LUA_POLICY_WORLD_QUERY;
     case DLUMA_ACCESS_WORLD_WRITE: return DLUMA_LOCAL_LUA_POLICY_WORLD_WRITE;
+    case DLUMA_ACCESS_COMBAT_WRITE: return DLUMA_LOCAL_LUA_POLICY_COMBAT_WRITE;
     case DLUMA_ACCESS_EVENTS_SENSOR: return DLUMA_LOCAL_LUA_POLICY_EVENTS_SENSOR;
     case DLUMA_ACCESS_EVENTS_INTERACT: return DLUMA_LOCAL_LUA_POLICY_EVENTS_INTERACT;
     case DLUMA_ACCESS_EVENTS_ENEMY_KILLED: return DLUMA_LOCAL_LUA_POLICY_EVENTS_ENEMY_KILLED;
@@ -2615,6 +3233,9 @@ static int dluma_native_api_initialize_entry(
     definition.stable_id.size =
         (uint64_t)strlen(entry->snapshot.id);
     for (i = 0; i < manifest->access_count; ++i) {
+        if (manifest->scope == DLUMA_SCOPE_GLOBAL &&
+            manifest->access_ids[i] == DLUMA_ACCESS_COMBAT_WRITE)
+            continue;
         DWORD bit = dluma_native_access_policy_bit(manifest->access_ids[i]);
         if (manifest->scope == DLUMA_SCOPE_GLOBAL || !bit ||
             (g_dluma.config.lua_local_permission_policy & bit))
@@ -2660,6 +3281,8 @@ static int dluma_native_api_initialize_entry(
     dluma_game_backend_initialize_for_host(
         &entry->api_backend,
         &entry->api_host);
+    if (manifest->scope == DLUMA_SCOPE_GLOBAL)
+        entry->api_backend.get_service = dluma_native_frontend_service;
     if (dluma_api_runtime_initialize(
             &entry->api_runtime,
             &entry->api_owner,
@@ -3577,6 +4200,8 @@ void dluma_native_mods_deactivate_scope(
     int reverse_index;
     unsigned int count;
     unsigned int index;
+    dluma_asset_mod_runtime_select_map(0);
+    dluma_asset_mod_runtime_select_project(0);
     dluma_native_lock();
     count = g_dluma_native_mods.count;
     dluma_native_unlock();
@@ -3688,6 +4313,9 @@ void dluma_native_mods_deactivate_scope(
         dluma_native_lock();
         entry->active_project[0] = 0;
         entry->active_map[0] = 0;
+        entry->level_kind = DLUMA_LEVEL_FRONTEND;
+        if (entry->api_owner.owner_id == g_dluma_frontend_owner)
+            dluma_native_retire_run();
         dluma_native_unlock();
     }
 
@@ -3874,6 +4502,7 @@ int dluma_native_mods_suspend_global_map(unsigned int generation,
         e->api_owner.game_thread_id=GetCurrentThreadId();
         if(!dluma_game_host_context_suspend_map_for_exit(&e->api_host))complete=0;
         e->global_map_exit_suspended=1U;
+        if (e->api_owner.owner_id == g_dluma_frontend_owner) dluma_native_retire_run();
         if(count)++*count;
     }
     return complete;
@@ -3885,6 +4514,8 @@ int dluma_native_mods_bind_frontend_after_exit(unsigned int old_generation,
     unsigned int i;
     if(!g_dluma_native_map_exit_frozen || old_generation!=g_dluma_native_map_exit_generation ||
        !dluma_project_exit_validate_authority(old_generation,authority))return 0;
+    dluma_asset_mod_runtime_select_map(0);
+    dluma_asset_mod_runtime_select_project(0);
     for(i=0;i<g_dluma_native_mods.count;++i){
         DlumaNativeModEntry* e=&g_dluma_native_mods.entries[i];
         if(!e->global_map_exit_suspended || e->package.manifest.scope!=DLUMA_SCOPE_GLOBAL)continue;
@@ -3895,6 +4526,7 @@ int dluma_native_mods_bind_frontend_after_exit(unsigned int old_generation,
         e->api_owner.state=DLUMA_MOD_OWNER_REVOKING;
         dluma_game_host_context_bind_clean_frontend(&e->api_host);
         e->active_project[0]=e->active_map[0]=0;
+        e->level_kind=DLUMA_LEVEL_FRONTEND;
     }
     if(dluma_atomic_compare_exchange(&g_dluma_native_mods.event_lock,1,0))return 0;
     {
@@ -3983,7 +4615,15 @@ void dluma_native_mods_activate_scope(
 {
     unsigned int count;
     unsigned int index;
+    unsigned int level_kind;
     if(g_dluma_native_map_exit_frozen)return;
+    if ((uint32_t)dluma_atomic_compare_exchange(&g_dluma_restore_actors, 0, 0) != map_generation)
+        dluma_atomic_exchange(&g_dluma_restore_actors, 0);
+    level_kind = !map_name || !map_name[0] || dluma_frontend_level_name_is_frontend(map_name)
+        ? DLUMA_LEVEL_FRONTEND : (project_root && project_root[0]
+            ? DLUMA_LEVEL_CUSTOM : DLUMA_LEVEL_OTHER);
+    dluma_asset_mod_runtime_select_project(level_kind == DLUMA_LEVEL_CUSTOM ? project_root : 0);
+    dluma_asset_mod_runtime_select_map(level_kind == DLUMA_LEVEL_CUSTOM ? map_name : 0);
     dluma_native_lock();
     count = g_dluma_native_mods.count;
     dluma_native_unlock();
@@ -4020,6 +4660,10 @@ void dluma_native_mods_activate_scope(
             entry->active_map,
             DLUMA_ARRAY_COUNT(entry->active_map),
             map_name);
+        entry->level_kind = level_kind;
+        if (entry->api_owner.owner_id == g_dluma_frontend_owner &&
+            (level_kind != DLUMA_LEVEL_CUSTOM || !dluma_frontend_generation_active(map_generation)))
+            dluma_native_retire_run();
         dluma_native_unlock();
     }
 
@@ -4145,18 +4789,21 @@ void dluma_native_mods_activate_scope(
     }
 }
 
-static void dluma_native_dispatch_queued_event(
+static int dluma_native_dispatch_queued_event(
     DlumaNativeModEntry* entry,
-    const DlumaNativeQueuedEvent* queued)
+    const DlumaNativeQueuedEvent* queued,
+    const DlumaProjectileImpact* impact)
 {
     DlumaNativeModApiV2 callbacks;
     DlumaModEventV1 event_value;
+    DlumaProjectileImpactEventV1 impact_event;
+    const DlumaModEventV1* event_arg = &event_value;
     const DlumaApiV1* api;
     char project[128];
     char map[128];
     DWORD epoch;
     int callback_ok = 0;
-    if (!entry || !queued) return;
+    if (!entry || !queued) return 0;
     memset(&callbacks, 0, sizeof(callbacks));
     memset(&event_value, 0, sizeof(event_value));
     dluma_native_lock();
@@ -4173,7 +4820,7 @@ static void dluma_native_dispatch_queued_event(
         entry->api_owner.map_generation != queued->map_generation ||
         !entry->callbacks.event) {
         dluma_native_unlock();
-        return;
+        return 0;
     }
     entry->lifecycle_phase =
         DLUMA_NATIVE_PHASE_POSTING;
@@ -4206,10 +4853,17 @@ static void dluma_native_dispatch_queued_event(
         dluma_native_scope_string(project);
     event_value.map =
         dluma_native_scope_string(map);
+    if (impact) {
+        memset(&impact_event, 0, sizeof(impact_event));
+        impact_event.base = event_value;
+        impact_event.base.struct_size = (uint32_t)sizeof(impact_event);
+        impact_event.impact = *impact;
+        event_arg = &impact_event.base;
+    }
     if (api) {
         __try {
             callback_ok = callbacks.event(
-                api, &event_value) == DLUMA_STATUS_OK;
+                api, event_arg) == DLUMA_STATUS_OK;
         }
         __except(1) { callback_ok = 0; }
     }
@@ -4241,6 +4895,7 @@ static void dluma_native_dispatch_queued_event(
         }
     }
     dluma_native_unlock();
+    return callback_ok;
 }
 
 static void dluma_native_api_event_sink(
@@ -4267,7 +4922,47 @@ static void dluma_native_api_event_sink(
         queued.name, DLUMA_ARRAY_COUNT(queued.name),
         name ? name : "");
     dluma_native_dispatch_queued_event(
-        entry, &queued);
+        entry, &queued, NULL);
+}
+
+int dluma_native_mods_projectile_impact(
+    DlumaModOwner* owner, uint64_t callback_id, uint64_t token,
+    const DlumaProjectileImpact* impact)
+{
+    DlumaNativeModEntry* entry = NULL;
+    DlumaNativeQueuedEvent queued;
+    DlumaModPackageSnapshot current;
+    unsigned int index;
+    if (!owner || !callback_id || !token || !impact ||
+        impact->struct_size < sizeof(*impact) || impact->struct_version != 1U ||
+        impact->map_generation != owner->map_generation ||
+        !impact->projectile.data || !impact->projectile.size ||
+        owner->game_thread_id != GetCurrentThreadId() ||
+        (owner->scope != DLUMA_SCOPE_PROJECT && owner->scope != DLUMA_SCOPE_MAP) ||
+        !dluma_mod_owner_has_access(owner, DLUMA_ACCESS_COMBAT_WRITE)) return 0;
+    dluma_native_lock();
+    for (index = 0; index < g_dluma_native_mods.count; ++index) {
+        if (&g_dluma_native_mods.entries[index].api_owner == owner) {
+            entry = &g_dluma_native_mods.entries[index];
+            break;
+        }
+    }
+    dluma_native_unlock();
+    if (!entry || !entry->snapshot.player_approval_valid ||
+        !entry->snapshot.loaded || !entry->snapshot.pre_init_succeeded ||
+        !entry->active_project[0] || !entry->active_map[0] ||
+        !entry->snapshot.post_init_succeeded) return 0;
+    memset(&current, 0, sizeof(current));
+    current.struct_size = sizeof(current);
+    if (dluma_mod_package_revalidate(&entry->package, &current) != DLUMA_STATUS_OK ||
+        !dluma_mod_manifest_has_access(&current.manifest, DLUMA_ACCESS_COMBAT_WRITE)) return 0;
+    memset(&queued, 0, sizeof(queued));
+    queued.owner_id = owner->owner_id;
+    queued.map_generation = impact->map_generation;
+    queued.callback_id = callback_id;
+    queued.token = token;
+    queued.kind = DLUMA_MOD_EVENT_PROJECTILE_IMPACT;
+    return dluma_native_dispatch_queued_event(entry, &queued, impact);
 }
 
 int dluma_native_mods_enqueue_game_event(
@@ -4400,6 +5095,12 @@ void dluma_native_mods_prepare_game_frame(DlumaGameCapabilitySample* sample)
         dluma_engine_game_frame_authority_status(&g_dluma.engine, GetTickCount64()) !=
             DLUMA_GAME_FRAME_AUTHORITY_STATUS_AUTHORITATIVE)
         return;
+    {
+        uint32_t generation = (uint32_t)dluma_atomic_compare_exchange(&g_dluma_restore_actors, 0, 0);
+        uint32_t live = 0, disabled = 0;
+        if (generation && dluma_native_quiet_actors(generation, 0, &live, &disabled) == 1)
+            dluma_atomic_compare_exchange(&g_dluma_restore_actors, 0, (LONG)generation);
+    }
     dluma_native_lock();
     for (index = 0; index < g_dluma_native_mods.count; ++index) {
         DlumaNativeModEntry* entry = &g_dluma_native_mods.entries[index];
@@ -4412,8 +5113,55 @@ void dluma_native_mods_prepare_game_frame(DlumaGameCapabilitySample* sample)
         dluma_game_backend_prepare_frame_capabilities(&entry->api_capabilities, sample);
         dluma_game_host_context_prepare_capabilities(
             &entry->api_host, &entry->api_capabilities);
+        if (entry->api_owner.owner_id == g_dluma_frontend_owner &&
+            entry->level_kind == DLUMA_LEVEL_CUSTOM &&
+            dluma_mod_owner_has_access(&entry->api_owner, DLUMA_ACCESS_UI_OVERLAY)) {
+            static const char scoped[] = "Owner-scoped Player surface";
+            DlumaStringView message = {scoped, sizeof(scoped) - 1U};
+            (void)dluma_capability_registry_set(&entry->api_capabilities,
+                DLUMA_CAPABILITY_UI_SURFACE, 1, 1, message);
+        }
     }
     dluma_native_unlock();
+}
+
+static unsigned int g_dluma_asset_route_logged;
+
+static void dluma_native_log_asset_route_samples(void)
+{
+    unsigned int drained;
+    for (drained = 0; drained < 2U; ++drained) {
+        DlumaAssetRouteSample sample;
+        char line[256], basename[80], number[24];
+        const char* cursor;
+        const char* name;
+        unsigned int index = 0;
+        if (!dluma_asset_mod_runtime_take_sample(&sample)) break;
+        if (!g_dluma.config.developer_mode || g_dluma_asset_route_logged >= 64U) continue;
+        name = sample.path;
+        for (cursor = sample.path; *cursor; ++cursor)
+            if (*cursor == '/' || *cursor == '\\') name = cursor + 1;
+        while (name[index] && index + 1U < sizeof(basename)) {
+            unsigned char c = (unsigned char)name[index];
+            basename[index++] = (char)(((c >= 'a' && c <= 'z') ||
+                (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '.' || c == '_' || c == '-' || c == ' ') ? c : '_');
+        }
+        basename[index] = 0;
+        dluma_str_copy(line, sizeof(line), sample.kind == 1U ? "public" :
+            sample.kind == 2U ? "native" : "full_path");
+        dluma_str_append(line, sizeof(line), sample.route < 0 ? " bypass " :
+            sample.route > 0 ? " replace " : " pass ");
+        dluma_str_append(line, sizeof(line), basename);
+        dluma_str_append(line, sizeof(line), " mode=");
+        dluma_u64_to_text(sample.mode, number, sizeof(number));
+        dluma_str_append(line, sizeof(line), number);
+        dluma_str_append(line, sizeof(line), " flags=");
+        dluma_u64_to_text(sample.flags, number, sizeof(number));
+        dluma_str_append(line, sizeof(line), number);
+        dluma_log_pair("INFO", "map_script_route_sample", line);
+        ++g_dluma_asset_route_logged;
+    }
 }
 
 void dluma_native_mods_game_thread_pump(
@@ -4425,6 +5173,7 @@ void dluma_native_mods_game_thread_pump(
             &g_dluma_native_mods.pump_active,
             1, 0) != 0)
         return;
+    dluma_native_log_asset_route_samples();
     for (;;) {
         DlumaNativeQueuedEvent queued;
         DlumaNativeModEntry* target = 0;
@@ -4468,7 +5217,7 @@ void dluma_native_mods_game_thread_pump(
                     queued.name);
             else
                 dluma_native_dispatch_queued_event(
-                    target, &queued);
+                    target, &queued, NULL);
             dluma_native_finish_pending_cleanup(target);
         }
     }
@@ -4564,6 +5313,8 @@ void dluma_native_mods_shutdown_chain(HMODULE original_gamedll,
 {
     int i;
     unsigned int claimed_count;
+    dluma_asset_mod_runtime_select_map(0);
+    dluma_asset_mod_runtime_select_project(0);
     (void)original_gamedll;
     dluma_native_lock();
     claimed_count = g_dluma_native_mods.count;
@@ -4652,6 +5403,7 @@ void dluma_native_mods_shutdown_chain(HMODULE original_gamedll,
             dluma_log_pair("WARN", "native_shutdown_withheld", id);
         }
         dluma_native_lock();
+        dluma_native_frontend_release_locked(api_owner->owner_id);
         if (index < g_dluma_native_mods.count &&
             g_dluma_native_mods.entries[index].lifecycle_phase ==
                 DLUMA_NATIVE_PHASE_SHUTTING_DOWN &&

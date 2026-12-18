@@ -116,11 +116,33 @@ static int get_character(DlumaAppearanceCatalog* catalog, int32_t id)
     return found;
 }
 
+static int view_session(const DlumaPlayerActorFrame* frame, NativeAppearanceView* view)
+{
+    const BYTE* base;
+    const BYTE* logical;
+    if (!frame || !frame->player || !frame->gamedll ||
+        frame->gamedll_size <= AP_GAME_SLOT + sizeof(void*)) return 0;
+    base = (const BYTE*)frame->gamedll;
+    if (!dluma_is_readable(base + AP_GAME_SLOT, sizeof(void*))) return 0;
+    view->game = pointer_at(base, AP_GAME_SLOT);
+    if (!dluma_is_readable(view->game, 2736U) ||
+        pointer_at(view->game, 0) != base + AP_GAME_VTABLE) return 0;
+    view->session = pointer_at(view->game, 1288U);
+    if (!dluma_is_readable(view->session, 192U)) return 0;
+    logical = pointer_at(view->session, 184U);
+    return dluma_is_readable(logical, 96U) && pointer_at(logical, 80U) &&
+        pointer_at(logical, 88U) == frame->player;
+}
+
+static int open_session(DlumaPlayerActorFrame* frame, NativeAppearanceView* view)
+{
+    return dluma_player_actor_binding_current_frame(frame) && view_session(frame, view);
+}
+
 static int open_view(DlumaAppearanceCatalog* catalog, NativeAppearanceView* view)
 {
     const BYTE* base;
     const BYTE* player;
-    const BYTE* logical;
     const BYTE* module;
     const BYTE* state;
     const BYTE* manager;
@@ -130,23 +152,14 @@ static int open_view(DlumaAppearanceCatalog* catalog, NativeAppearanceView* view
     AppearanceTest use_player_unlocks;
     uint32_t vector_count, count;
 
-    if (!dluma_player_actor_binding_current_frame(&catalog->frame) ||
+    if (!open_session(&catalog->frame, view) ||
         catalog->frame.gamedll_size <= AP_STATE_SLOT + sizeof(void*)) return 0;
     base = (const BYTE*)catalog->frame.gamedll;
     player = catalog->frame.player;
     if (!dluma_is_readable(base + AP_STATE_SLOT, sizeof(void*)) ||
-        !dluma_is_readable(base + AP_GAME_SLOT, sizeof(void*)) ||
         !dluma_is_readable(base + AP_CHARACTERS_SLOT, sizeof(void*) + sizeof(int32_t)) ||
         !dluma_is_readable(player, AP_PLAYER_CHARACTER + sizeof(int32_t)))
         return 0;
-    view->game = pointer_at(base, AP_GAME_SLOT);
-    if (!dluma_is_readable(view->game, 2736U) ||
-        pointer_at(view->game, 0) != base + AP_GAME_VTABLE) return 0;
-    view->session = pointer_at(view->game, 1288U);
-    if (!dluma_is_readable(view->session, 192U)) return 0;
-    logical = pointer_at(view->session, 184U);
-    if (!dluma_is_readable(logical, 96U) || !pointer_at(logical, 80U) ||
-        pointer_at(logical, 88U) != player) return 0;
     module = pointer_at(player, AP_PLAYER_MODULE);
     state = pointer_at(base, AP_STATE_SLOT);
     manager = pointer_at(view->game, 2728U);
@@ -264,6 +277,27 @@ static int solo_owner(const NativeAppearanceView* view)
      * assigns 0 to Singleplayer, 1 to multiplayer, and 2 to LAN. Workshop
      * uses SessionCooperativeDI even when this mode is Singleplayer. */
     return int_at(view->session, 80U) == 0;
+}
+
+int dluma_player_frame_networked(const DlumaPlayerActorFrame* frame)
+{
+    NativeAppearanceView view = {0};
+    __try {
+        if (view_session(frame, &view)) return !solo_owner(&view);
+    } __except (1) {
+        return -1;
+    }
+    return -1;
+}
+
+int dluma_player_session_networked(void)
+{
+    DlumaPlayerActorFrame frame = {0};
+    __try {
+        if (dluma_player_actor_binding_current_frame(&frame))
+            return dluma_player_frame_networked(&frame);
+    } __except (1) { return -1; }
+    return -1;
 }
 
 static DlumaAppearanceReason validate_definition(const DlumaAppearanceCatalog* current,

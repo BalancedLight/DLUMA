@@ -1,0 +1,27 @@
+<<<?xml version="1.0"?>>>
+
+QuestsDefinitions -level=dluma_api_lab
+    quest Quest_DlumaMagicSession1 -final=true
+        ,BLOCK _ -obj=&DLUMAMagicStory_Observe&
+            ,wait <<Observe the first spell>> 15
+                ,debugpos SpawnPoint MapStart
+            ,call-mod <<MagicReveal>> -mod=example.magic-story-proof -handler=session1-reveal -arguments={} -wait=0
+        ,checkpoint <<MagicRespawnCheckpoint>> SpawnPoint MapStart
+        ,call-mod <<CheckpointReached>> -mod=example.magic-story-proof -handler=checkpoint-reached -arguments={"checkpoint_id":"MagicRespawnCheckpoint"} -wait=0
+        ,call-mod <<Session1WardLesson>> -mod=example.magic-story-proof -handler=session1-ward-lesson -arguments={"checkpoint_id":"MagicRespawnCheckpoint"} -wait=0
+        ,BLOCK _ -obj=&DLUMAMagicStory_AwaitWard&
+            ,semaphore <<AwaitWard>>
+        ,BLOCK _ -obj=&DLUMAMagicStory_WardGranted&
+            ,call-mod <<WardGranted>> -mod=example.magic-story-proof -handler=ward-granted -arguments={} -wait=0
+            ,semaphore <<AwaitWardReward>>
+        ,BLOCK _ -obj=&DLUMAMagicStory_WardGranted&
+            ,call-mod <<ResumeWardCheckpoint>> -mod=example.magic-story-proof -handler=ward-checkpoint-resumed -arguments={"checkpoint_id":"WardTrainedCheckpoint"} -wait=0
+            ,call-mod <<WardCheckpointReplay>> -mod=example.magic-story-proof -handler=ward-checkpoint-resumed -arguments={"checkpoint_id":"WardTrainedCheckpoint"} -wait=0
+            ,semaphore <<HoldWardCheckpoint>>
+        ,BLOCK _ -obj=&DLUMAMagicStory_Complete&
+            ,give-weapon <<GrantTrialWand>> -weapon_id=DlumaRepeatCastTrial -count=2
+            ,call-mod <<WardEquipmentGranted>> -mod=example.magic-story-proof -handler=ward-equipment-granted -arguments={} -wait=0
+            ,checkpoint <<WardTrainedCheckpoint>> SpawnPoint MapStart
+            ,call-mod <<WardTrainedCheckpointReached>> -mod=example.magic-story-proof -handler=ward-checkpoint-captured -arguments={"checkpoint_id":"WardTrainedCheckpoint"} -wait=0
+            ,call-mod <<WardPracticeII>> -mod=example.magic-story-proof -handler=session1-ward-practice -arguments={"checkpoint_id":"WardTrainedCheckpoint"} -wait=0
+            ,semaphore <<MagicTrainingComplete>>

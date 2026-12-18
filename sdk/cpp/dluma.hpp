@@ -174,6 +174,11 @@ public:
         if (!table_ || !table_->vitals) return DLUMA_STATUS_UNAVAILABLE;
         return table_->vitals(table_->context, &request, &result);
     }
+    DlumaStatus get_skill_rank(const DlumaNamedRequest& request,
+                     DlumaPlayerSkillRankResult& result) const noexcept {
+        if (!table_ || !table_->get_skill_rank) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->get_skill_rank(table_->context, &request, &result);
+    }
 };
 
 class events_service final : public service_ref<DlumaEventsV1> {
@@ -611,6 +616,26 @@ public:
     }
 };
 
+class combat_service final : public service_ref<DlumaCombatV1> {
+public:
+    using service_ref<DlumaCombatV1>::service_ref;
+    DlumaStatus deal_damage(const DlumaDealDamageRequest& request,
+                     DlumaDamageResult& result) const noexcept {
+        if (!table_ || !table_->deal_damage) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->deal_damage(table_->context, &request, &result);
+    }
+    DlumaStatus radial_damage(const DlumaRadialDamageRequest& request,
+                     DlumaDamageResult& result) const noexcept {
+        if (!table_ || !table_->radial_damage) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->radial_damage(table_->context, &request, &result);
+    }
+    DlumaStatus on_projectile_impact(const DlumaEventSubscribeRequest& request,
+                     DlumaTokenResult& result) const noexcept {
+        if (!table_ || !table_->on_projectile_impact) return DLUMA_STATUS_UNAVAILABLE;
+        return table_->on_projectile_impact(table_->context, &request, &result);
+    }
+};
+
 class context final {
 public:
     explicit constexpr context(const DlumaApiV1* api) noexcept : api_(api) {}
@@ -738,6 +763,14 @@ public:
         return mod_handlers_service(&storage_mod_handlers_);
     }
 
+    combat_service combat() const noexcept {
+        DlumaCombatV1 table{};
+        table.struct_size = sizeof(table);
+        if (!load(DLUMA_SERVICE_COMBAT_V1, table)) return {};
+        storage_combat_ = table;
+        return combat_service(&storage_combat_);
+    }
+
 private:
     template <typename Table>
     bool load(const char* id, Table& table) const noexcept {
@@ -762,6 +795,7 @@ private:
     mutable DlumaUiSurfaceV1 storage_ui_surface_{};
     mutable DlumaHudV1 storage_hud_{};
     mutable DlumaModHandlersV1 storage_mod_handlers_{};
+    mutable DlumaCombatV1 storage_combat_{};
 };
 
 } // namespace dluma

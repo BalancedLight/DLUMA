@@ -121,6 +121,30 @@ def test_every_family_member_is_gated_and_restored_as_one_unit():
     assert "active scope retained for process lifetime" in source
 
 
+def test_static_session_exit_is_scoped_to_the_confirmed_destroy_call():
+    source = SOURCE.read_text(encoding="utf-8")
+    media = (ROOT / "src" / "dlw_player_media_adapter.c").read_text(encoding="utf-8")
+    guard = source[source.index('static int EnterOwnedStaticExit('):
+                   source.index('extern "C" void dluma_static_session_exit_end')]
+    shutdown = (ROOT / "src" / "dlw_shutdown.c").read_text(encoding="utf-8")
+    assert shutdown.index("dluma_frontend_note_final_close();") < shutdown.index("dluma_engine_quiesce(")
+    assert "g_static_only && EnterOwnedStaticExit(generation,level)" in guard
+    assert "state != 5U" in guard
+    assert "dluma_custom_main_menu_static_background_active()" in guard
+    assert "dluma_frontend_exit_level_matches(generation, level)" in guard
+    assert "g_pending_scope" in guard and "ClearPendingScope" not in guard
+    assert "g_static_only && &site != &g_sites.back()" in source
+    assert source.index('"1078a40",') > source.index('"10739b0",')
+    hook = media[media.index("static ULONG_PTR __fastcall dluma_player_media_destroy_state_hook("):
+                 media.index("static int dluma_player_media_install_exit_hook(")]
+    begin = hook.index("dluma_static_session_exit_begin(")
+    call = hook.index("result = original(game, state)", begin)
+    release = hook.index("dluma_static_session_exit_end(", call)
+    assert "__finally" in hook[call:release]
+    assert release < hook.index("dluma_player_static_exit_completed(", release)
+    assert "!*session && dluma_frontend_generation_active(generation)" in media
+
+
 def test_pending_campaign_scope_can_handoff_to_the_session_destroy_thread():
     assert pending_scope_would_activate(
         pending_map="run",

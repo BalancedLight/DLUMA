@@ -272,15 +272,16 @@ int dluma_player_variables_binding_ready(void)
     return dluma_player_validate_adapter();
 }
 
-int dluma_player_variables_binding_local_state(void** out_player_state)
+int dluma_player_state_binding_borrow(void* gamedll, void** out_player_state)
 {
     void** global;
     void* player_state;
     if (out_player_state) *out_player_state = 0;
-    if (!dluma_player_validate_adapter() || !g_dluma_player_gamedll)
+    if (!gamedll || (uintptr_t)gamedll > UINTPTR_MAX - DLUMA_PLAYER_LOCAL_STATE_GLOBAL_RVA ||
+        (uintptr_t)gamedll > UINTPTR_MAX - DLUMA_PLAYER_STATE_VTABLE_RVA)
         return 0;
     global = (void**)(
-        (unsigned char*)g_dluma_player_gamedll +
+        (unsigned char*)gamedll +
         DLUMA_PLAYER_LOCAL_STATE_GLOBAL_RVA);
     if (!dluma_player_memory_readable(global, sizeof(*global)))
         return 0;
@@ -288,11 +289,19 @@ int dluma_player_variables_binding_local_state(void** out_player_state)
     if (!player_state ||
         !dluma_player_memory_readable(player_state, sizeof(void*)) ||
         *(uintptr_t*)player_state !=
-            (uintptr_t)g_dluma_player_gamedll +
+            (uintptr_t)gamedll +
             DLUMA_PLAYER_STATE_VTABLE_RVA)
         return 0;
     if (out_player_state) *out_player_state = player_state;
     return 1;
+}
+
+int dluma_player_variables_binding_local_state(void** out_player_state)
+{
+    if (out_player_state) *out_player_state = 0;
+    if (!dluma_player_validate_adapter() || !g_dluma_player_gamedll)
+        return 0;
+    return dluma_player_state_binding_borrow(g_dluma_player_gamedll, out_player_state);
 }
 
 uint32_t dluma_player_variables_binding_definition_count(void)

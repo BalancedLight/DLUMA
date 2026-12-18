@@ -1,0 +1,7 @@
+!String(s, s)
+
+String("LoadingMsg_Loading", " ")
+String("Background_Loading", " ")
+String("MLoading_LoadingMapName", " ")
+String("COMMUNITY_MAP_WARN1", " ")
+String("COMMUNITY_MAP_WARN2", " ")

@@ -1,0 +1,31 @@
+// Add these declarations inside main() in the disposable project's Workshop inventory script.
+Item("DlumaRepeatCastTrial", CategoryType_Throwable)
+{
+    Name("&DlumaRepeatCastTrial_N&");
+    ItemType(ItemType_MagicWandThrowable);
+    Visibility(true);
+    MaxStackCount(9);
+    Mesh("wand_fire_freeze.msh");
+    Skin("Default");
+    AnimPrefix("magicwand");
+    HudIcon("wand_fire_freeze");
+    AnotherItemToThrow("DevRightHandofgloVA");
+    AttachToLeftHand(true);
+    EquipmentSlot(0);
+    Color(Color_Violet);
+}
+Item("DlumaRepeatCastTrialII", CategoryType_Throwable)
+{
+    Name("&DlumaRepeatCastTrialII_N&");
+    ItemType(ItemType_MagicWandThrowable);
+    Visibility(true);
+    MaxStackCount(9);
+    Mesh("wand_fire_freeze.msh");
+    Skin("Default");
+    AnimPrefix("magicwand");
+    HudIcon("wand_fire_freeze");
+    AnotherItemToThrow("DevRightHandofgloVA");
+    AttachToLeftHand(true);
+    EquipmentSlot(0);
+    Color(Color_Violet);
+}

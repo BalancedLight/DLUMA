@@ -1,5 +1,24 @@
 local mod = dluma.mod()
 local mode = dluma.current_project()
+if mode:sub(1,6)=='skill_' then
+    if mode=='skill_invalid' then
+        for _, id in ipairs({'', string.rep('x',129), 'bad\0id'}) do
+            local value, problem = dluma.player.get_skill_rank(id)
+            assert(value == nil and problem.code == 'invalid_argument')
+        end
+    else
+        local value, problem = dluma.player.get_skill_rank('step')
+        local expected = {skill_zero=0, skill_learned=1}
+        if expected[mode] then
+            assert(value == expected[mode] and problem == nil)
+        else
+            local codes = {skill_missing='not_found', skill_unavailable='unsupported_capability',
+                skill_stale='stale_map_generation', skill_denied='permission_denied'}
+            assert(value == nil and problem.code == codes[mode], problem and problem.code)
+        end
+    end
+    return mod
+end
 if mode:sub(1,6)=='watch_' then
     local watch=dluma.std.watch_player_alive
     assert(type(watch)=='function','missing watch_player_alive helper')

@@ -363,7 +363,18 @@ public static unsafe class BootstrapEntryPoints
                     return 1;
                 }
 
-                if (value->Kind is 11 or 12 or 13)
+                if (value->Kind == 14)
+                {
+                    if (value->StructSize < (uint)sizeof(NativeProjectileImpactEventV1))
+                        return Fail(diagnostic, diagnosticCapacity, "Malformed projectile impact event.");
+                    var impact = (NativeProjectileImpactEventV1*)value;
+                    if (impact->Impact.StructSize < (uint)sizeof(NativeProjectileImpact) ||
+                        impact->Impact.StructVersion != NativeConstants.StructVersion ||
+                        impact->Impact.MapGeneration != value->MapGeneration)
+                        return Fail(diagnostic, diagnosticCapacity, "Malformed projectile impact payload.");
+                    state.Context.DispatchProjectileImpact(*impact);
+                }
+                else if (value->Kind is 11 or 12 or 13)
                 {
                     if (value->StructSize < (uint)sizeof(NativeExtendedEventV1))
                         return Fail(diagnostic, diagnosticCapacity, "Malformed extended managed event.");

@@ -7,6 +7,14 @@ typedef ULONG_PTR (__fastcall *DlumaRestartModalFn)(void *, unsigned int, unsign
     const DlumaTtlString *, const DlumaTtlString *);
 static DlumaRestartDialog g_dluma_restart_dialog;
 static DlumaRestartDelivery g_dluma_restart_delivery;
+static DlumaPauseWarning g_dluma_pause_warning;
+static volatile LONG g_dluma_pause_warning_operation;
+static volatile LONG g_dluma_pause_warning_dismissed;
+static uintptr_t g_dluma_pause_warning_level;
+static uintptr_t g_dluma_pause_warning_owner;
+static int g_dluma_pause_warning_screen_id = -1;
+static unsigned int g_dluma_pause_warning_generation;
+static unsigned char g_dluma_pause_warning_close_pending;
 #include "dlw_restart_admission.h"
 static volatile LONG g_dluma_restart_admission;
 static DlumaRestartResponseFn g_dluma_restart_response_original[4][2];
@@ -67,6 +75,20 @@ static int dluma_ui_restart_binding(void *owner, void **dialog_out, int linked)
     *dialog_out=dialog;return 1;
 }
 
+/* Only the owned warning colors the shared question. Restore the stock
+ * MenuYesNoDialog body before Hide hands the dialog to the next user. */
+static void dluma_ui_pause_question(void* dialog,int warning)
+{
+    DlumaUiVec3 color={0.557f,0.557f,0.557f};
+    void *body=dluma_ui_find_required_child(dialog,"TextQuestion");
+    if (!body) return;
+    if (warning) {
+        color.x=1.0f; color.y=color.z=0.16f;
+        dluma_ui_set_text_element_long(body,"STOP HIDING");
+    }
+    if (g_dluma_set_text_element_color) g_dluma_set_text_element_color(body,&color);
+}
+
 static ULONG_PTR dluma_ui_restart_response(void *owner,unsigned int operation,
     unsigned int kind,unsigned int negative)
 {
@@ -79,14 +101,21 @@ static ULONG_PTR dluma_ui_restart_response(void *owner,unsigned int operation,
        dluma_restart_dialog_matches(&g_dluma_restart_dialog,(uintptr_t)owner,
           (uintptr_t)dialog,g_dluma.active_project_owner_transition_generation,operation)) {
         unsigned int revision=g_dluma_restart_dialog.revision;
+        int pause_warning = operation == (unsigned int)dluma_atomic_compare_exchange(
+            &g_dluma_pause_warning_operation, 0, 0);
         DlumaMenuHideFn cleanup=(DlumaMenuHideFn)(*(void ***)owner)[0x930/8];
         /* Clear first: stock Hide invokes callbacks and can re-enter. Both OK
          * and Escape dismiss this informational notice, never restart the game. */
+        if (pause_warning) dluma_ui_pause_question(dialog,0);
         dluma_restart_dialog_cancel(&g_dluma_restart_dialog);
         cleanup(owner,0);
         dluma_atomic_decrement((volatile LONG *)&g_dluma_restart_delivery.pending);
-        (void)dluma_restart_acknowledge_revision(&g_dluma_ui_restart_state,revision);
-        dluma_log_pair("INFO","restart_notice_result",negative?"dismissed":"acknowledged");
+        if (pause_warning)
+            dluma_atomic_exchange(&g_dluma_pause_warning_dismissed, 1);
+        else if (revision != 0xFFFFFFFFU)
+            (void)dluma_restart_acknowledge_revision(&g_dluma_ui_restart_state,revision);
+        dluma_log_pair("INFO",pause_warning ? "pause_warning_result" : "restart_notice_result",
+            negative ? "dismissed" : "acknowledged");
     } else if(dluma_restart_operation_issued(g_dluma_restart_operations_issued,operation)) {
         /* Issued IDs remain ours after dismissal, owner invalidation, and map
          * changes. A stale delivery must neither touch a new dialog nor enter

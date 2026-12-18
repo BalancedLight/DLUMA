@@ -7,6 +7,7 @@
 
 #include "../bindings/dlw_player_variables_binding.h"
 #include "../bindings/dlw_player_actor_binding.h"
+#include "../dlw_native_gameplay.h"
 
 #include <float.h>
 #include <stdint.h>
@@ -111,6 +112,10 @@ void dluma_player_service_prepare_capabilities(
     dluma_player_service_set_capability(
         registry, DLUMA_CAPABILITY_PLAYER_VITALS, 1, ready,
         ready ? "ready" : "exact-build PlayerDI vitals binding unavailable");
+    ready = dluma_native_gameplay_player_skill_rank_supported();
+    dluma_player_service_set_capability(
+        registry, DLUMA_CAPABILITY_PLAYER_SKILLS, 1, ready,
+        ready ? "ready" : "exact-build player skill binding unavailable");
 }
 
 static int dluma_player_service_copy_view(
@@ -642,6 +647,35 @@ static DlumaStatus dluma_player_service_vitals(
     return DLUMA_STATUS_OK;
 }
 
+static DlumaStatus dluma_player_service_skill_rank(
+    const DlumaModOwner* owner, const DlumaNamedRequest* request,
+    DlumaPlayerSkillRankResult* result)
+{
+    char name[129];
+    uint64_t owner_id;
+    uint32_t map_generation, owner_generation, rank;
+    int copied;
+    if (!owner || !request || !result || !request->name.size ||
+        !dluma_player_service_copy_view(name, sizeof(name), request->name) ||
+        strlen(name) != request->name.size)
+        return DLUMA_STATUS_INVALID_ARGUMENT;
+    if (owner->state != DLUMA_MOD_OWNER_ACTIVE) return DLUMA_STATUS_OWNER_REVOKED;
+    owner_id = owner->owner_id;
+    map_generation = owner->map_generation;
+    owner_generation = owner->generation;
+    if (!map_generation) return DLUMA_STATUS_UNAVAILABLE;
+    copied = dluma_native_gameplay_read_player_skill_rank(map_generation, name, &rank);
+    if (owner->state != DLUMA_MOD_OWNER_ACTIVE || owner->owner_id != owner_id)
+        return DLUMA_STATUS_OWNER_REVOKED;
+    if (owner->map_generation != map_generation || owner->generation != owner_generation)
+        return DLUMA_STATUS_STALE_HANDLE;
+    if (copied < 0) return DLUMA_STATUS_NOT_FOUND;
+    if (!copied) return DLUMA_STATUS_UNAVAILABLE;
+    result->rank = rank;
+    result->map_generation = map_generation;
+    return DLUMA_STATUS_OK;
+}
+
 static DlumaStatus dluma_player_service_vitals_snapshot(
     const DlumaModOwner* owner, DlumaPlayerVitalsResult* result)
 {
@@ -691,6 +725,9 @@ DlumaStatus dluma_player_service_invoke(
             owner, operation_id, (const DlumaObjectRequest*)request, result);
     case 3016U:
         return dluma_player_service_vitals_snapshot(owner, (DlumaPlayerVitalsResult*)result);
+    case 3017U:
+        return dluma_player_service_skill_rank(owner, (const DlumaNamedRequest*)request,
+            (DlumaPlayerSkillRankResult*)result);
     case 3008U:
         return dluma_player_service_variable_names(
             (DlumaStringListResult*)result);

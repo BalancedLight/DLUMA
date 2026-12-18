@@ -53,14 +53,16 @@ typedef struct HudTracked {
     void* element; void* object; void* root;
     char screen[DLUMA_HUD_SCREEN_CAPACITY];
     uint64_t reset_generation;
-    unsigned char requested, hidden, next_hidden, next_show;
+    unsigned char requested, hidden, next_hidden, next_show, applied;
 } HudTracked;
 /* Stock HUD documents can contain over four thousand elements. Keep the
  * traversal bounded while allowing their complete tree to be resolved. */
 #define HUD_NODE_LIMIT 8192U
 #define HUD_NODE_BUCKETS 16384U
 #define HUD_NODE_PROBE_LIMIT 64U
+#define HUD_NODE_DUPLICATE 0x80000000U
 #define HUD_TRACK_LIMIT 128U
+#define HUD_MISSING_SCREEN_LIMIT (DLUMA_HUD_RULE_LIMIT+HUD_TRACK_LIMIT)
 #define HUD_DIAGNOSTIC_REGION_LIMIT 128U
 static struct {
     HMODULE engine; HMODULE checked_engine; BYTE* target; BYTE patch[16]; HudVisible original;
@@ -95,8 +97,10 @@ static struct {
     unsigned diagnostic_region_count;
 #endif
     int installed; void* level;
-    unsigned node_count, tracked_count;
+    unsigned node_count, tracked_count, missing_screen_count;
     unsigned node_index[HUD_NODE_BUCKETS]; /* node index + 1; zero is vacant */
+    unsigned id_index[HUD_NODE_BUCKETS],path_index[HUD_NODE_BUCKETS];
+    char missing_screens[HUD_MISSING_SCREEN_LIMIT][DLUMA_HUD_SCREEN_CAPACITY];
     HudNode nodes[HUD_NODE_LIMIT]; HudTracked tracked[HUD_TRACK_LIMIT];
 } g_hud;
 
@@ -200,6 +204,8 @@ static void dluma_hud_apply_impl(const DlumaHudVisibilityRule* rules,unsigned co
 static void dluma_hud_nodes_clear(void)
 {
     g_hud.node_count=0; memset(g_hud.node_index,0,sizeof(g_hud.node_index));
+    memset(g_hud.id_index,0,sizeof(g_hud.id_index));
+    memset(g_hud.path_index,0,sizeof(g_hud.path_index)); g_hud.missing_screen_count=0;
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     g_hud.diagnostic_region_count=0;
 #endif
@@ -257,16 +263,53 @@ static int dluma_hud_node_slot(void* element,unsigned* slot)
     }
     return -1;
 }
+/* Screen names are case-insensitive. Authored element IDs and paths are not. */
+static int dluma_hud_key_slot(const char* screen,const char* key,int path,unsigned* slot)
+{
+    const unsigned* index=path?g_hud.path_index:g_hud.id_index;
+    uint32_t hash=2166136261U; unsigned i; const unsigned char* p;
+    for(p=(const unsigned char*)screen;*p;p++) {
+        unsigned c=*p; if(c>='A' && c<='Z') c+='a'-'A'; hash=(hash^c)*16777619U;
+    }
+    hash=(hash^0xffU)*16777619U;
+    for(p=(const unsigned char*)key;*p;p++) hash=(hash^*p)*16777619U;
+    for(i=0;i<HUD_NODE_PROBE_LIMIT;i++) {
+        unsigned at=(hash+i)&(HUD_NODE_BUCKETS-1U),entry=index[at],number=entry&~HUD_NODE_DUPLICATE;
+        const HudNode* node;
+        if(!entry) { *slot=at; return 0; }
+        if(!number || number>g_hud.node_count) return -1;
+        node=&g_hud.nodes[number-1U];
+        if(!dluma_stricmp(node->screen,screen) && !dluma_strcmp(path?node->path:node->id,key)) {
+            *slot=at; return entry&HUD_NODE_DUPLICATE?2:1;
+        }
+    }
+    return -1;
+}
+static int dluma_hud_index_node(unsigned number)
+{
+    HudNode* node=&g_hud.nodes[number-1U]; unsigned slot; int state;
+    if(node->id[0]) {
+        state=dluma_hud_key_slot(node->screen,node->id,0,&slot); if(state<0) return 0;
+        if(state) g_hud.id_index[slot]|=HUD_NODE_DUPLICATE; else g_hud.id_index[slot]=number;
+    }
+    if(node->path[0]) {
+        state=dluma_hud_key_slot(node->screen,node->path,1,&slot); if(state<0) return 0;
+        if(state) g_hud.path_index[slot]|=HUD_NODE_DUPLICATE; else g_hud.path_index[slot]=number;
+    }
+    return 1;
+}
 static void dluma_hud_nodes_rollback(unsigned count)
 {
     unsigned i;
     g_hud.node_count=count; memset(g_hud.node_index,0,sizeof(g_hud.node_index));
+    memset(g_hud.id_index,0,sizeof(g_hud.id_index)); memset(g_hud.path_index,0,sizeof(g_hud.path_index));
     for(i=0;i<count;i++) {
         unsigned slot;
         if(dluma_hud_node_slot(g_hud.nodes[i].element,&slot)!=0) {
             dluma_hud_nodes_clear(); return;
         }
         g_hud.node_index[slot]=i+1U;
+        if(!dluma_hud_index_node(i+1U)) { dluma_hud_nodes_clear(); return; }
     }
 }
 static void dluma_hud_reset_locked(void)
@@ -425,6 +468,7 @@ static int add_node(void* element,void* root,void* parent_element,const char* sc
         if(a+(a?1:0)+b>=sizeof(n->path)) return 0;
         memcpy(n->path,parent,a); if(a && b) n->path[a++]='/'; memcpy(n->path+a,n->id,b+1);
     }
+    if(!dluma_hud_index_node(index+1U)) return 0;
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     if(g_hud.diagnostic_traversal) {
         size_t path_length=strlen(n->path),target_length=strlen(g_hud.diagnostic_target);
@@ -511,6 +555,7 @@ static int scan_screen(const char* name)
     HudString key={name,(unsigned)strlen(name),(unsigned)strlen(name)}; int id; void* root; void* owner;
     char script[512]; const char* base; unsigned i,start=g_hud.node_count;
     for(i=0;i<start;i++) if(!dluma_stricmp(g_hud.nodes[i].screen,name)) return 1;
+    for(i=0;i<g_hud.missing_screen_count;i++) if(!dluma_stricmp(g_hud.missing_screens[i],name)) return 1;
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
     if(g_hud.diagnostic_traversal) {
         int found=dluma_hud_diagnostic_find_screen(g_hud.level,name,&root);
@@ -530,7 +575,11 @@ static int scan_screen(const char* name)
             id=g_hud.lookup(g_hud.level,&key); root=id>=0?g_hud.screen(g_hud.level,id):0;
         }
     }
-    if(!root) return 1;
+    if(!root) {
+        if(g_hud.missing_screen_count<HUD_MISSING_SCREEN_LIMIT)
+            dluma_str_copy(g_hud.missing_screens[g_hud.missing_screen_count++],DLUMA_HUD_SCREEN_CAPACITY,name);
+        return 1;
+    }
     owner=g_hud.owner(root);
     if(!owner || g_hud.screen_id(owner)!=id || !string_copy(script,sizeof(script),g_hud.script(owner))) return 0;
     base=script; for(i=0;script[i];i++) if(script[i]=='/' || script[i]=='\\') base=script+i+1;
@@ -619,6 +668,35 @@ int dluma_hud_visibility_backend_validate(const DlumaHudVisibilityRule* rule)
     __try { if(level(&current)) { if(current!=g_hud.level) dluma_hud_reset_now(); g_hud.level=current; dluma_hud_nodes_clear(); result=resolve(rule,&found); } } __except(1) { result=0; }
     dluma_hud_resolver_leave();
     return result;
+}
+/* The apply pass indexes current trees. Individual API validation continues
+ * to use the ordinary resolver and borrows no pointers across passes. */
+static int resolve_indexed(const DlumaHudVisibilityRule* rule,HudNode** found)
+{
+    const char* selector=rule->target; int path,state; unsigned slot;
+    *found=0;
+    if(!selector[0]) return 0;
+    if(selector[0]=='/' || !strcmp(selector,"screen")) return resolve(rule,found);
+    if(!scan_screen(rule->screen)) return -2;
+    path=strchr(selector,'/')!=0;
+    state=dluma_hud_key_slot(rule->screen,selector,path,&slot);
+    if(state<0) return -2;
+    if(state==2) return -1;
+    if(!state) return 0;
+    *found=&g_hud.nodes[((path?g_hud.path_index:g_hud.id_index)[slot]&~HUD_NODE_DUPLICATE)-1U];
+    if(path) {
+        const char* segment=selector; char prefix[DLUMA_HUD_TARGET_CAPACITY];
+        while((segment=strchr(segment,'/'))!=0) {
+            size_t length=(size_t)(segment-selector); unsigned parent_slot; int parent_state;
+            if(length>=sizeof(prefix)) return -2;
+            memcpy(prefix,selector,length); prefix[length]=0;
+            parent_state=dluma_hud_key_slot(rule->screen,prefix,1,&parent_slot);
+            if(parent_state<0) return -2;
+            if(parent_state==2) return -1;
+            ++segment;
+        }
+    }
+    return 1;
 }
 int dluma_hud_visibility_backend_position_available(void)
 {
@@ -1316,12 +1394,15 @@ static void dluma_hud_apply_impl(const DlumaHudVisibilityRule* rules,unsigned co
         lock();
         for(i=0;i<g_hud.tracked_count;) {
             HudTracked* t=&g_hud.tracked[i];
-            for(j=0;j<g_hud.node_count;j++) if(g_hud.nodes[j].element==t->element && g_hud.nodes[j].object==t->object && g_hud.nodes[j].root==t->root) break;
-            if(j==g_hud.node_count) { *t=g_hud.tracked[--g_hud.tracked_count]; continue; }
+            unsigned slot; int exists=dluma_hud_node_slot(t->element,&slot);
+            if(exists!=1 || g_hud.nodes[g_hud.node_index[slot]-1U].object!=t->object ||
+               g_hud.nodes[g_hud.node_index[slot]-1U].root!=t->root) {
+                *t=g_hud.tracked[--g_hud.tracked_count]; continue;
+            }
             t->next_hidden=t->next_show=0; i++;
         }
         unlock();
-        for(i=0;i<count;i++) if(resolve(&rules[i],&found)==1) {
+        for(i=0;i<count;i++) if(resolve_indexed(&rules[i],&found)==1) {
             unsigned char requested=0; int initial;
             lock();
             for(j=0;j<g_hud.tracked_count;j++) if(g_hud.tracked[j].element==found->element) break;
@@ -1346,11 +1427,57 @@ static void dluma_hud_apply_impl(const DlumaHudVisibilityRule* rules,unsigned co
             if(g_hud.resolver_gate.reset_pending) { unlock(); return; }
             copy=g_hud.tracked[i]; retire=!copy.next_hidden && !copy.next_show;
             g_hud.tracked[i].hidden=copy.next_hidden;
+            g_hud.tracked[i].applied=1;
             if(retire) g_hud.tracked[i]=g_hud.tracked[--g_hud.tracked_count]; else i++;
             unlock();
-            g_hud.original(copy.element,retire?copy.requested:!copy.next_hidden);
+            if(retire || !copy.applied || copy.hidden!=copy.next_hidden)
+                g_hud.original(copy.element,retire?copy.requested:!copy.next_hidden);
         }
     } __except(1) { /* Drop references; never restore through an expired tree. */ dluma_hud_reset_now(); }
+}
+/* Return an identity stamp only. UI pointers are used only during the borrowed
+ * game-frame call. A full tree pass remains necessary when the stamp changes
+ * and periodically while it remains stable. */
+int dluma_hud_visibility_reconciliation_due(int same,uint64_t now,uint64_t last)
+{ return !same || now<last || now-last>=200U; }
+int dluma_hud_visibility_backend_screen_stamp(const DlumaHudVisibilityRule* rules,
+    unsigned count,uint64_t* stamp)
+{
+    void* current=0; unsigned i,j; uint64_t hash=1469598103934665603ULL;
+    int ok=0;
+    if(!stamp || count>DLUMA_HUD_RULE_LIMIT || !dluma_hud_resolver_enter(0)) return 0;
+    __try {
+        if(!level(&current)) __leave;
+        hash=(hash^(uint64_t)(uintptr_t)current)*1099511628211ULL;
+        hash=(hash^g_hud.reset_generation)*1099511628211ULL;
+        for(i=0;i<count;i++) {
+            HudString key; int id; void* root; const char* name=rules[i].screen;
+            unsigned visible=0;
+            for(j=0;j<i;j++) if(!dluma_stricmp(rules[j].screen,name)) break;
+            if(j<i) continue;
+            key.data=name; key.size=(unsigned)strlen(name); key.capacity=key.size;
+            id=g_hud.lookup(current,&key); root=id>=0?g_hud.screen(current,id):0;
+            if(!root && key.size>4U && !dluma_stricmp(name+key.size-4U,".xui")) {
+                char bare[DLUMA_HUD_SCREEN_CAPACITY];
+                if(key.size-4U>=sizeof(bare)) __leave;
+                memcpy(bare,name,key.size-4U); bare[key.size-4U]=0;
+                key.data=bare; key.size-=4U; key.capacity=key.size;
+                id=g_hud.lookup(current,&key); root=id>=0?g_hud.screen(current,id):0;
+            }
+            if(root) {
+                void* owner=g_hud.owner(root);
+                if(!owner || g_hud.screen_id(owner)!=id || !g_hud.visible) __leave;
+                visible=g_hud.visible(root)!=0;
+            }
+            hash=(hash^(uint64_t)(uint32_t)id)*1099511628211ULL;
+            hash=(hash^(uint64_t)(uintptr_t)root)*1099511628211ULL;
+            hash=(hash^visible)*1099511628211ULL;
+        }
+        lock(); ok=!g_hud.resolver_gate.reset_pending; unlock();
+        if(ok) *stamp=hash;
+    } __except(1) { ok=0; }
+    dluma_hud_resolver_leave();
+    return ok;
 }
 void dluma_hud_visibility_backend_apply(const DlumaHudVisibilityRule* rules,unsigned count)
 {

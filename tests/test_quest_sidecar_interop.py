@@ -101,6 +101,17 @@ def rewrite(path: Path, value: dict) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
+def test_staged_magic_story_exposes_nine_native_parser_routes(tmp_path: Path, parser_exe: Path) -> None:
+    root = tmp_path / "magic-story"
+    staged = subprocess.run(
+        [sys.executable, str(ROOT / "tools/stage_magic_story_trial.py"), str(root)],
+        cwd=ROOT, capture_output=True, text=True, timeout=20,
+    )
+    assert staged.returncode == 0, staged.stdout + staged.stderr
+    sidecar = root / "data/quests/dluma_api_lab/dluma_magic_session1_quest.dlumaq.json"
+    assert run_parser(parser_exe, root, sidecar) == "header=1 full=1 owned=1 inventory=1 load=1 count=9"
+
+
 def test_real_runtime_loads_both_authors_and_rejects_tampering(
     tmp_path: Path, parser_exe: Path
 ) -> None:

@@ -21,6 +21,7 @@ def main() -> int:
     parser.add_argument("--require-editor-wiki", action="store_true")
     parser.add_argument("--require-editor-git", action="store_true")
     parser.add_argument("--require-editor-splash", action="store_true")
+    parser.add_argument("--require-player-splash", action="store_true")
     parser.add_argument(
         "--catalog-hash",
         type=Path,
@@ -88,6 +89,8 @@ def main() -> int:
         }
         if args.require_editor_splash and "editor/startup.gif" not in runtime_paths:
             raise ValueError("runtime manifest omits editor/startup.gif")
+        if args.require_player_splash and "player/startup.png" not in runtime_paths:
+            raise ValueError("runtime manifest omits player/startup.png")
         required_editor = {
             f"editor/{name}".casefold()
             for name in EDITOR_THEME_ARTIFACTS

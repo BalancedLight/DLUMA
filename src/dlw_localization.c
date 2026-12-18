@@ -1,5 +1,6 @@
 #include "dlw_common.h"
 #include "dlw_localization.h"
+#include "dlw_frontend_policy.h"
 #include "dlw_internal_hook_attestation.h"
 #include <string.h>
 
@@ -489,6 +490,11 @@ static int dluma_localization_apply_catalogs(const char *reason,
     } else if (selected_loaded) {
         g_dluma_localization.warned_missing_locale = 0;
     }
+    /* Only loading-specific identifiers are replaced for this Player boot.
+     * The shared PleaseWait translation is also used in save and network UI. */
+    if (dluma_frontend_hide_loading_text() &&
+        !dluma_localization_call_core_from_file("data/locale/dluma_quiet_loading.scr", 1))
+        dluma_log_pair("WARN", "loading_text_policy", "catalog_unavailable");
     verified = dluma_localization_verify_sentinel();
     if (!verified) return 0;
     dluma_localization_copy_ascii(g_dluma_localization.current_locale, 8, selected);

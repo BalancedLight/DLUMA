@@ -20,6 +20,7 @@ static int test_record_at_readable_boundary(void)
     unsigned char* pages;
     unsigned char* module;
     unsigned char state[DLUMA_PLAYER_STATE_VARIABLES_OFFSET + sizeof(void*)];
+    void* borrowed = NULL;
     void* table[1042] = {0};
     void** variables = table;
     float* record;
@@ -45,6 +46,12 @@ static int test_record_at_readable_boundary(void)
     *(uintptr_t*)state = (uintptr_t)module + DLUMA_PLAYER_STATE_VTABLE_RVA;
     *(void**)(state + DLUMA_PLAYER_STATE_VARIABLES_OFFSET) = &variables;
     *(void**)(module + DLUMA_PLAYER_LOCAL_STATE_GLOBAL_RVA) = state;
+    g_dluma_player_static_validation = -1;
+    CHECK(dluma_player_state_binding_borrow(module, &borrowed) && borrowed == state);
+    CHECK(!dluma_player_variables_binding_local_state(&borrowed) && borrowed == NULL);
+    *(uintptr_t*)state = 0;
+    CHECK(!dluma_player_state_binding_borrow(module, &borrowed) && borrowed == NULL);
+    *(uintptr_t*)state = (uintptr_t)module + DLUMA_PLAYER_STATE_VTABLE_RVA;
     table[definition->engine_id] = record;
     g_dluma_player_static_validation = 1;
     g_dluma_player_gamedll = (HMODULE)module;

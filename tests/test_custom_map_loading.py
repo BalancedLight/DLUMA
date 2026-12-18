@@ -265,6 +265,35 @@ def test_generated_metadata_bypasses_stock_localization_lookup_at_render():
     assert "custom_map_loading_forced_objective" in render
 
 
+def test_quiet_loading_uses_screen_controls_and_preserves_native_setup():
+    ui = UI.read_text(encoding="utf-8")
+    finalize = ui[
+        ui.index("static void dluma_ui_loading_finalize_parse"):
+        ui.index("static unsigned char __fastcall dluma_ui_loading_parse_hook")
+    ]
+    quiet = ui[
+        ui.index("typedef struct DlumaQuietLoadingControls"):
+        ui.index("static void dluma_ui_loading_apply_generated_text")
+    ]
+    hook = ui[
+        ui.index("static BYTE *__fastcall dluma_ui_loading_set_level_info_hook"):
+        ui.index("static int dluma_ui_loading_patch_slot")
+    ]
+    assert "if (dluma_frontend_hide_loading_text())" in finalize
+    assert "generated_mask = 0U;" in finalize
+    assert "BackgroundModuleScreen.xui" in quiet
+    assert '"T_PleaseWait"' in quiet and '"I_BackgroundImg2"' in quiet
+    assert '"G_LoadingWidget"' not in quiet and '"G_PleaseWaitWidget"' not in quiet
+    assert "previously_visible" in quiet
+    assert "g_dluma_loading_set_level_info_original(" in hook
+    assert "if (!quiet && presentation->valid" in hook
+    assert "if (!quiet && presentation->generated_preview" in hook
+    assert "dluma_ui_quiet_loading_reconcile(screen, quiet)" in hook
+    assert hook.index("dluma_ui_quiet_loading_reconcile(screen, 0)") < hook.index(
+        "g_dluma_loading_clear_level_info_original(screen)"
+    )
+
+
 def test_registered_loading_alias_is_bound_to_concrete_background_image():
     ui = UI.read_text(encoding="utf-8")
     binder = ui[

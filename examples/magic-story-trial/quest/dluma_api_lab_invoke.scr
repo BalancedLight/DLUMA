@@ -1,0 +1,2 @@
+!QuestStage(s, s, s)
+QuestStage("Magic story", "Quest_DlumaMagicSession1", "Observe the first spell")

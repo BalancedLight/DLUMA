@@ -19,6 +19,8 @@ int dluma_hud_backend_update(uint64_t owner, uint32_t generation, const uint8_t 
 int dluma_hud_backend_layout(uint64_t owner, uint32_t generation, float x, float y, float width, float height);
 int dluma_hud_backend_visibility(uint64_t owner, uint32_t generation, int visible);
 int dluma_hud_backend_suppress(uint64_t owner, uint32_t generation, uint32_t mask);
+/* Game-thread-only debug overlay for an existing owner-bound surface. */
+int dluma_hud_backend_debug_line(uint64_t owner,uint32_t generation,int visible,float x,float y);
 /* Returns zero when cleanup must be retried on a game-frame callback. */
 int dluma_hud_backend_destroy(uint64_t owner, uint32_t generation);
 /* Retries cleanup for failed creates that never returned a service token. */

@@ -21,7 +21,7 @@ extern "C" {
 #define DLUMA_API_VERSION_MAJOR 1u
 #define DLUMA_API_VERSION_MINOR 0u
 #define DLUMA_API_ABI_VERSION 0x00010000u
-#define DLUMA_API_CATALOG_SHA256 "E34A5BAF6111D7B24F9645927B66B4E4C2E577B62F0227C1B30BC83DA8564518"
+#define DLUMA_API_CATALOG_SHA256 "E2E3CF38369A260C183247E4F443686D617D7B7789564D7634AC53F74A33FE6F"
 #define DLUMA_NATIVE_MOD_ABI_V2 0x00020000u
 
 typedef enum DlumaStatus {
@@ -136,6 +136,7 @@ typedef enum DlumaCapabilityId {
     DLUMA_CAPABILITY_PLAYER_VEHICLE = 23,
     DLUMA_CAPABILITY_PLAYER_APPEARANCE = 24,
     DLUMA_CAPABILITY_PLAYER_APPEARANCE_WRITE = 25,
+    DLUMA_CAPABILITY_PLAYER_SKILLS = 26,
     DLUMA_CAPABILITY_EVENTS_SENSOR = 30,
     DLUMA_CAPABILITY_EVENTS_INTERACT = 31,
     DLUMA_CAPABILITY_EVENTS_ENEMY_KILLED = 32,
@@ -163,6 +164,9 @@ typedef enum DlumaCapabilityId {
     DLUMA_CAPABILITY_ACTIONS_INFECTION_FLASHBACK = 72,
     DLUMA_CAPABILITY_HUD_FLASHBACK_TEXTURES = 73,
     DLUMA_CAPABILITY_ACTIONS_GAME_EXPORTS = 74,
+    DLUMA_CAPABILITY_COMBAT_DEAL_DAMAGE = 75,
+    DLUMA_CAPABILITY_COMBAT_RADIAL_DAMAGE = 76,
+    DLUMA_CAPABILITY_COMBAT_PROJECTILE_IMPACT = 77,
     DLUMA_CAPABILITY_CONFIGURATION_MOD = 80,
     DLUMA_CAPABILITY_STORAGE_MOD = 90,
     DLUMA_CAPABILITY_COMPANION_CONTENT = 100,
@@ -185,7 +189,16 @@ typedef enum DlumaAccessId {
     DLUMA_ACCESS_QUEST_PHASE_HANDLE = 14,
     DLUMA_ACCESS_QUEST_PHASE_OBSERVE = 15,
     DLUMA_ACCESS_EDITOR_QUEST_EXTEND = 16,
+    DLUMA_ACCESS_COMBAT_WRITE = 17,
 } DlumaAccessId;
+
+typedef struct DlumaPlayerSkillRankResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    uint32_t rank;
+    uint32_t map_generation;
+} DlumaPlayerSkillRankResult;
 
 typedef struct DlumaPlayerVitalsResult {
     uint32_t struct_size;
@@ -880,6 +893,50 @@ typedef struct DlumaMusicSequenceStateResult {
     uint32_t failed;
 } DlumaMusicSequenceStateResult;
 
+typedef struct DlumaDealDamageRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaObjectHandle target;
+    DlumaVec3 direction;
+    float health_damage;
+    float physics_damage;
+    uint64_t impact_id;
+} DlumaDealDamageRequest;
+
+typedef struct DlumaRadialDamageRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaVec3 origin;
+    float radius;
+    float health_damage;
+    float physics_damage;
+    float edge_health_damage;
+    float edge_physics_damage;
+    float knockdown_radius;
+    uint64_t impact_id;
+} DlumaRadialDamageRequest;
+
+typedef struct DlumaDamageResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    uint32_t affected;
+    uint32_t blocked;
+    uint32_t failed;
+    uint32_t uncertain;
+} DlumaDamageResult;
+
+typedef struct DlumaProjectileImpact {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint64_t impact_id;
+    uint32_t map_generation;
+    DlumaVec3 position;
+    DlumaVec3 direction;
+    DlumaObjectHandle target;
+    DlumaStringView projectile;
+} DlumaProjectileImpact;
+
 #define DLUMA_SERVICE_CORE_V1 "dluma.core.v1"
 typedef struct DlumaCoreV1 {
     uint32_t struct_size;
@@ -1007,6 +1064,10 @@ typedef struct DlumaPlayerV1 {
         void* context,
         const DlumaNoRequest* request,
         DlumaPlayerVitalsResult* result);
+    DlumaStatus (DLUMA_API_CALL *get_skill_rank)(
+        void* context,
+        const DlumaNamedRequest* request,
+        DlumaPlayerSkillRankResult* result);
 } DlumaPlayerV1;
 
 #define DLUMA_SERVICE_EVENTS_V1 "dluma.events.v1"
@@ -1393,6 +1454,25 @@ typedef struct DlumaModHandlersV1 {
         DlumaBoolResult* result);
 } DlumaModHandlersV1;
 
+#define DLUMA_SERVICE_COMBAT_V1 "dluma.combat.v1"
+typedef struct DlumaCombatV1 {
+    uint32_t struct_size;
+    uint32_t version;
+    void* context;
+    DlumaStatus (DLUMA_API_CALL *deal_damage)(
+        void* context,
+        const DlumaDealDamageRequest* request,
+        DlumaDamageResult* result);
+    DlumaStatus (DLUMA_API_CALL *radial_damage)(
+        void* context,
+        const DlumaRadialDamageRequest* request,
+        DlumaDamageResult* result);
+    DlumaStatus (DLUMA_API_CALL *on_projectile_impact)(
+        void* context,
+        const DlumaEventSubscribeRequest* request,
+        DlumaTokenResult* result);
+} DlumaCombatV1;
+
 typedef DlumaStatus (DLUMA_API_CALL *DlumaGetServiceFn)(
     void* context,
     DlumaStringView service_id,
@@ -1427,6 +1507,7 @@ typedef struct DlumaScopeActivationV1 {
 #define DLUMA_MOD_EVENT_CONFIGURATION_CHANGED 10U
 #define DLUMA_MOD_EVENT_QUEST_PHASE_PROVIDER 11U
 #define DLUMA_MOD_EVENT_QUEST_PHASE_OBSERVER 12U
+#define DLUMA_MOD_EVENT_PROJECTILE_IMPACT 14U
 
 typedef struct DlumaModEventV1 {
     uint32_t struct_size;
@@ -1442,6 +1523,12 @@ typedef struct DlumaModEventV1 {
     DlumaStringView project;
     DlumaStringView map;
 } DlumaModEventV1;
+
+/* The projectile name view is valid only during this callback. */
+typedef struct DlumaProjectileImpactEventV1 {
+    DlumaModEventV1 base;
+    DlumaProjectileImpact impact;
+} DlumaProjectileImpactEventV1;
 
 typedef struct DlumaQuestPhaseNativeEventV1 {
     uint32_t struct_size;

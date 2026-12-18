@@ -1,0 +1,46 @@
+<?xml version="1.0"?>
+<QuestsDefinitions level="dluma_api_lab" pxsl_line="3">
+    <Quest name="Quest_DlumaMagicSession1" final="true" pxsl_line="4">
+        <Phase type="AND" name="_" objective="&amp;DLUMAMagicStory_Observe&amp;" pxsl_line="5">
+            <Path pxsl_line="5">
+                <Phase type="wait guard" name="Observe the first spell" time="15" pxsl_line="6">
+                    <DebugPlayerPosition pxsl_line="7"><QuestObject class="SpawnPoint" name="MapStart" pxsl_line="7" /></DebugPlayerPosition>
+                </Phase>
+                <Phase type="wait guard" name="MagicReveal" time="0" time2p="0" time3p="0" time4p="0" pxsl_line="8" />
+            </Path>
+        </Phase>
+        <Phase type="checkpoint" name="MagicRespawnCheckpoint" pxsl_line="9">
+            <Destination pxsl_line="9"><QuestObject class="SpawnPoint" name="MapStart" pxsl_line="9" /></Destination>
+        </Phase>
+        <Phase type="wait guard" name="CheckpointReached" time="0" time2p="0" time3p="0" time4p="0" pxsl_line="10" />
+        <Phase type="wait guard" name="Session1WardLesson" time="0" time2p="0" time3p="0" time4p="0" pxsl_line="11" />
+        <Phase type="AND" name="_" objective="&amp;DLUMAMagicStory_AwaitWard&amp;" pxsl_line="12">
+            <Path pxsl_line="12"><Phase type="semaphore" name="AwaitWard" pxsl_line="13" /></Path>
+        </Phase>
+        <Phase type="AND" name="_" objective="&amp;DLUMAMagicStory_WardGranted&amp;" pxsl_line="14">
+            <Path pxsl_line="14">
+                <Phase type="wait guard" name="WardGranted" time="0" time2p="0" time3p="0" time4p="0" pxsl_line="15" />
+                <Phase type="semaphore" name="AwaitWardReward" pxsl_line="16" />
+            </Path>
+        </Phase>
+        <Phase type="AND" name="_" objective="&amp;DLUMAMagicStory_WardGranted&amp;" pxsl_line="17">
+            <Path pxsl_line="17">
+                <Phase type="wait guard" name="ResumeWardCheckpoint" time="0" time2p="0" time3p="0" time4p="0" pxsl_line="18" />
+                <Phase type="wait guard" name="WardCheckpointReplay" time="0" time2p="0" time3p="0" time4p="0" pxsl_line="19" />
+                <Phase type="semaphore" name="HoldWardCheckpoint" pxsl_line="20" />
+            </Path>
+        </Phase>
+        <Phase type="AND" name="_" objective="&amp;DLUMAMagicStory_Complete&amp;" pxsl_line="21">
+            <Path pxsl_line="21">
+                <Phase type="give weapon" name="GrantTrialWand" weapon_id="DlumaRepeatCastTrial" count="2" pxsl_line="22" />
+                <Phase type="wait guard" name="WardEquipmentGranted" time="0" time2p="0" time3p="0" time4p="0" pxsl_line="23" />
+                <Phase type="checkpoint" name="WardTrainedCheckpoint" pxsl_line="24">
+                    <Destination pxsl_line="24"><QuestObject class="SpawnPoint" name="MapStart" pxsl_line="24" /></Destination>
+                </Phase>
+                <Phase type="wait guard" name="WardTrainedCheckpointReached" time="0" time2p="0" time3p="0" time4p="0" pxsl_line="25" />
+                <Phase type="wait guard" name="WardPracticeII" time="0" time2p="0" time3p="0" time4p="0" pxsl_line="26" />
+                <Phase type="semaphore" name="MagicTrainingComplete" pxsl_line="27" />
+            </Path>
+        </Phase>
+    </Quest>
+</QuestsDefinitions>

@@ -212,9 +212,15 @@ def test_settings_page_enables_the_native_background_name_rail_gate_safely():
         source.index("static int dluma_ui_install_registry_hooks") :
         source.index("static void dluma_ui_restore_registry_hooks_now")
     ]
-    assert re.search(r"void\s*\*\s*\*\s*slots\s*\[19\]", installer)
-    assert re.search(r"void\s*\*\s*expected\s*\[19\]", installer)
-    assert re.search(r"void\s*\*\s*hooks\s*\[19\]", installer)
+    # The same transaction also owns the developer list's three callbacks.
+    assert re.search(r"void\s*\*\s*\*\s*slots\s*\[22\]", installer)
+    assert re.search(r"void\s*\*\s*expected\s*\[22\]", installer)
+    assert re.search(r"void\s*\*\s*hooks\s*\[22\]", installer)
+    for index, action in enumerate(("show", "hide", "switch"), start=19):
+        symbol = f"DLUMA_PARANOIA_DEV_{action.upper()}"
+        assert f"slots[{index}] = (void **)(base + {symbol}_SLOT_RVA)" in installer
+        assert f"expected[{index}] = base + {symbol}_RVA" in installer
+        assert f"hooks[{index}] = (void *)dluma_ui_paranoia_developer_{action}" in installer
     assert "slots[9] = (void **)(base + DLUMA_DEVTOOLS_WORKSHOP_USES_BACKGROUND_SCREEN_NAME_SLOT_RVA)" in installer
     assert re.search(r"hooks\[9\]\s*=\s*\(void \*\)dluma_ui_workshop_uses_background_screen_name_hook", installer)
     assert "FillMaps_descriptor_callback" not in installer
@@ -410,7 +416,14 @@ def test_settings_table_matches_supported_ini_contract_and_safe_bounds():
     for key, fallback in {**local_defaults, "quest_write": "1", "events_enemy_killed": "1"}.items():
         assert f'DLUMA_READ_LOCAL_PERMISSION("{key}", {fallback},' in host
         assert f"{key}={fallback}" in sample_ini
-    assert table.count("DLUMA_LOADER_CATEGORY_MOD_PERMISSIONS") == 10
+    # This opt-in permission defaults to off even when omitted from the INI.
+    assert 'DLUMA_READ_LOCAL_PERMISSION("combat_write", 0,' in host
+    assert re.search(
+        r'\{\s*L"lua_local_permissions",\s*L"combat_write",\s*L"0"[^}]*'
+        r'DLUMA_LOADER_SETTING_BOOL[^}]*DLUMA_LOADER_CATEGORY_MOD_PERMISSIONS',
+        table,
+    )
+    assert table.count("DLUMA_LOADER_CATEGORY_MOD_PERMISSIONS") == 11
     assert "DLUMA_LOADER_CATEGORY_LOCAL_LUA_ACCESS" not in source
     assert "DLUMA_LOADER_CATEGORY_LOCAL_LUA_WRITE" not in source
 

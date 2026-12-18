@@ -3,6 +3,8 @@
 #include "dlw_editor_exit_observer.h"
 #include "dlw_crash_core.h"
 #include "dlw_crash_dialog.h"
+#include "dlw_encounter_close.h"
+#include "dlw_frontend_policy.h"
 #include "dlw_loader_symbols.h"
 #include "dlw_log.h"
 #include "dlw_native_mods.h"
@@ -2765,6 +2767,53 @@ static const WCHAR* dluma_crash_pick_title(
     }
     seed = GetTickCount64() ^ (ULONGLONG)(ULONG_PTR)address ^ exception_code;
     return g_dluma_crash.text.titles[available[(unsigned int)(seed % count)]];
+}
+
+/* A modal encounter ending holds the serialized gameplay frame while
+ * the dialog pumps its own messages. No exception or dump is generated. */
+static volatile LONG g_dluma_encounter_close_state;
+
+static int dluma_encounter_schedule_close(unsigned int generation)
+{
+    int scheduled = dluma_shutdown_schedule_orderly_close_ex(
+        DLUMA_CLOSE_ORIGIN_ENCOUNTER_COMPLETED, "encounter_completed", generation);
+    dluma_atomic_exchange(&g_dluma_encounter_close_state, scheduled ? 2 : 0);
+    if (!scheduled)
+        dluma_log_pair("WARN", "encounter_close", "orderly_close_unavailable");
+    return scheduled;
+}
+
+int dluma_encounter_close(unsigned int generation)
+{
+    DlumaCrashDialog dialog;
+    LONG previous;
+    int shown=0;
+    WCHAR message[512];
+    if (!generation || !dluma_frontend_generation_active(generation)) return 0;
+    previous=dluma_atomic_compare_exchange(&g_dluma_encounter_close_state,1,0);
+    if (previous) return previous==1 || previous==2;
+    if (!g_dluma.config.crash_dialog_enabled)
+        return dluma_encounter_schedule_close(generation);
+    memset(&dialog,0,sizeof(dialog));
+    dialog.title=dluma_crash_pick_title(0xDEADDEADU,0);
+    dialog.heading=g_dluma_crash.text.neutral_title;
+    dialog.log_label=g_dluma_crash.text.open_log_label;
+    dialog.dump_label=g_dluma_crash.text.open_dump_label;
+    dialog.log_dir=g_dluma_crash.crash_dir;
+    dialog.dump_dir=g_dluma_crash.dump_dir;
+    dluma_wstr_copy(message,DLUMA_ARRAY_COUNT(message),g_dluma_crash.text.exception_label);
+    dluma_wstr_append(message,DLUMA_ARRAY_COUNT(message),L": 0xDEADDEAD\r\n\r\nDying Light will now close.");
+    dialog.report=message;
+    __try {
+        shown=dluma_crash_dialog_show(g_dluma.self_module,&dialog);
+    } __except (1) { shown=0; }
+    if (!shown) MessageBoxW(0,message,dialog.heading,MB_OK|MB_ICONERROR);
+    if (g_dluma.stop_requested) return 1;
+    if (!dluma_frontend_generation_active(generation)) {
+        dluma_atomic_exchange(&g_dluma_encounter_close_state,0);
+        return 0;
+    }
+    return dluma_encounter_schedule_close(generation);
 }
 
 static void dluma_crash_show_dialog(

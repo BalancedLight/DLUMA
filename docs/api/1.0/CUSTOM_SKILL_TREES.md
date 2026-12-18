@@ -1,6 +1,245 @@
 
 # Custom skill tree definitions (Lua)
 
+## Register an independent skill tree
+
+`dluma.std.new_skill_registry()` groups the skill trees owned by a Lua mod.
+Register each namespaced tree ID once per registry. Registration, prerequisites,
+XP, points, unlocks and skill uses work without a UI. A view can read the same
+tree and call its actions when it is present.
+
+```lua
+local std = dluma.std
+local definitions = {
+    id = "arena:training",
+    label = "Arena Training",
+    skills = {
+        { id = "practice", label = "Practice", icon = "arena_practice" },
+        { id = "focus", label = "Focus", requires = { "practice" },
+          action = "arena:learn_focus" },
+    },
+}
+local costs = {100, 150}
+local registry = std.new_skill_registry()
+local training = assert(registry.register(definitions, costs, {
+    ranks = {practice = 1},
+    points_per_level = 1,
+}))
+
+assert(training.bind_action("arena:learn_focus", function(event)
+    assert(event.skill_id == "focus" and event.rank == 1)
+end))
+assert(training.set_use_handler("practice", function()
+    return 125
+end))
+
+-- Call these from your mod's gameplay and purchase actions.
+assert(training.use_skill("practice"))
+assert(training.unlock("focus"))
+local state = assert(training.snapshot())
+-- Level 2, 25 carried XP, zero unspent points, and Focus rank 1.
+```
+
+The registry copies the authored definition and XP curve. `ranks` and
+`points` default to an empty rank map and zero. `points_per_level` defaults
+to one and can be zero. The registry awards these points for each level
+gained when a mod calls `grant_xp(amount)` or when an accepted use returns XP.
+Use handlers may return an integer XP amount, `true` or `nil` to use the
+skill without awarding XP, or `false` to decline. Failed XP or point-limit
+checks leave progression and ranks intact. A failed or declined callback can
+leave gameplay effects it already performed, so check those effects before
+retrying an action.
+
+`preview_unlock(id)` checks eligibility with the same prerequisites, cost,
+rank cap, and handler requirements as `unlock(id)`. `set_enabled(id, false)`
+blocks the skill's use and purchase while preserving its learned rank.
+`set_unlock_handler` and `set_use_handler` can change one skill's callback.
+`registry.get(tree_id)` retrieves a registered handle. Close a handle to
+release that entry or close the registry to release all its entries.
+
+### Observe and save the same state
+
+`training.on_change(callback)` returns a token for `off_change(token)`.
+The callback receives `kind`, `tree_id`, an optional `skill_id`, and a
+copied `snapshot` after an XP award, accepted use, purchase, or enable-state
+change. An `enabled` event also includes the skill's new boolean `enabled`
+value. The snapshot contains `progression`, `skills`, and `next_level`.
+A listener can read and save the committed state. Mutating actions return
+`skill_registry_busy` during an action or listener callback.
+Skill callbacks run synchronously. An attempted yield fails the action or
+view update and releases its guard. A change listener stops at the attempted
+yield, and the remaining listeners still receive the committed update.
+DLUMA logs `skill_change_listener_failed` on the first failure in each
+consecutive series for that listener. Successful delivery clears the
+warning state. The skill operation still returns its committed result.
+
+`training.save()` encodes level, carried XP, points, and learned ranks into
+one versioned payload with a 1,024-byte limit. Store it through your mod's
+authorized storage, for example as the `data` field of a
+`dluma.std.progress_save` record. Pass the payload
+as `{saved = payload}` when registering the same tree on a later run. Supply
+the same authored definition, XP curve, and point-award policy, and bind
+callbacks for the new session.
+
+### Add a view when needed
+
+Use `describe_tree()` for authored labels, icons, rank and purchase
+availability. A view can use `snapshot()` to draw its own XP meter or
+call `bind_xp_visibility(paths, setter)` to drive authored segments. Attach
+the binding when the view opens, then refresh it after gameplay updates
+outside the change callback. Each view consumes the same registered skills,
+XP and points. The API Lab's first F4 press earns and saves with no custom
+view attached. Its second press attaches a HUD meter to that same handle.
+
+## Register a project rank for a view
+
+`dluma.std.new_project_rank_registry()` exposes authored ranks and routes
+purchases by stable ID. The registry is local to the calling Lua state.
+With static visibility a rank starts hidden unless its registration sets
+`visible = true`.
+
+```lua
+local ranks = dluma.std.new_project_rank_registry()
+local rank = assert(ranks.register({
+    id = "arena:training",
+    label = "Arena Rank",
+    visible = false,
+}, training)) -- a skill registry handle
+
+-- Run after the authored reveal.
+assert(rank.set_visible(true))
+local cards = assert(ranks.list())
+local state = assert(rank.snapshot())
+local preview, problem = rank.preview_purchase("focus")
+-- The view calls ranks.purchase(state.id, "focus") on confirmation.
+```
+
+`list()` returns copied IDs and labels for visible ranks in ID order.
+`get(id)` looks up a rank. The owner can read its copied `snapshot()` while
+hidden, including `progression`, `skills`, and `next_level`. `describe_tree()`,
+`preview_purchase()`, and `purchase()` require visibility. `close()` on a rank
+removes it from the registry. Closing the registry retires all of its handles.
+
+For visibility derived from progression, register with `visible_when` in
+place of `visible`. The callback reads author state and returns a boolean
+synchronously. The registry evaluates it when listing, describing, or buying a
+rank and when reading its snapshot. A callback that throws, yields, or returns
+another type reports `project_rank_visibility_failed`. `set_visible` applies
+to static ranks. The Lab binds Magic's visibility to the saved reveal state,
+so the rank can disappear when that state is restored to before the reveal.
+
+A provider can be a skill registry handle or an authored wrapper such as the
+Lab's saved Magic story. It supplies `snapshot`, `describe_tree`,
+`preview_unlock`, and `unlock`. Each callback finishes synchronously and
+returns plain bounded data or a structured error. The provider rechecks
+eligibility and owns the spend and any deferred quest delivery. The
+dispatcher checks rank visibility and invokes the purchase by skill ID.
+If a purchase callback throws or returns malformed data, read the current
+rank state before deciding whether to retry. The callback may already have
+changed the provider's state.
+
+### Bind a Skills view to the registry
+
+`dluma.xui.new_project_rank_menu(ranks)` supplies copied card and detail
+data and a confirmation controller for a Skills host. `cards()` returns
+the visible project cards with level, XP, and points, in registry order.
+If a successful refresh loses the selected rank, it clears the selection and
+pending confirmation. `select_rank(id)` returns the selected rank and its
+skill details. `details()` reads the latest progression and skills for that
+selection while retaining its pending confirmation.
+
+To draw XP for a registered rank, use `rank.bind_xp_visibility(paths, setter)`
+for whole segments or `rank.bind_xp_bar(paths, setter)` for fractional fill.
+Both require the view's own setter and read the rank's current `next_level.fraction`
+each time `refresh()` runs. A hidden or closed rank performs no writes.
+Refresh after a progression change or restore, and call `invalidate()` when
+the authored controls are recreated. The binding stays attached to the rank
+when its provider replaces the saved skill state.
+
+```lua
+local menu = assert(dluma.xui.new_project_rank_menu(ranks))
+local detail = assert(menu.select_rank("arena:training"))
+local plan, ticket = menu.preview_purchase("focus")
+-- Display the plan. The host passes ticket to menu.confirm only after confirmation.
+```
+
+`confirm(ticket)` consumes that preview once. It rechecks the registered
+rank, visibility, skill, rank, cost, remaining points, and action before
+dispatch. A preview plan can include a provider revision from 0 through
+`9007199254740991`. Advance it on a committed change or restore so an earlier
+confirmation expires even when the visible purchase terms are identical.
+A changed selection or plan needs a fresh preview. Use
+`clear_selection()` on Back and `close()` when the Skills host retires the
+view. The controller supplies only project cards. The stock host owns its
+existing cards, controls, and navigation.
+
+`skills_sources.scr` lists skill-definition files. A skill's category selects
+an existing stock tree, its tier identifies the detail button, and its
+requirements name the stock level and point type used for the purchase.
+
+| Stock rank | Example skill and category | Point balance | Overview and detail groups |
+| --- | --- | --- | --- |
+| Survivor | `Survival101` in `common_skills.xml`, category `status` | `SkillPointsStatus` | `G_Status`, `G_StatusSkills` |
+| Driver | `CarParts1` in `common_skills.xml`, category `driver` | `SkillPointsDriver` | `G_Driver`, `G_DriverSkills` |
+| Legend | `LegendSkill_UnarmedDamage` in `legend_skills.xml`, category `legend` | `SkillPointsLegend` | `G_Legend`, `G_LegendSkills` |
+
+The three overview buttons under `MenuSkills/screen/G_Tabs` share press key
+`22594`. The four- and five-card layouts explicitly position the stock groups
+for Driver visibility. Adding a skill record can populate a compatible stock
+detail slot. The public authored format does not register a new overview
+group's native rank identity, visibility rule, point balance or purchase
+handler. Those are the missing interfaces for a sixth selectable rank.
+
+`dluma.xui.bind_project_rank_host(view, owner, controls)` binds the project
+view to callbacks supplied by the live Skills owner. Supply the exact authored
+`entry`, `purchase`, and `return_focus` paths. The owner's `read_state()` reports
+its `generation`, `driver_visible`, and current `focus`. Its `apply(generation,
+projection, focus)` and `restore(generation, focus)` update only the project
+entry, layout and conditional navigation it owns, and reject a stale generation.
+When the host opens a project purchase confirmation, it records the exact
+opaque ticket returned by `activate(purchase)` as
+`read_state().confirmation_ticket`. It publishes that ticket before the next
+binding call, keeps it while the native confirmation belongs to the project
+view, and clears it when the prompt is dismissed or the view is left.
+
+Call `refresh()` when the owner or progression changes. Forward Magic's
+activation, Back, confirmation, and cancellation through `activate(control)`,
+`back()`, `confirm(ticket)`, and `cancel(ticket)`. Stock activation and Back
+outside the Magic detail return `false` so the owner continues native handling.
+`confirm(ticket)` and `cancel(ticket)` accept only the current native
+confirmation, including when the modal owns focus. A refresh or late reply
+after dismissal retires the previous ticket permanently. A successful confirm
+immediately refreshes the projection for the same owner. If the refresh fails
+after commit, the first return value is still the purchase result and the
+second reports the view error. Call `refresh()` to redraw the committed rank.
+When Magic hides or
+the binding closes while its modal owns focus, it requests `return_focus`.
+`close()` retires the purchase ticket and restores navigation on the same
+owner. A different owner generation cannot receive an old ticket or a
+restore. The engine still has to supply the native owner callbacks.
+
+### Route an authored purchase button
+
+```lua
+local button = assert(dluma.xui.new_project_purchase_button(ranks, {
+    rank_id = "arena:training",
+    skill_id = "focus",
+    action_id = "arena:practice-focus",
+}))
+local plan, ticket = button.open()
+-- Pass the ticket to button.accept(ticket) only from the host's confirmation.
+-- Pass it to button.cancel(ticket) when the player cancels.
+```
+
+Opening the button previews the registered skill and checks its declared
+action against `action_id`. Accepting consumes the ticket before dispatching
+the registry purchase, which runs the skill's bound action. Cancel and
+`button.close()` discard the ticket. A mismatched, stale, or consumed ticket
+can neither spend points nor run the action. A failed action also consumes its
+ticket. The host owns the button and supplies the confirmation event.
+
+## Lower-level skill tree helpers
+
 `dluma.std.compile_skill_tree(tree)` validates and copies a custom tree.
 `dluma.std.plan_skill_unlock(tree, ranks, points, skill_id)` returns a proposed
 new rank, points, and copied rank map. Neither function writes a save, runs
@@ -32,6 +271,15 @@ sparse lists, missing prerequisites, cycles, and invalid saved ranks return
 are plain copies rather than live menu or player objects.
 
 ## Preview a custom skill purchase for XUI
+
+`session.describe_tree()` returns a copied presentation snapshot in authored
+order, including the tree ID, label, points, and each skill's description,
+icon, cost, prerequisites, rank, enabled and active states. `can_unlock`
+uses the same checks as `preview_unlock`; when false, `reason` contains the
+corresponding error code. Use the icon identifier to select your own authored
+XUI resource. The helper does not load icons or create controls. Refresh the
+snapshot after progression, bindings, or enable state change, and call
+`session.unlock` when the player confirms a purchase.
 
 `session.preview_unlock(skill_id)` runs the same static checks as
 `session.unlock`: enabled state, rank cap, prerequisites, point balance, and
@@ -129,6 +377,16 @@ through the built-in menu spent that point, and the buy prompt disappeared.
 That proves native purchase of the authored node, not stock ownership
 access, Lua dispatch, or saved rank. Use only the isolated API Lab and restore
 its original setup after a trial.
+
+Add `--action-proof` to stage an optional Lua package under `action-proof`.
+The trial opens a project confirmation ticket at a readable rank-zero baseline
+for `DLUMAApiLabRunnerSlot7`. It invokes `lab:second-wind-purchased` once if a
+continuous observation reports rank one in that same Lab map generation.
+Unchanged samples leave the action pending, and a lost read cancels the old
+ticket. Teardown closes the observer and ticket. The project skill costs zero
+points. This trial observes the authored control's learned rank after returning
+to gameplay. The read supplies no native purchase receipt, and dispatch for
+this authored ID remains to be verified in Player.
 
 ### Observe a skill rank without buying it
 
@@ -229,6 +487,24 @@ to list the stock definitions from that copy of the game. The report
 includes each authored ID, category and source, plus tier, maximum level
 and point cost where declared. This is not a list of the player's owned
 skills and does not provide live ranks or change any save.
+
+### Read a learned stock skill rank in Player
+
+```lua
+local rank, problem = dluma.player.get_skill_rank("Dodge")
+if rank ~= nil then
+    dluma.log("info", ("Dodge rank: %d"):format(rank))
+end
+```
+
+Use the exact, case-sensitive skill ID from the offline catalog and declare
+`player.read` access. The `player.skills` capability reads the local player's
+learned rank during an active game callback on the supported Player build.
+Zero means the game recognizes the skill and the local player has no learned
+rank. An unknown ID returns `nil, error` with code `not_found`. If there is no
+validated player or the map changes while reading, handle the error and sample
+again when the player is active. Read again after a purchase or load for a fresh
+value.
 
 ### Inspect and toggle your custom skills
 

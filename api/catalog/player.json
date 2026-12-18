@@ -590,6 +590,28 @@
         "cpp": "context.player().vitals"
       },
       "tests": ["player_vitals_snapshot_contract", "player_vitals_owner_generation_and_native_failure"]
+    },
+    {
+      "id": "player.get_skill_rank",
+      "ordinal": 17,
+      "status": "gated",
+      "capability": "player.skills",
+      "access": ["player.read"],
+      "scopes": ["global", "project", "map"],
+      "thread": "game",
+      "request": "DlumaNamedRequest",
+      "result": "DlumaPlayerSkillRankResult",
+      "limits": {"name_bytes": 128},
+      "errors": ["invalid_argument", "access_denied", "unsupported_capability", "wrong_thread", "not_ready", "owner_revoked", "stale_handle", "not_found"],
+      "documentation": "Reads the local player's learned rank for an exact stock skill ID. Zero means the known skill is unlearned. The read does not change skills or saves.",
+      "adapters": {
+        "core": "dluma_game_player_get_skill_rank",
+        "lua": "dluma.player.get_skill_rank",
+        "csharp": "IModContext.Player.GetSkillRank",
+        "c": "DlumaPlayerV1.get_skill_rank",
+        "cpp": "context.player().get_skill_rank"
+      },
+      "tests": ["player_skill_rank_contract"]
     }
   ]
 }

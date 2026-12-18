@@ -1,5 +1,6 @@
 #include "dlw_hud_surface_service.h"
 #include "dlw_hud_surface_backend.h"
+#include "../dlw_frontend_policy.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -51,10 +52,13 @@ void dluma_hud_surface_revoke_owner(uint64_t owner_id)
 void dluma_hud_surface_pump(void)
 {
     unsigned int i;
+    int run_active = dluma_frontend_run_active();
     AcquireSRWLockExclusive(&g_surface_lock);
     dluma_hud_backend_pump();
     for (i = 0; i < 4U; ++i) {
         DlumaHudSurfaceOwner* surface = &g_surfaces[i];
+        if (surface->owner_id && !run_active)
+            surface->pending_destroy = 1U;
         if (surface->owner_id && surface->pending_destroy &&
             dluma_hud_backend_destroy(surface->owner_id, surface->map_generation))
             memset(surface, 0, sizeof(*surface));
@@ -63,16 +67,19 @@ void dluma_hud_surface_pump(void)
 }
 
 static DlumaStatus dluma_hud_surface_check(DlumaModOwner* owner, uint64_t token,
-                                           DlumaHudSurfaceOwner** output)
+                                           DlumaHudSurfaceOwner** output,
+                                           int allow_retired)
 {
     unsigned int i;
     if (!owner || !token || !output) return DLUMA_STATUS_INVALID_ARGUMENT;
     for (i = 0; i < 4U; ++i) {
         DlumaHudSurfaceOwner* surface = &g_surfaces[i];
-        if (surface->token != token || !surface->owner_id || surface->pending_destroy) continue;
+        if (surface->token != token || !surface->owner_id ||
+            (surface->pending_destroy && !allow_retired)) continue;
         if (owner->owner_id != surface->owner_id) return DLUMA_STATUS_FOREIGN_HANDLE;
-        if (owner->generation != surface->owner_generation ||
-            owner->map_generation != surface->map_generation)
+        if (!allow_retired &&
+            (owner->generation != surface->owner_generation ||
+             owner->map_generation != surface->map_generation))
             return DLUMA_STATUS_STALE_HANDLE;
         *output = surface;
         return DLUMA_STATUS_OK;
@@ -81,7 +88,8 @@ static DlumaStatus dluma_hud_surface_check(DlumaModOwner* owner, uint64_t token,
 }
 
 static DlumaStatus dluma_hud_surface_invoke_locked(DlumaModOwner* owner, uint32_t operation_id,
-                                                   const void* request, void* result)
+                                                   const void* request, void* result,
+                                                   int surface_allowed)
 {
     DlumaStatus status;
     uint64_t token;
@@ -93,6 +101,7 @@ static DlumaStatus dluma_hud_surface_invoke_locked(DlumaModOwner* owner, uint32_
         DlumaTokenResult* out = (DlumaTokenResult*)result;
         if (!r->width || !r->height || r->width > 2048U || r->height > 2048U)
             return DLUMA_STATUS_INVALID_ARGUMENT;
+        if (!surface_allowed) return DLUMA_STATUS_UNAVAILABLE;
         unsigned int i;
         for (i = 0; i < 4U; ++i) {
             if (g_surfaces[i].owner_id == owner->owner_id) return DLUMA_STATUS_LIMIT_EXCEEDED;
@@ -123,8 +132,11 @@ static DlumaStatus dluma_hud_surface_invoke_locked(DlumaModOwner* owner, uint32_
     case 13006U: token = ((const DlumaTokenRequest*)request)->token; break;
     default: return DLUMA_STATUS_UNAVAILABLE;
     }
-    status = dluma_hud_surface_check(owner, token, &surface);
+    status = dluma_hud_surface_check(
+        owner, token, &surface, operation_id == 13006U);
     if (status != DLUMA_STATUS_OK) return status;
+    if (operation_id != 13006U && !surface_allowed)
+        return DLUMA_STATUS_UNAVAILABLE;
     switch (operation_id) {
     case 13002U: {
         const DlumaHudSurfaceUpdateRequest* r = (const DlumaHudSurfaceUpdateRequest*)request;
@@ -176,8 +188,15 @@ DlumaStatus dluma_hud_surface_invoke(DlumaModOwner* owner, uint32_t operation_id
                                      const void* request, void* result)
 {
     DlumaStatus status;
+    int surface_allowed = 0;
+    /* Policy may inspect the native-owner registry. Do that outside the
+     * surface lock so owner retirement cannot invert the lock order. */
+    if (owner && operation_id != 13006U)
+        surface_allowed = dluma_frontend_surface_allowed(
+            owner->owner_id, owner->map_generation);
     AcquireSRWLockExclusive(&g_surface_lock);
-    status = dluma_hud_surface_invoke_locked(owner, operation_id, request, result);
+    status = dluma_hud_surface_invoke_locked(
+        owner, operation_id, request, result, surface_allowed);
     ReleaseSRWLockExclusive(&g_surface_lock);
     return status;
 }

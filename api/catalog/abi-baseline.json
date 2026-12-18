@@ -108,6 +108,11 @@
       "mod_handlers.register",
       "mod_handlers.invoke",
       "mod_handlers.unregister"
+    ],
+    "dluma.combat.v1": [
+      "combat.deal_damage",
+      "combat.radial_damage",
+      "combat.on_projectile_impact"
     ]
   }
 }

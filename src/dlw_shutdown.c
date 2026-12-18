@@ -1,6 +1,7 @@
 #include "dlw_common.h"
 #include "dlw_native_gameplay.h"
 #include "dlw_frontend_error.h"
+#include "dlw_frontend_policy.h"
 #include "game/dlw_media_service.h"
 #include "dlw_sensor_close_handoff.h"
 
@@ -438,6 +439,11 @@ static void dluma_request_quiesce_impl(
             "WARN",
             "Owner-thread content report finalization did not complete; loader teardown remains fail-closed.");
 
+    /* Direct window close destroys the session after frame callbacks have
+     * stopped. Keep the verified static map's cleanup scope on this owner. */
+    if (g_dluma_game_window && GetWindowThreadProcessId(g_dluma_game_window, 0) ==
+        GetCurrentThreadId() && dluma_frontend_run_active())
+        dluma_frontend_note_final_close();
     (void)dluma_frontend_error_stop();
     dluma_mouse_lock_quiesce();
     /* Publish the global stop gate only after the owner-thread drain request.

@@ -71,6 +71,8 @@ invalidates prior handles; reacquire the local player before applying new values
 
 ## Map scripting
 
+[Combat API and availability](COMBAT.md)
+
 [Read and compare the current Player map identity](MAP_CONTEXT.md)
 
 [Check player proximity to one exact marker](PLAYER_MARKER_PROXIMITY.md)

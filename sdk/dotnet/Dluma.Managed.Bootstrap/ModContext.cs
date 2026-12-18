@@ -26,6 +26,7 @@ internal sealed class NativeModContext : IModContext
         Configuration = new ConfigurationApi(this);
         Storage = new StorageApi(this);
         CompanionContent = new CompanionContentApi(this);
+        Combat = new CombatApi(this);
     }
 
     public string ModId { get; }
@@ -61,6 +62,8 @@ internal sealed class NativeModContext : IModContext
 
     public ICompanionContentApi CompanionContent { get; }
 
+    public ICombatApi Combat { get; }
+
     internal NativeBridge Bridge { get; }
 
     internal void Activate() => _active = true;
@@ -76,6 +79,7 @@ internal sealed class NativeModContext : IModContext
 
     internal void DispatchHandler(NativeModHandlerEventV1 value) => ((ModHandlersApi)ModHandlers).Dispatch(value);
     internal void DispatchQuestPhase(NativeQuestPhaseEventV1 value) => ((QuestPhasesApi)QuestPhases).Dispatch(value);
+    internal void DispatchProjectileImpact(NativeProjectileImpactEventV1 value) => ((CombatApi)Combat).Dispatch(value);
 
     internal DlumaCallResult RequireActive(uint operationId) =>
         _active
@@ -1511,6 +1515,27 @@ internal sealed unsafe class PlayerApi(NativeModContext context) : IPlayerApi
             StructSize = (uint)sizeof(NativeAppearanceSetResult), StructVersion = NativeConstants.StructVersion };
         var call = context.Bridge.Invoke(3015, ref nativeRequest, ref nativeResult);
         return new(call, nativeResult.Changed != 0, nativeResult.Reason);
+    }
+
+    public DlumaPlayerSkillRankResult GetSkillRank(DlumaNamedRequest request)
+    {
+        var active = context.RequireActive(3017);
+        if (!active.Succeeded) return new(active, 0, 0);
+        ArgumentNullException.ThrowIfNull(request.Name);
+        using var name = new Utf8Lease(request.Name);
+        var nativeRequest = new NativeNamedRequest
+        {
+            StructSize = (uint)sizeof(NativeNamedRequest),
+            StructVersion = NativeConstants.StructVersion,
+            Name = name.View,
+        };
+        var nativeResult = new NativePlayerSkillRankResult
+        {
+            StructSize = (uint)sizeof(NativePlayerSkillRankResult),
+            StructVersion = NativeConstants.StructVersion,
+        };
+        var call = context.Bridge.Invoke(3017, ref nativeRequest, ref nativeResult);
+        return new(call, nativeResult.Rank, nativeResult.MapGeneration);
     }
 
     public DlumaPlayerVitalsResult Vitals(DlumaNoRequest request)

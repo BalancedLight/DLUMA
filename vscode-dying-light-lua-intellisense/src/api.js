@@ -140,6 +140,12 @@ const API = {
             operation('player.vehicle_state', 'dluma.player.vehicle_state() -> vehicle_state|nil, error?'),
         ],
         xui: [
+            api('action_status', 'dluma.xui.action_status(screen) -> status|nil, error?',
+                'Returns the activation producer availability and live owner generation for an exact screen.',
+                { parameters: ['screen: string'], status: 'gated' }),
+            api('bind_action', 'dluma.xui.bind_action(screen, control, action, callback) -> binding|nil, error?',
+                'Binds a namespaced action to an authored control for the lifetime of its screen owner.',
+                { parameters: ['screen: string', 'control: string', 'action: string', 'callback: function'], status: 'gated' }),
             api('timeline', 'dluma.xui.timeline(screen, rooted_path) -> sample|nil, error?',
                 'Samples playing, native tick and speed from one live XUI timeline without changing playback.',
                 { parameters: ['screen: string|nil', 'rooted_path: string'], permission: 'ui.overlay',
@@ -284,6 +290,9 @@ const API = {
             api('random', 'dluma.flow.random(steps, [options]) -> step', 'Creates a deterministic owner-seeded random step.', { parameters: ['steps: step[]', '[options: table]'] }),
         ],
         std: [
+            api('new_owned_secondary_inventory', 'dluma.std.new_owned_secondary_inventory(session, [capacity]) -> inventory|nil, error?',
+                'Creates a session-local inventory for project-owned items with four reservable equipment slots and a backpack. Capacity defaults to 256 instances.',
+                { parameters: ['session: string', '[capacity: integer]'] }),
             api('progress_list', 'dluma.std.progress_list() -> string[]|nil, error?',
                 'Lists the named progress slots in this Workshop script storage identity. Requires storage.mod.', { permission: 'storage.mod', capability: 'storage.mod' }),
             api('progress_summaries', 'dluma.std.progress_summaries() -> {id, version, checkpoint}[]|nil, error?',

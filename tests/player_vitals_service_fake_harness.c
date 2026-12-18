@@ -16,6 +16,19 @@ static const DlumaPlayerVariableDefinition variable_definition = {
 };
 static float variable_base = 80.0f;
 static int variable_write_fails;
+static int skill_read_result = 1;
+static uint32_t skill_rank;
+
+int dluma_native_gameplay_player_skill_rank_supported(void) { return 1; }
+int dluma_native_gameplay_read_player_skill_rank(uint32_t generation, const char* name, uint32_t* out)
+{
+    (void)generation;
+    if (advance_during_read) ++advance_during_read->map_generation;
+    if (retire_during_read) retire_during_read->state = DLUMA_MOD_OWNER_REVOKING;
+    if (strcmp(name, "skill_one")) return -1;
+    if (skill_read_result > 0) *out = skill_rank;
+    return skill_read_result;
+}
 
 int dluma_player_actor_binding_vitals_ready(void) { return binding_ready; }
 int dluma_player_actor_binding_read_vitals(DlumaPlayerVitalsSnapshot* out)
@@ -139,6 +152,42 @@ static int test_variable_reset_transaction(void)
     return 0;
 }
 
+static int test_skill_rank(void)
+{
+    DlumaModOwner owner = {0};
+    DlumaNamedRequest request = {0};
+    DlumaPlayerSkillRankResult result = {0};
+    owner.owner_id = 42;
+    owner.state = DLUMA_MOD_OWNER_ACTIVE;
+    owner.map_generation = 9;
+    request.name.data = "skill_one";
+    request.name.size = strlen(request.name.data);
+    skill_rank = 0;
+    CHECK(dluma_player_service_invoke(&owner, 3017U, &request, &result) == DLUMA_STATUS_OK);
+    CHECK(result.rank == 0 && result.map_generation == 9);
+    skill_rank = 2;
+    CHECK(dluma_player_service_invoke(&owner, 3017U, &request, &result) == DLUMA_STATUS_OK);
+    CHECK(result.rank == 2);
+    request.name.data = "missing";
+    request.name.size = strlen(request.name.data);
+    CHECK(dluma_player_service_invoke(&owner, 3017U, &request, &result) == DLUMA_STATUS_NOT_FOUND);
+    CHECK(result.rank == 2);
+    request.name.data = "skill_one";
+    request.name.size = 9;
+    skill_read_result = 0;
+    CHECK(dluma_player_service_invoke(&owner, 3017U, &request, &result) == DLUMA_STATUS_UNAVAILABLE);
+    CHECK(result.rank == 2);
+    skill_read_result = 1;
+    advance_during_read = &owner;
+    CHECK(dluma_player_service_invoke(&owner, 3017U, &request, &result) == DLUMA_STATUS_STALE_HANDLE);
+    advance_during_read = NULL;
+    CHECK(result.rank == 2);
+    retire_during_read = &owner;
+    CHECK(dluma_player_service_invoke(&owner, 3017U, &request, &result) == DLUMA_STATUS_OWNER_REVOKED);
+    retire_during_read = NULL;
+    return 0;
+}
+
 static int test_grouped_vitals(void)
 {
     DlumaModOwner owner = {0};
@@ -231,6 +280,7 @@ int main(void)
     CHECK(test_variable_reset_transaction() == 0);
     CHECK(test_player_handle_retirement() == 0);
     CHECK(test_grouped_vitals() == 0);
+    CHECK(test_skill_rank() == 0);
     puts("player vitals service: ok");
     return 0;
 }

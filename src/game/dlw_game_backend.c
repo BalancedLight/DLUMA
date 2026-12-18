@@ -663,6 +663,9 @@ static DlumaStatus dluma_game_backend_invoke(
     case 1004U:
     case 1005U:
     case 1006U:
+    case 16001U:
+    case 16002U:
+    case 16003U:
     case 4001U:
     case 5003U:
     case 5004U:
@@ -735,6 +738,10 @@ static DlumaStatus dluma_game_backend_invoke(
             dluma_game_host_context_appearance_diagnostics((DlumaGameHostContext*)user, owner));
     case 3016U:
         if (request_size < sizeof(DlumaNoRequest) || result_size < sizeof(DlumaPlayerVitalsResult))
+            return DLUMA_STATUS_INVALID_ARGUMENT;
+        return dluma_player_service_invoke(owner, operation_id, request, result);
+    case 3017U:
+        if (request_size < sizeof(DlumaNamedRequest) || result_size < sizeof(DlumaPlayerSkillRankResult))
             return DLUMA_STATUS_INVALID_ARGUMENT;
         return dluma_player_service_invoke(owner, operation_id, request, result);
     case 4002U:

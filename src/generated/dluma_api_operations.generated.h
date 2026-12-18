@@ -51,6 +51,7 @@ static const DlumaOperationPolicy g_dluma_generated_operation_policies[] = {
     {3014U, 24U, 2U, 7U, 1U, 2U, "player.appearance", "player.read"},
     {3015U, 25U, 4U, 7U, 1U, 2U, "player.appearance_write", "world.write"},
     {3016U, 22U, 2U, 7U, 1U, 2U, "player.vitals", "player.read"},
+    {3017U, 26U, 2U, 7U, 1U, 2U, "player.skills", "player.read"},
     {4001U, 1U, 0U, 7U, 1U, 1U, "core.runtime", ""},
     {4002U, 30U, 5U, 7U, 1U, 2U, "events.sensor", "events.sensor"},
     {4003U, 30U, 5U, 7U, 1U, 2U, "events.sensor", "events.sensor"},
@@ -126,6 +127,9 @@ static const DlumaOperationPolicy g_dluma_generated_operation_policies[] = {
     {15001U, 71U, 14U, 7U, 1U, 1U, "actions.mod_handlers", "quest.phase.handle"},
     {15002U, 71U, 4U, 7U, 1U, 1U, "actions.mod_handlers", "world.write"},
     {15003U, 71U, 0U, 7U, 1U, 1U, "actions.mod_handlers", ""},
+    {16001U, 75U, 17U, 6U, 1U, 2U, "combat.deal_damage", "combat.write"},
+    {16002U, 76U, 17U, 6U, 1U, 2U, "combat.radial_damage", "combat.write"},
+    {16003U, 77U, 17U, 6U, 1U, 2U, "combat.projectile_impact", "combat.write"},
 };
 
 #define DLUMA_GENERATED_OPERATION_POLICY_COUNT \

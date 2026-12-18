@@ -779,6 +779,7 @@ bool TestStandaloneStartupRequiresStablePlayerAndLevel() noexcept
           DLUMA_GAME_FRAME_AUTHORITY_STATUS_PENDING);
     for (unsigned int index = 0; index < 10U; ++index) {
         const auto now = 50000U + index * 16U;
+        dluma_game_frame_authority_set_owned_static_session(&runtime.authority, 0);
         auto pre = FrontendProbe(now);
         pre.frontend_identity_valid = 0;
         pre.gameplay_player = 0x4444U;
@@ -792,6 +793,7 @@ bool TestStandaloneStartupRequiresStablePlayerAndLevel() noexcept
     CHECK(!runtime.authority.game_frame_playtest_handoff_latched);
     for (unsigned int index = 0; index < 3U && !runtime.authority.game_frame_standalone_start_latched; ++index) {
         const auto now = 50160U + index * 16U;
+        dluma_game_frame_authority_set_owned_static_session(&runtime.authority, 0);
         auto probe = FrontendProbe(now);
         probe.frontend_identity_valid = 0;
         probe.gameplay_player = 0x4444U;
@@ -803,6 +805,131 @@ bool TestStandaloneStartupRequiresStablePlayerAndLevel() noexcept
           DLUMA_GAME_FRAME_AUTHORITY_PROOF_STANDALONE_SESSION_PLAYER);
     CHECK(!(runtime.authority.game_frame_authority_proof &
           DLUMA_GAME_FRAME_AUTHORITY_PROOF_FRONTEND_IDENTITY));
+    return true;
+}
+
+DlumaGameFrameFrontendProbe GameplayProbe(std::uint64_t now,
+    std::uintptr_t player = 0x4444U) noexcept
+{
+    auto probe = FrontendProbe(now);
+    probe.frontend_identity_valid = 0;
+    probe.gameplay_player = player;
+    std::strcpy(probe.level_name, "example");
+    return probe;
+}
+
+bool TestNullFrontendKeepsRetryingAndLaterLatches() noexcept
+{
+    FakeRuntime runtime = NewRuntime();
+    for (unsigned int index = 0; index < 32U; ++index) {
+        const std::uint64_t now = 1000U + index * 1000U;
+        const auto result = DriveCallback(&runtime, kThreads[index % 8U], now,
+            NullProbe(now), NullProbe(now));
+        CHECK(!result.decision.run_loader_dispatch);
+        CHECK(dluma_game_frame_authority_status(&runtime.authority, now) ==
+              DLUMA_GAME_FRAME_AUTHORITY_STATUS_PENDING);
+    }
+    CHECK(!runtime.authority.game_frame_authority_conflict);
+    CHECK(!runtime.authority.game_frame_authority_timed_out);
+    CHECK(!runtime.authority.game_frame_authority_window_armed);
+    (void)DriveCallback(&runtime, kThreads[0], 33000U,
+        NullProbe(33000U), FrontendProbe(33000U));
+    const auto confirmed = DriveCallback(&runtime, kThreads[1], 33016U,
+        FrontendProbe(33016U), FrontendProbe(33016U));
+    CHECK(confirmed.decision.run_loader_dispatch);
+    CHECK(runtime.authority.game_frame_frontend_identity_latched);
+    return true;
+}
+
+bool TestOwnedStaticSessionRequiresStablePlayerAndOwner() noexcept
+{
+    FakeRuntime runtime = NewRuntime();
+    for (unsigned int index = 0; index < 12U; ++index) {
+        const auto now = 1000U + index * 16U;
+        const auto probe = GameplayProbe(now);
+        (void)DriveCallback(&runtime, kThreads[index % 8U], now, probe, probe);
+    }
+    CHECK(!dluma_game_frame_authority_identity_latched(&runtime.authority));
+    dluma_game_frame_authority_set_owned_static_session(&runtime.authority, 1);
+    (void)DriveCallback(&runtime, kThreads[0], 1800U,
+        NullProbe(1800U), FrontendProbe(1800U));
+    auto gameplay_after_frontend = GameplayProbe(1816U);
+    gameplay_after_frontend.pending_identity_still_readable = 1U;
+    (void)DriveCallback(&runtime, kThreads[1], 1816U,
+        gameplay_after_frontend, gameplay_after_frontend);
+    CHECK(!dluma_game_frame_authority_identity_latched(&runtime.authority));
+    CHECK(!runtime.authority.standalone_confirmed_callbacks);
+    for (unsigned int index = 0; index < 7U; ++index) {
+        const auto now = 2000U + index * 16U;
+        const auto probe = GameplayProbe(now);
+        (void)DriveCallback(&runtime, kThreads[index % 8U], now, probe, probe);
+    }
+    CHECK(!dluma_game_frame_authority_identity_latched(&runtime.authority));
+    dluma_game_frame_authority_set_owned_static_session(&runtime.authority, 0);
+    CHECK(!runtime.authority.pending_post_sequence);
+    CHECK(!runtime.authority.standalone_confirmed_callbacks);
+    dluma_game_frame_authority_set_owned_static_session(&runtime.authority, 1);
+    for (unsigned int index = 0; index < 10U; ++index) {
+        const auto now = 2200U + index * 16U;
+        auto before = GameplayProbe(now);
+        auto after = before;
+        if (index == 1U) after.gameplay_player = 0x5555U;
+        (void)DriveCallback(&runtime, kThreads[index % 8U], now, before, after);
+        if (index < 9U) CHECK(!runtime.authority.game_frame_owned_static_session_latched);
+    }
+    for (unsigned int index = 0; index < 3U &&
+            !runtime.authority.game_frame_owned_static_session_latched; ++index) {
+        const auto now = 2360U + index * 16U;
+        const auto probe = GameplayProbe(now);
+        (void)DriveCallback(&runtime, kThreads[index], now, probe, probe);
+    }
+    CHECK(runtime.authority.game_frame_owned_static_session_latched);
+    CHECK(runtime.authority.game_frame_authority_proof &
+          DLUMA_GAME_FRAME_AUTHORITY_PROOF_OWNED_STATIC_SESSION);
+    CHECK(!(runtime.authority.game_frame_authority_proof &
+          DLUMA_GAME_FRAME_AUTHORITY_PROOF_STANDALONE_START_INTENT));
+    return true;
+}
+
+bool TestExpiredEvidenceDoesNotPoisonLaterSelection() noexcept
+{
+    FakeRuntime runtime = NewRuntime();
+    (void)DriveCallback(&runtime, kThreads[0], 1000U,
+        NullProbe(1000U), FrontendProbe(1000U));
+    CHECK(runtime.authority.game_frame_authority_window_armed);
+    CHECK(dluma_game_frame_authority_status(&runtime.authority, 12000U) ==
+          DLUMA_GAME_FRAME_AUTHORITY_STATUS_PENDING);
+    CHECK(!runtime.authority.game_frame_authority_conflict);
+    CHECK(!runtime.authority.game_frame_authority_window_armed);
+    return true;
+}
+
+bool TestActualRouteConflictStillFailsWithoutFrontend() noexcept
+{
+    FakeRuntime runtime = NewRuntime();
+    (void)DriveCallback(&runtime, kThreads[0], 1000U,
+        NullProbe(1000U), NullProbe(1000U));
+    const auto conflict = DriveCallback(&runtime, kThreads[1], 1100U,
+        NullProbe(1100U), NullProbe(1100U), kOtherGameSubobject);
+    CHECK(conflict.decision.conflict_reason ==
+          DLUMA_GAME_FRAME_AUTHORITY_CONFLICT_GAME_SUBOBJECT_CHANGED);
+    CHECK(runtime.authority.game_frame_authority_conflict);
+    return true;
+}
+
+bool TestContinuousUnconfirmedFrontendStillTimesOut() noexcept
+{
+    FakeRuntime runtime = NewRuntime();
+    for (unsigned int index = 0; index <= 630U; ++index) {
+        const auto now = 1000U + index * 16U;
+        (void)DriveCallback(&runtime, kThreads[index % 8U], now,
+            NullProbe(now), FrontendProbe(now));
+        if (runtime.authority.game_frame_authority_timed_out) break;
+    }
+    CHECK(runtime.authority.game_frame_authority_timed_out);
+    CHECK(runtime.authority.game_frame_authority_conflict_reason ==
+          DLUMA_GAME_FRAME_AUTHORITY_CONFLICT_SELECTION_TIMEOUT);
+    CHECK(!dluma_game_frame_authority_identity_latched(&runtime.authority));
     return true;
 }
 
@@ -844,6 +971,11 @@ int main()
         TestTimerProbeIsDiagnosticAndSeparate() &&
         TestShutdownAcceptsRouteOrWindowOwnerOnly() &&
         TestStandaloneStartupRequiresStablePlayerAndLevel() &&
+        TestNullFrontendKeepsRetryingAndLaterLatches() &&
+        TestOwnedStaticSessionRequiresStablePlayerAndOwner() &&
+        TestExpiredEvidenceDoesNotPoisonLaterSelection() &&
+        TestActualRouteConflictStillFailsWithoutFrontend() &&
+        TestContinuousUnconfirmedFrontendStillTimesOut() &&
         TestTopologyTraceIsBounded() &&
         TestExactDiagnosticCallerGate();
     if (!passed) return 1;

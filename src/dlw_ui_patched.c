@@ -929,8 +929,10 @@ static void __fastcall dluma_ui_workshop_show_hook(void *screen, void *ui_data)
     dluma_atomic_increment(&g_dluma_registry_active_calls);
     if (dluma_atomic_compare_exchange(&g_dluma_registry_hooks_stopping, 0, 0))
         dluma_ui_workshop_show_hook_base(screen, ui_data);
-    else
+    else {
         dluma_ui_workshop_show_body(screen, ui_data);
+        dluma_frontend_check_menu_music(screen);
+    }
     dluma_atomic_decrement(&g_dluma_registry_active_calls);
 }
 
@@ -938,6 +940,7 @@ static void __fastcall dluma_ui_workshop_post_hook(void *screen)
 {
     dluma_atomic_increment(&g_dluma_registry_active_calls);
     dluma_ui_workshop_post_body(screen);
+    if (!g_dluma_registry_hooks_stopping) dluma_frontend_check_menu_music(screen);
     dluma_atomic_decrement(&g_dluma_registry_active_calls);
 }
 

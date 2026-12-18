@@ -2,7 +2,11 @@ import io
 import sys
 import zipfile
 import unittest
+import hashlib
+import json
+import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from stage_stock_skills_lab import COMMON, SKILL_ID, SKILLS, build_overlay
@@ -25,6 +29,64 @@ COMMON_XML = b'<skill id="Lookback" cat="runner" tier="8"/>\n'
 
 
 class StockSkillLabTests(unittest.TestCase):
+    def test_cli_action_proof_metadata_is_opt_in(self):
+        import stage_stock_skills_lab as lab
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "stock.pak"
+            with zipfile.ZipFile(archive, "w") as stock:
+                stock.writestr(lab.CATALOG, b'Script("common_skills.xml");\n')
+                stock.writestr(lab.PAUSE, PAUSE)
+                stock.writestr(lab.SKILLS, MENU)
+                stock.writestr(lab.COMMON, COMMON_XML)
+            for enabled in (False, True):
+                output = root / ("proof" if enabled else "ordinary")
+                args = ["stage_stock_skills_lab.py", str(archive), str(output)]
+                if enabled:
+                    args.append("--action-proof")
+                with patch.object(sys, "argv", args):
+                    self.assertEqual(lab.main(), 0)
+                sidecar = json.loads((output / "stock-skills-lab.json").read_text(encoding="utf-8"))
+                self.assertEqual("action_proof" in sidecar, enabled)
+                if enabled:
+                    self.assertEqual(sidecar["action_proof"]["native_skill_id"], SKILL_ID)
+                    self.assertEqual(sidecar["action_proof"]["mod_id"], lab.ACTION_MOD_ID)
+                else:
+                    self.assertFalse((output / "action-proof").exists())
+
+    def test_action_proof_is_exact_separate_locked_project(self):
+        import stage_stock_skills_lab as lab
+        from dluma_mod_package import validate_lock, validate_manifest
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            proof = lab.stage_action_proof(output)
+            package = output / proof["package"]
+            self.assertEqual(proof["native_skill_id"], SKILL_ID)
+            self.assertEqual(proof["mod_id"], lab.ACTION_MOD_ID)
+            self.assertEqual(package, output / "action-proof/data/scripts/lua/project" / lab.ACTION_MOD_ID)
+            manifest, _ = validate_manifest(package)
+            self.assertEqual(manifest["id"], lab.ACTION_MOD_ID)
+            validate_lock(package)
+            for name in ("main.lua", "mod.dluma.json"):
+                source = (lab.ACTION_TRIAL / name).read_bytes()
+                self.assertEqual((package / name).read_bytes(), source)
+                self.assertEqual(proof["sha256"][name], hashlib.sha256(source).hexdigest())
+            self.assertFalse((output / "data").exists())
+
+    def test_action_proof_rejects_wrong_mod_identity(self):
+        import stage_stock_skills_lab as lab
+        from dluma_mod_package import PackageError
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            manifest = json.loads((lab.ACTION_TRIAL / "mod.dluma.json").read_text(encoding="utf-8"))
+            manifest["id"] = "example.some-other-project"
+            (source / "mod.dluma.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (source / "main.lua").write_bytes((lab.ACTION_TRIAL / "main.lua").read_bytes())
+            with self.assertRaises(PackageError):
+                lab.stage_action_proof(root / "output", source)
+
     def test_prepares_one_native_point_without_changing_other_setup_bytes(self):
         import stage_stock_skills_lab as lab
         stock = (b'// Example: Level(1, "Runner");\r\n'

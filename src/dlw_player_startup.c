@@ -3,6 +3,7 @@
 #include "dlw_common.h"
 #include "dlw_dual_host_runtime.h"
 #include "dlw_log.h"
+#include "dlw_player_splash_art.h"
 
 #define DLUMA_PLAYER_STARTUP_ENGINE_TIMESTAMP 0x623395D0UL
 #define DLUMA_PLAYER_STARTUP_ENGINE_IMAGE_SIZE 0x00E8D000UL
@@ -433,6 +434,7 @@ static void dluma_player_startup_set_status(
     int native_status)
 {
     int repaint;
+    char custom_status[DLUMA_PLAYER_STARTUP_STATUS_CAPACITY];
     LONG lifecycle = dluma_atomic_compare_exchange(
         &g_dluma_player_startup.lifecycle, 0, 0);
     if (lifecycle != DLUMA_PLAYER_STARTUP_ARMED &&
@@ -441,8 +443,13 @@ static void dluma_player_startup_set_status(
     dluma_player_startup_lock();
     dluma_player_startup_core_status(
         &g_dluma_player_startup.snapshot, status, native_status, 0);
+    (void)dluma_player_startup_core_copy_bounded(
+        custom_status, sizeof(custom_status),
+        g_dluma_player_startup.snapshot.current_status,
+        sizeof(custom_status) - 1U);
     dluma_player_startup_unlock();
-    repaint = dluma_player_startup_repaint();
+    repaint = dluma_player_splash_art_status(custom_status);
+    if (!repaint) repaint = dluma_player_startup_repaint();
     if (repaint) {
         dluma_player_startup_lock();
         ++g_dluma_player_startup.snapshot.splash_repaint_count;
@@ -521,6 +528,7 @@ static int dluma_player_startup_restore_splash_subclass(void)
     HWND bitmap = g_dluma_player_startup.splash_bitmap;
     WNDPROC original = g_dluma_player_startup.splash_original_proc;
     WNDPROC observed;
+    dluma_player_splash_art_clear(1);
     if (!bitmap || !original) return 1;
     if (!IsWindow(bitmap)) {
         g_dluma_player_startup.splash_bitmap = 0;
@@ -578,6 +586,7 @@ static LRESULT CALLBACK dluma_player_startup_splash_proc(
         dluma_player_startup_unlock();
         g_dluma_player_startup.splash_bitmap = 0;
         g_dluma_player_startup.splash_original_proc = 0;
+        dluma_player_splash_art_clear(0);
     }
     result = CallWindowProcW(original, window, message, wparam, lparam);
     if (message == DLUMA_WM_PAINT) dluma_player_startup_draw_status(window);
@@ -844,6 +853,7 @@ static void dluma_player_startup_close_splash(void)
 {
     DlumaPlayerStartupHideSplashFn hide =
         g_dluma_player_startup.original_hide_splash;
+    dluma_player_splash_art_clear(0);
     (void)dluma_player_startup_restore_splash_subclass();
     if (hide) hide();
     g_dluma_player_startup.splash_window = 0;
@@ -1147,6 +1157,9 @@ int dluma_player_startup_begin(void)
             &g_dluma_player_startup.lifecycle, DLUMA_PLAYER_STARTUP_FAIL_OPEN);
         return 0;
     }
+    if (dluma_player_splash_art_start(g_dluma_player_startup.splash_window,
+            dluma_player_startup_core_milestone(DLUMA_PLAYER_STARTUP_MILESTONE_WORKBENCH)))
+        dluma_log_pair("INFO", "player_startup_art", "layered_png_visible");
     dluma_atomic_exchange(
         &g_dluma_player_startup.lifecycle, DLUMA_PLAYER_STARTUP_ARMED);
     dluma_player_startup_set_status(

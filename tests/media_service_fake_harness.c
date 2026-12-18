@@ -54,6 +54,29 @@ static unsigned int g_wave_state_calls;
 static int g_state_starts_transition;
 static int g_state_transition_result;
 static uint64_t g_wave_start_position;
+static DlumaVec3 g_wave_position;
+static unsigned int g_positional_plays;
+static unsigned int g_positional_flags;
+static int g_frame_active = 1;
+DlumaRuntime g_dluma;
+
+int dluma_is_readable(const void* address, SIZE_T bytes)
+{ return address != 0 && bytes != 0; }
+int dluma_engine_game_frame_dispatch_active_on_current_thread(const DlumaEngineState* state)
+{ (void)state; return g_frame_active; }
+DlumaStatus dluma_mod_owner_require(const DlumaModOwner* candidate,
+    uint32_t scope_mask, uint32_t access_id, uint32_t requires_game_thread,
+    uint32_t current_thread_id)
+{
+    (void)scope_mask; (void)access_id;
+    if (!candidate || candidate->state != DLUMA_MOD_OWNER_ACTIVE)
+        return DLUMA_STATUS_OWNER_REVOKED;
+    if (!candidate->access_count || candidate->access_ids[0] != DLUMA_ACCESS_AUDIO_PLAY)
+        return DLUMA_STATUS_ACCESS_DENIED;
+    if (requires_game_thread && candidate->game_thread_id != current_thread_id)
+        return DLUMA_STATUS_WRONG_THREAD;
+    return DLUMA_STATUS_OK;
+}
 
 int dluma_stricmp(const char* left, const char* right)
 {
@@ -166,6 +189,22 @@ int dluma_player_media_adapter_play(
         return DLUMA_MEDIA_RESULT_INVALID;
     g_wave_start_position = request->start_ms;
     *wave = ++g_next_wave; return DLUMA_MEDIA_RESULT_SUCCESS;
+}
+int dluma_player_media_adapter_play_positional(
+    DlumaMediaToken bank, const char* cue,
+    const DlumaMediaCuePlayRequest* request, const DlumaVec3* point,
+    DlumaMediaToken* wave)
+{
+    if (bank != 100U || strcmp(cue, "Main") != 0 ||
+        request->route != DLUMA_MEDIA_ROUTE_POSITIONAL ||
+        request->fade_in_ms || request->fade_out_ms)
+        return DLUMA_MEDIA_RESULT_INVALID;
+    g_wave_start_position = request->start_ms;
+    g_wave_position = *point;
+    g_positional_flags = request->flags;
+    ++g_positional_plays;
+    *wave = ++g_next_wave;
+    return DLUMA_MEDIA_RESULT_SUCCESS;
 }
 int dluma_player_media_adapter_wave_state(
     DlumaMediaToken wave, DlumaMediaCueState* state)
@@ -360,6 +399,68 @@ static int test_cue_lifecycle_and_ownership(void)
     memset(&stop_request, 0, sizeof(stop_request)); stop_request.cue_token = wave; stop_request.fade_out_ms = 60000U;
     CHECK(dluma_media_service_invoke(0, &first, 6003U, &stop_request, &bool_result) == DLUMA_STATUS_OK);
     CHECK(dluma_media_service_invoke(0, &first, 6006U, &state_request, &state_result) == DLUMA_STATUS_STALE_HANDLE);
+    return 1;
+}
+
+static int test_positional_companion_cue(void)
+{
+    DlumaModOwner first = owner(1U, 1U), foreign = owner(2U, 1U);
+    DlumaAudioCuePlayRequest request = {0};
+    DlumaTokenResult result = {0};
+    DlumaAudioCueStopRequest stop = {0};
+    DlumaBoolResult stopped = {0};
+    DlumaVec3 point = {12.0f, -8.0f, 4.0f};
+    uint64_t bank;
+    reset_fixture();
+    g_positional_plays = 0U;
+    g_frame_active = 1;
+    g_map_generation = 7U;
+    first.map_generation = foreign.map_generation = 7U;
+    first.scope = foreign.scope = DLUMA_SCOPE_GLOBAL;
+    first.game_thread_id = foreign.game_thread_id = GetCurrentThreadId();
+    first.access_count = foreign.access_count = 1U;
+    first.access_ids[0] = foreign.access_ids[0] = DLUMA_ACCESS_AUDIO_PLAY;
+    strcpy_s(g_archive.audio_catalog.banks[0].route,
+        sizeof(g_archive.audio_catalog.banks[0].route), "positional");
+    bank = open_bank(&first);
+    CHECK(bank);
+    request.struct_size = sizeof(request); request.struct_version = 1U;
+    request.bank_token = bank; request.cue = view("Main");
+    request.start_ms = 500U; request.initial_gain = 0.8f; request.loop = 1U;
+    result.struct_size = sizeof(result); result.struct_version = 1U;
+    CHECK(dluma_media_play_positional(&foreign, &request, &point, &result) ==
+        DLUMA_STATUS_FOREIGN_HANDLE);
+    strcpy_s(g_dluma_media.banks[0].manifest.route,
+        sizeof(g_dluma_media.banks[0].manifest.route), "music");
+    CHECK(dluma_media_play_positional(&first, &request, &point, &result) ==
+        DLUMA_STATUS_ACCESS_DENIED);
+    strcpy_s(g_dluma_media.banks[0].manifest.route,
+        sizeof(g_dluma_media.banks[0].manifest.route), "positional");
+    request.fade_in_ms = 1U;
+    CHECK(dluma_media_play_positional(&first, &request, &point, &result) ==
+        DLUMA_STATUS_INVALID_ARGUMENT);
+    request.fade_in_ms = 0U;
+    first.map_generation = 6U;
+    CHECK(dluma_media_play_positional(&first, &request, &point, &result) ==
+        DLUMA_STATUS_STALE_HANDLE);
+    first.map_generation = 7U;
+    g_frame_active = 0;
+    CHECK(dluma_media_play_positional(&first, &request, &point, &result) ==
+        DLUMA_STATUS_WRONG_THREAD);
+    g_frame_active = 1;
+    CHECK(dluma_media_play_positional(&first, &request, &point, &result) ==
+        DLUMA_STATUS_OK);
+    CHECK(result.token && g_positional_plays == 1U &&
+        g_wave_start_position == 500U &&
+        g_positional_flags == DLUMA_MEDIA_CUE_FLAG_LOOP &&
+        g_wave_position.x == point.x && g_wave_position.y == point.y &&
+        g_wave_position.z == point.z);
+    stop.cue_token = result.token;
+    CHECK(dluma_media_service_invoke(0, &foreign, 6003U, &stop, &stopped) ==
+        DLUMA_STATUS_FOREIGN_HANDLE);
+    CHECK(dluma_media_service_invoke(0, &first, 6003U, &stop, &stopped) ==
+        DLUMA_STATUS_OK);
+    CHECK(g_last_stop_fade == 0U && g_last_stopped_wave == g_next_wave);
     return 1;
 }
 
@@ -745,6 +846,8 @@ int main(void)
     ++passed; puts("[PASS] generic vehicle state and capability gates");
     if (!test_cue_lifecycle_and_ownership()) return 1;
     ++passed; puts("[PASS] cue lifecycle, bounds, filters, and owner tokens");
+    if (!test_positional_companion_cue()) return 1;
+    ++passed; puts("[PASS] positional companion routing, ownership, seek and hard stop");
     if (!test_music_contention_and_revoke()) return 1;
     ++passed; puts("[PASS] exclusive music contention and owner revocation");
     if (!test_generation_wildcard_and_failed_drain()) return 1;

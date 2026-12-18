@@ -121,6 +121,30 @@ def test_optional_startup_image_remains_manifest_verified(tmp_path: Path, includ
             build_managed_runtime.verify_runtime(output)
 
 
+def test_player_splash_manifest_packages_only_the_player_source(tmp_path: Path) -> None:
+    dotnet, managed, quest_graph, editor_theme, catalog_hash = _fake_inputs(tmp_path)
+    source = tmp_path / "source-assets/splash_player.png"
+    orig = Path(__file__).resolve().parents[1] / "assets/splash/splash_player.png"
+    _write(source, orig.read_bytes())
+    _write(source.with_name("splash_game.png"), b"future artwork stays source-only")
+    _write(editor_theme / "startup.gif", b"GIF89a")
+    sources = build_managed_runtime.collect_sources(
+        dotnet, managed, RUNTIME_VERSION, quest_graph, editor_theme, player_splash=source
+    )
+    manifest = build_managed_runtime.build_manifest(
+        sources, RUNTIME_VERSION, build_managed_runtime.read_catalog_hash(catalog_hash)
+    )
+    out = tmp_path / "package"
+    build_managed_runtime.write_runtime(out, sources, manifest)
+    build_managed_runtime.verify_runtime(out)
+    assert (out / "dluma_runtime/player/startup.png").read_bytes() == source.read_bytes()
+    assert (out / "dluma_runtime/editor/startup.gif").read_bytes() == b"GIF89a"
+    assert not list(out.rglob("splash_game.png"))
+    (out / "dluma_runtime/player/startup.png").write_bytes(b"X" + source.read_bytes()[1:])
+    with pytest.raises(ValueError, match="SHA-256 changed"):
+        build_managed_runtime.verify_runtime(out)
+
+
 def test_runtime_cache_survives_installed_runtime_removal(tmp_path: Path) -> None:
     installed, _, _, _, _ = _fake_inputs(tmp_path)
     cache_parent = tmp_path / "cache"

@@ -705,6 +705,29 @@ function xui.inspect(screen, path, properties)
   end
   return values
 end
+local function document_read_unsupported(screen)
+  return error_of('unsupported_capability','registered XUI document reads are unavailable','hud.visibility','ui.overlay',screen)
+end
+function xui.document_available(screen, expected_script)
+  if not segment(screen) or #screen>127 or utf8.len(screen)==nil
+      or (#screen>123 and screen:sub(-4):lower()~='.xui')
+      or (expected_script~=nil and (type(expected_script)~='string' or expected_script==''
+          or #expected_script>511 or expected_script:find('%c') or utf8.len(expected_script)==nil)) then
+    return error_of('invalid_argument','expected an explicit XUI screen name and optional registered script name','hud.visibility','ui.overlay')
+  end
+  if type(hud.get_registered_document)~='function' then
+    return document_read_unsupported(screen)
+  end
+  local script,problem=hud.get_registered_document(screen)
+  if problem then
+    if problem.code=='host_adapter_unavailable' then return document_read_unsupported(screen) end
+    if problem.code~='not_found' then return nil,problem end
+  end
+  if problem or type(script)~='string' or script=='' or (expected_script~=nil and script~=expected_script) then
+    return error_of('not_ready','the requested XUI document is not currently registered on this screen','hud.visibility','ui.overlay',screen,true)
+  end
+  return true
+end
 function xui.replace_document(screen, original, replacement)
   if type(screen)~='string' then return path_error(screen) end
   local name=screen:lower()
@@ -1606,551 +1629,123 @@ function std.await_marker_arrival(options)
 end
 
 -- Pure authored skill data. This never mutates the stock skill manager.
--- The host passes a private plain-table predicate; plain Lua fixtures instead
--- run the source with normal base functions before embedding it.
-local skill_plain_table = ...
+-- The host passes the private table predicate and synchronous callback helper.
+local skill_plain_table,skill_call,load_builtin = ...
 if not skill_plain_table then
   local base_getmetatable = getmetatable
   skill_plain_table = function(value)
     return type(value)=='table' and base_getmetatable~=nil and base_getmetatable(value)==nil
   end
 end
-do
-  local tree_keys={id=true,label=true,skills=true}
-  local node_keys={id=true,label=true,description=true,icon=true,cost=true,max_rank=true,requires=true,action=true}
-  local function invalid(code,message,name)
-    return error_of(code,message,'std.skill_tree',nil,name)
-  end
-  local function shape(v,keys)
-    if not skill_plain_table(v) then return false end
-    for k in next,v do if not keys[k] then return false end end
-    return true
-  end
-  local function list_size(v,limit)
-    if not skill_plain_table(v) then return nil end
-    local n,m=0,0
-    for k in next,v do
-      if type(k)~='number' or k<1 or k>limit or k%1~=0 then return nil end
-      n=n+1
-      if k>m then m=k end
+if not skill_call then
+  -- Standalone Lua fixtures have no helper. Use a short-lived callback thread
+  -- if the caller could otherwise suspend the transaction.
+  skill_call = function(callback,...)
+    if not coroutine.isyieldable() then return pcall(callback,...) end
+    local thread=coroutine.create(callback)
+    local ok,result,problem=coroutine.resume(thread,...)
+    local finished=coroutine.status(thread)=='dead'
+    if not ok or not finished then
+      coroutine.close(thread)
+      return false,ok and 'skill callbacks must finish synchronously' or result
     end
-    if n~=m then return nil end
-    return n
-  end
-  local function id(v,qualified)
-    if type(v)~='string' or #v>96 then return false end
-    if qualified then return v:match('^[a-zA-Z0-9_][a-zA-Z0-9_.%-]*:[a-zA-Z0-9_][a-zA-Z0-9_.%-]*$')~=nil end
-    return v:match('^[a-zA-Z0-9_][a-zA-Z0-9_.%-]*$')~=nil
-  end
-  local function text(v,limit)
-    return type(v)=='string' and #v>0 and #v<=limit and not v:find('%c')
-  end
-  local function bounded_integer(n,lo,hi)
-    return finite(n) and n>=lo and n<=hi and n%1==0
-  end
-  local function compile(tree)
-    if not shape(tree,tree_keys) or not id(tree.id,true) or not text(tree.label,128) then
-      return invalid('invalid_skill_tree','expected a namespaced tree ID, label and a dense skill list')
-    end
-    local n=list_size(tree.skills,128)
-    if not n or n==0 then return invalid('invalid_skill_tree','expected 1-128 skills',tree.id) end
-    local out={id=tree.id,label=tree.label,skills={}}
-    local by={}
-    for i=1,n do
-      local v=tree.skills[i]
-      if not shape(v,node_keys) or not id(v.id) or not text(v.label,128)
-        or (v.description~=nil and not text(v.description,1024))
-        or (v.icon~=nil and not text(v.icon,192))
-        or (v.action~=nil and not id(v.action,true))
-        or (v.cost~=nil and not bounded_integer(v.cost,0,10000))
-        or (v.max_rank~=nil and not bounded_integer(v.max_rank,1,100)) then
-        return invalid('invalid_skill','expected a valid skill definition',tree.id)
-      end
-      if by[v.id] then return invalid('duplicate_skill','skill ID is already used in this tree',v.id) end
-      local requires={}
-      if v.requires~=nil then
-        local count=list_size(v.requires,32)
-        if not count then return invalid('invalid_skill_requirement','expected at most 32 prerequisite IDs',v.id) end
-        local seen={}
-        for j=1,count do
-          local need=v.requires[j]
-          if not id(need) or seen[need] then
-            return invalid('invalid_skill_requirement','invalid or duplicate prerequisite',v.id)
-          end
-          requires[j],seen[need]=need,true
-        end
-      end
-      local node={id=v.id,label=v.label,description=v.description,icon=v.icon,
-        cost=v.cost or 1,max_rank=v.max_rank or 1,requires=requires,action=v.action}
-      by[v.id],out.skills[i]=node,node
-    end
-    local visiting,done={},{}
-    local function visit(node)
-      if done[node.id] then return true end
-      if visiting[node.id] then return invalid('skill_dependency_cycle','prerequisites cannot form a cycle',node.id) end
-      visiting[node.id]=true
-      for _,key in ipairs(node.requires) do
-        if not by[key] then return invalid('unknown_skill_requirement','prerequisite does not exist in this tree',node.id) end
-        local ok,problem=visit(by[key])
-        if not ok then return nil,problem end
-      end
-      visiting[node.id],done[node.id]=nil,true
-      return true
-    end
-    for _,node in ipairs(out.skills) do
-      local ok,problem=visit(node)
-      if not ok then return nil,problem end
-    end
-    return out,by
-  end
-  function std.compile_skill_tree(tree)
-    local out,problem=compile(tree)
-    if not out then return nil,problem end
-    return out
-  end
-  local function copy_skill_ranks(compiled,by,ranks,points)
-    if not bounded_integer(points,0,1000000000) or not skill_plain_table(ranks) then
-      return invalid('invalid_skill_state','expected a plain rank map and nonnegative points',compiled.id)
-    end
-    local next_ranks={}
-    for key,value in next,ranks do
-      if not by[key] or not bounded_integer(value,0,by[key].max_rank) then
-        return invalid('invalid_skill_state','rank does not match a skill in this tree',compiled.id)
-      end
-      if value>0 then next_ranks[key]=value end
-    end
-    for key in next,next_ranks do
-      for _,need in ipairs(by[key].requires) do
-        if not next_ranks[need] then
-          return invalid('invalid_skill_state','existing rank is missing a prerequisite',key)
-        end
-      end
-    end
-    return next_ranks
-  end
-  local function plan_unlock(compiled,by,ranks,points,skill)
-    if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
-    local next_ranks,issue=copy_skill_ranks(compiled,by,ranks,points)
-    if not next_ranks then return nil,issue end
-    local node=by[skill]
-    local old_rank=next_ranks[skill] or 0
-    if old_rank>=node.max_rank then return invalid('skill_max_rank','skill is already at maximum rank',skill) end
-    for _,need in ipairs(node.requires) do
-      if not next_ranks[need] then return invalid('skill_prerequisite_missing','unlock the prerequisite first: '..need,skill) end
-    end
-    if points<node.cost then return invalid('skill_points_insufficient','not enough points',skill) end
-    next_ranks[skill]=old_rank+1
-    return {tree_id=compiled.id,skill_id=skill,rank=old_rank+1,cost=node.cost,
-      points=points-node.cost,ranks=next_ranks,action=node.action}
-  end
-  -- Return a proposed next state, not an unlock or a native action invocation.
-  function std.plan_skill_unlock(tree,ranks,points,skill)
-    local compiled,by=compile(tree)
-    if not compiled then return nil,by end
-    return plan_unlock(compiled,by,ranks,points,skill)
-  end
-  -- Banked XP is independent for each custom tree. No calls alter stock
-  -- progression or invent a native acquisition event.
-  function std.new_skill_progression(tree,costs,saved)
-    local compiled,issue=compile(tree)
-    if not compiled then return nil,issue end
-    local count=list_size(costs,99)
-    if not count or count==0 then
-      return invalid('invalid_skill_xp_curve','expected 1-99 next-level XP costs',compiled.id)
-    end
-    local curve={}
-    local limit=1000000000
-    for i=1,count do
-      if not bounded_integer(costs[i],1,limit) then
-        return invalid('invalid_skill_xp_curve','every level cost must be a positive bounded integer',compiled.id)
-      end
-      curve[i]=costs[i]
-    end
-    local level,xp=1,0
-    if saved~=nil then
-      if not shape(saved,{tree_id=true,level=true,xp=true}) or saved.tree_id~=compiled.id
-        or not bounded_integer(saved.level,1,count+1) or not bounded_integer(saved.xp,0,limit) then
-        return invalid('invalid_skill_progression_state','expected a snapshot for this tree and level range',compiled.id)
-      end
-      level,xp=saved.level,saved.xp
-    end
-    local progression={}
-    local function snapshot()
-      return {tree_id=compiled.id,level=level,xp=xp}
-    end
-    progression.snapshot=snapshot
-    local function fraction()
-      local required=curve[level]
-      return required and math.min(xp/required,1) or 1
-    end
-    function progression.xp_segments(segment_count)
-      if not bounded_integer(segment_count,1,128) then
-        return invalid('invalid_skill_xp_segments','expected 1-128 authored XP bar segments',compiled.id)
-      end
-      local fill=fraction()*segment_count
-      local pieces={}
-      for i=1,segment_count do pieces[i]=math.max(0,math.min(1,fill-i+1)) end
-      return pieces
-    end
-    -- Bind authored controls, not their native instances. The owner refreshes
-    -- after awarding XP and invalidates if the HUD rebuilds its controls.
-    local function bind_xp_bar(paths,set_fill,visibility)
-      local size=list_size(paths,128)
-      if not size or size==0 or type(set_fill)~='function' then
-        return invalid('invalid_skill_xp_bar','expected 1-128 authored control paths and a fill setter',compiled.id)
-      end
-      local controls,seen={},{}
-      for i=1,size do
-        local path=paths[i]
-        if type(path)~='string' or #path==0 or #path>255 or path:find('[%c]') or seen[path] then
-          return invalid('invalid_skill_xp_bar','expected unique nonempty control paths',compiled.id)
-        end
-        controls[i],seen[path]=path,true
-      end
-      local bar,applied,busy={},{},false
-      function bar.invalidate()
-        if busy then return invalid('skill_xp_bar_busy','this bar is already updating',compiled.id) end
-        applied={}
-        return true
-      end
-      function bar.refresh()
-        if busy then return invalid('skill_xp_bar_busy','this bar is already updating',compiled.id) end
-        local fill=fraction()*size
-        local updates=0
-        for i=1,size do
-          local value=math.max(0,math.min(1,fill-i+1))
-          if visibility then value=value>=0.5 end
-          if applied[i]~=value then
-            busy=true
-            local called,ok,issue=pcall(set_fill,controls[i],value)
-            busy=false
-            if not called or not ok then
-              applied[i]=nil
-              if called and issue then return nil,issue end
-              return invalid('skill_xp_bar_update_failed','fill setter failed for '..controls[i],compiled.id)
-            end
-            applied[i]=value
-            updates=updates+1
-          end
-        end
-        return updates
-      end
-      return bar
-    end
-    function progression.bind_xp_bar(paths,set_opacity)
-      return bind_xp_bar(paths,set_opacity,false)
-    end
-    function progression.bind_xp_visibility(paths,set_visible)
-      if set_visible==nil then
-        set_visible=function(path,visible) return (visible and hud.show or hud.hide)(path) end
-      end
-      return bind_xp_bar(paths,set_visible,true)
-    end
-    function progression.next_level()
-      local required=curve[level]
-      return {level=level,max_level=count+1,at_max=required==nil,
-        next_level=required and level+1 or nil,required_xp=required or 0,
-        remaining_xp=required and math.max(required-xp,0) or 0,fraction=fraction()}
-    end
-    function progression.grant_xp(amount,auto_level)
-      if not bounded_integer(amount,0,limit) or (auto_level~=nil and type(auto_level)~='boolean') then
-        return invalid('invalid_skill_xp_amount','expected bounded nonnegative XP and optional boolean auto-level',compiled.id)
-      end
-      if amount>limit-xp then
-        return invalid('skill_xp_overflow','grant would exceed the XP bank limit',compiled.id)
-      end
-      xp=xp+amount
-      if auto_level then
-        while curve[level] and xp>=curve[level] do
-          xp=xp-curve[level]
-          level=level+1
-        end
-      end
-      return snapshot()
-    end
-    function progression.remove_xp(amount)
-      if not bounded_integer(amount,0,limit) then
-        return invalid('invalid_skill_xp_amount','expected bounded nonnegative XP',compiled.id)
-      end
-      xp=math.max(xp-amount,0)
-      return snapshot()
-    end
-    function progression.level_up()
-      local required=curve[level]
-      if not required then return invalid('skill_level_capped','this tree is at its level cap',compiled.id) end
-      if xp<required then return invalid('skill_xp_insufficient','not enough XP for the next level',compiled.id) end
-      xp=xp-required
-      level=level+1
-      return snapshot()
-    end
-    return progression
-  end
-  -- A caller-fed observer for one skill. Observations do not mutate native
-  -- state, charge points, or prove a purchase. A gap or reload is a baseline,
-  -- never a reason to synthesize events for ranks we did not observe.
-  function std.new_skill_rank_watcher(skill,max_rank,callback)
-    if not id(skill) or not bounded_integer(max_rank,1,100) or type(callback)~='function' then
-      return invalid('invalid_skill_observer','expected a skill ID, maximum rank and Lua callback')
-    end
-    local generation,rank=nil,nil
-    local busy,closed=false,false
-    local watch={}
-    function watch.sample(next_generation,next_rank)
-      if closed then return invalid('skill_observer_closed','this skill observer is closed',skill) end
-      if busy then return invalid('skill_observer_busy','a skill observer callback is already running',skill) end
-      if not bounded_integer(next_generation,1,9007199254740991)
-        or not bounded_integer(next_rank,0,max_rank) then
-        return invalid('invalid_skill_observation','expected a map generation and in-range rank',skill)
-      end
-      if generation and next_generation<generation then
-        return invalid('stale_skill_observation','sample belongs to an older map generation',skill)
-      end
-      local previous=rank
-      local same_generation=generation==next_generation
-      generation,rank=next_generation,next_rank
-      local kind=not same_generation and 'baseline'
-        or rank==previous and 'unchanged'
-        or rank<previous and 'reset'
-        or rank>previous+1 and 'resync'
-        or 'advanced'
-      if kind=='advanced' then
-        -- Consume before dispatch: a handler may already have performed an
-        -- effect before raising, so an identical sample must never retry it.
-        busy=true
-        local ok=pcall(callback,{kind=kind,skill_id=skill,generation=generation,
-          previous_rank=previous,rank=rank})
-        busy=false
-        if not ok then return invalid('skill_observer_failed','skill observer callback raised an error',skill) end
-      end
-      return {kind=kind,skill_id=skill,generation=generation,rank=rank,
-        previous_rank=same_generation and previous or nil}
-    end
-    function watch.close()
-      if busy then return invalid('skill_observer_busy','a skill observer callback is already running',skill) end
-      closed,callback=true,nil
-      return true
-    end
-    return watch
-  end
-  -- A session belongs to the Lua mod that creates and holds it. Only a
-  -- registered function can be dispatched; IDs are never evaluated as code.
-  function std.new_skill_session(tree,ranks,points)
-    local compiled,by=compile(tree)
-    if not compiled then return nil,by end
-    local owned,problem=copy_skill_ranks(compiled,by,ranks,points)
-    if not owned then return nil,problem end
-    local handlers,actions,disabled,overrides,use_handlers={},{},{},{},{}
-    local closed,busy=false,false
-    for _,node in ipairs(compiled.skills) do
-      if node.action then actions[node.action]=true end
-    end
-    local function available()
-      if closed then return invalid('skill_session_closed','this skill session is closed',compiled.id) end
-      if busy then return invalid('skill_session_busy','a skill action is already running',compiled.id) end
-      return true
-    end
-    local session={}
-    local function snapshot()
-      local copy={}
-      for key,rank in next,owned do copy[key]=rank end
-      return {tree_id=compiled.id,points=points,ranks=copy}
-    end
-    session.snapshot=snapshot
-    -- A mod can award spendable custom points without rebuilding the session.
-    function session.grant_points(amount)
-      local ok,issue=available()
-      if not ok then return nil,issue end
-      local limit=1000000000
-      if not bounded_integer(amount,0,limit) then
-        return invalid('invalid_skill_points_amount','expected bounded nonnegative skill points',compiled.id)
-      end
-      if amount>limit-points then
-        return invalid('skill_points_overflow','grant would exceed the custom skill point limit',compiled.id)
-      end
-      points=points+amount
-      return snapshot()
-    end
-    -- Session switches are transient and never change purchased rank or points.
-    function session.list_skills(owned_only)
-      local ok,issue=available()
-      if not ok then return nil,issue end
-      if owned_only~=nil and type(owned_only)~='boolean' then
-        return invalid('invalid_skill_list_filter','expected an optional boolean owned-only filter',compiled.id)
-      end
-      local result={}
-      for _,node in ipairs(compiled.skills) do
-        local rank=owned[node.id] or 0
-        if not owned_only or rank>0 then
-          local enabled=not disabled[node.id]
-          result[#result+1]={id=node.id,label=node.label,rank=rank,max_rank=node.max_rank,
-            enabled=enabled,active=enabled and rank>0}
-        end
-      end
-      return result
-    end
-    function session.set_enabled(skill,enabled)
-      local ok,issue=available()
-      if not ok then return nil,issue end
-      if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
-      if type(enabled)~='boolean' then
-        return invalid('invalid_skill_enabled_state','expected true or false',skill)
-      end
-      disabled[skill]=not enabled or nil
-      return true
-    end
-    function session.bind_action(action,handler)
-      local ok,issue=available()
-      if not ok then return nil,issue end
-      if not id(action,true) or not actions[action] or type(handler)~='function' then
-        return invalid('invalid_skill_action','expected an action declared by this tree and a Lua function',compiled.id)
-      end
-      if handlers[action] then return invalid('duplicate_skill_action','action is already bound',action) end
-      handlers[action]=handler
-      return true
-    end
-    function session.unbind_action(action)
-      local ok,issue=available()
-      if not ok then return nil,issue end
-      if not id(action,true) or not actions[action] then
-        return invalid('invalid_skill_action','expected an action declared by this tree',compiled.id)
-      end
-      handlers[action]=nil
-      return true
-    end
-    -- Replace the unlock callback for one custom node, not its shared action.
-    function session.set_unlock_handler(skill,handler)
-      local ok,issue=available()
-      if not ok then return nil,issue end
-      if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
-      if handler~=nil and type(handler)~='function' then
-        return invalid('invalid_skill_action','expected a Lua function or nil to restore the default',skill)
-      end
-      overrides[skill]=handler
-      return true
-    end
-    -- A use handler runs only for a learned, enabled custom skill and does not purchase it.
-    function session.set_use_handler(skill,handler)
-      local ok,issue=available()
-      if not ok then return nil,issue end
-      if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
-      if handler~=nil and type(handler)~='function' then
-        return invalid('invalid_skill_use_handler','expected a Lua function or nil',skill)
-      end
-      use_handlers[skill]=handler
-      return true
-    end
-    function session.use_skill(skill)
-      local ok,issue=available()
-      if not ok then return nil,issue end
-      if not id(skill) or not by[skill] then return invalid('unknown_skill','skill does not exist in this tree') end
-      if disabled[skill] then return invalid('skill_disabled','this custom skill is disabled for this session',skill) end
-      local rank=owned[skill]
-      if not rank then return invalid('skill_not_owned','unlock this custom skill before using it',skill) end
-      local handler=use_handlers[skill]
-      if not handler then return invalid('skill_use_missing','bind a use handler for this custom skill',skill) end
-      busy=true
-      local ran,outcome=pcall(handler,{tree_id=compiled.id,skill_id=skill,rank=rank})
-      busy=false
-      if not ran then return invalid('skill_use_failed','the custom skill use handler raised an error',skill) end
-      if outcome==false then return invalid('skill_use_rejected','the custom skill use handler declined this use',skill) end
-      return {tree_id=compiled.id,skill_id=skill,rank=rank}
-    end
-    local function propose(skill)
-      local ok,issue=available()
-      if not ok then return nil,issue end
-      if id(skill) and disabled[skill] then
-        return invalid('skill_disabled','this custom skill is disabled for this session',skill)
-      end
-      local plan,failure=plan_unlock(compiled,by,owned,points,skill)
-      if not plan then return nil,failure end
-      local handler=overrides[skill] or (plan.action and handlers[plan.action])
-      if plan.action and not handler then
-        return invalid('skill_action_missing','bind this skill action before unlocking it',plan.action)
-      end
-      return plan,handler
-    end
-    function session.preview_unlock(skill)
-      local plan,issue=propose(skill)
-      if not plan then return nil,issue end
-      return plan
-    end
-    function session.unlock(skill)
-      local plan,handler=propose(skill)
-      if not plan then return nil,handler end
-      if handler then
-        local target=plan.action or skill
-        busy=true
-        local ran,outcome=pcall(handler,{tree_id=plan.tree_id,skill_id=plan.skill_id,
-          previous_rank=plan.rank-1,rank=plan.rank,cost=plan.cost,action=plan.action})
-        busy=false
-        if not ran then return invalid('skill_action_failed','the skill action raised an error',target) end
-        if outcome==false then return invalid('skill_action_rejected','the skill action declined this unlock',target) end
-      end
-      owned,points=plan.ranks,plan.points
-      plan.ranks=snapshot().ranks
-      return plan
-    end
-    function session.close()
-      if closed then return true end
-      local ok,issue=available()
-      if not ok then return nil,issue end
-      closed,handlers,overrides,use_handlers=true,{},{},{}
-      return true
-    end
-    return session
-  end
-  -- Encode one mod-owned checkpoint payload, never a native save format.
-  local function bad_save()
-    return invalid('invalid_skill_save','expected consistent custom tree XP, points and skill ranks')
-  end
-  local function checked_save(tree,costs,progress,skills)
-    if not shape(skills,{tree_id=true,points=true,ranks=true}) then return bad_save() end
-    local progression=std.new_skill_progression(tree,costs,progress)
-    if not progression or progress==nil then return bad_save() end
-    local xp=progression.snapshot()
-    if skills.tree_id~=xp.tree_id then return bad_save() end
-    local session=std.new_skill_session(tree,skills.ranks,skills.points)
-    if not session then return bad_save() end
-    return {progression=xp,skills=session.snapshot()}
-  end
-  function std.encode_skill_save(tree,costs,progress,skills)
-    local checked,issue=checked_save(tree,costs,progress,skills)
-    if not checked then return nil,issue end
-    local xp,rank_state=checked.progression,checked.skills
-    local keys={}
-    for key in next,rank_state.ranks do keys[#keys+1]=key end
-    table.sort(keys)
-    local chunks={string.format('DLS1\n%s\n%d:%d:%d:%d\n',xp.tree_id,xp.level,xp.xp,rank_state.points,#keys)}
-    for _,key in ipairs(keys) do
-      chunks[#chunks+1]=string.format('%s=%d\n',key,rank_state.ranks[key])
-    end
-    local result=table.concat(chunks)
-    if #result>1024 then
-      return invalid('skill_save_too_large','combined custom skill record exceeds one 1024-byte progress payload',xp.tree_id)
-    end
-    return result
-  end
-  function std.decode_skill_save(tree,costs,data)
-    if type(data)~='string' or #data>1024 then return bad_save() end
-    local version=data:match('^DLS([0-9]+)\n')
-    if version and version~='1' then
-      return invalid('unsupported_skill_save_version','this custom skill record uses another format')
-    end
-    local first,last,tree_id,level,xp,points,count=data:find('^DLS1\n([^\n]+)\n(%d+):(%d+):(%d+):(%d+)\n')
-    if not first or not id(tree_id,true) or #level>3 or #xp>10 or #points>10 or #count>3 then
-      return bad_save()
-    end
-    local ranks,pos={},last+1
-    for i=1,tonumber(count) do
-      local start,stop,key,rank=data:find('^([A-Za-z0-9_.%-]+)=(%d+)\n',pos)
-      if not start or not id(key) or ranks[key] or #rank>3 or tonumber(rank)==0 then
-        return bad_save()
-      end
-      ranks[key],pos=tonumber(rank),stop+1
-    end
-    if pos~=#data+1 then return bad_save() end
-    return checked_save(tree,costs,{tree_id=tree_id,level=tonumber(level),xp=tonumber(xp)},
-      {tree_id=tree_id,points=tonumber(points),ranks=ranks})
+    return ok,result,problem
   end
 end
+local function shape(v,keys)
+  if not skill_plain_table(v) then return false end
+  for k in next,v do if not keys[k] then return false end end
+  return true
+end
+local function list_size(v,limit)
+  if not skill_plain_table(v) then return nil end
+  local n,m=0,0
+  for k in next,v do
+    if type(k)~='number' or k<1 or k>limit or k%1~=0 then return nil end
+    n=n+1
+    if k>m then m=k end
+  end
+  if n~=m then return nil end
+  return n
+end
+local function id(v,qualified)
+  if type(v)~='string' or #v>96 then return false end
+  if qualified then return v:match('^[a-zA-Z0-9_][a-zA-Z0-9_.%-]*:[a-zA-Z0-9_][a-zA-Z0-9_.%-]*$')~=nil end
+  return v:match('^[a-zA-Z0-9_][a-zA-Z0-9_.%-]*$')~=nil
+end
+local function text(v,limit)
+  return type(v)=='string' and #v>0 and #v<=limit and not v:find('%c')
+end
+local function bounded_integer(n,lo,hi)
+  return finite(n) and n>=lo and n<=hi and n%1==0
+end
+
+-- The helper supplies a fixed text loader. Standalone fixtures can read the
+-- same sources from the repository without that private C entry point.
+if not load_builtin then
+  local files={'src/dlw_lua54_skills.lua','src/dlw_lua54_project_ranks.lua','src/dlw_lua54_secondary_slots.lua',
+    'src/dlw_lua54_ui_actions.lua','src/dlw_lua54_owned_inventory.lua'}
+  load_builtin=function(section) return assert(loadfile(files[section],'t')) end
+end
+
+local context={error_of=error_of,finite=finite,hud=hud,
+  skill_plain_table=skill_plain_table,skill_call=skill_call,shape=shape,
+  list_size=list_size,id=id,text=text,bounded_integer=bounded_integer}
+local function builtin(section)
+  local methods
+  return function(target,name)
+    target[name]=function(...)
+      if not methods then methods=load_builtin(section)(context) end
+      return methods[name](...)
+    end
+  end
+end
+
+do
+  local attach=builtin(1)
+  attach(std,'compile_skill_tree')
+  attach(std,'plan_skill_unlock')
+  attach(std,'new_skill_progression')
+  attach(std,'new_skill_rank_watcher')
+  attach(std,'new_skill_session')
+  attach(std,'encode_skill_save')
+  attach(std,'decode_skill_save')
+  attach(std,'new_skill_registry')
+  attach(context,'bind_xp_meter')
+end
+
+do
+  local attach=builtin(2)
+  attach(std,'new_project_rank_registry')
+  attach(xui,'new_project_rank_menu')
+  attach(xui,'new_project_purchase_button')
+  attach(xui,'bind_project_rank_host')
+end
+
+do
+  local attach=builtin(3)
+  attach(std,'new_secondary_slot_controller')
+  attach(std,'new_project_retry_controller')
+end
+
+context.new_secondary_slot_controller=std.new_secondary_slot_controller
+do
+  local attach=builtin(5)
+  attach(std,'new_owned_secondary_inventory')
+end
+
+do
+  -- Only the embedding application installs a producer, before mods run.
+  local host=dluma._ui_action_host
+  dluma._ui_action_host=nil
+  if type(host)=='table' and type(host.status)=='function' and type(host.subscribe)=='function' then
+    context.ui_action_status=host.status
+    context.ui_action_subscribe=host.subscribe
+  end
+  context.current_mod=function() return active_mod end
+  local attach=builtin(4)
+  attach(xui,'action_status')
+  attach(xui,'bind_action')
+end
+
 return { std=std, cond=cond, flow=flow, xui=xui, install_mod=install_mod }

@@ -1,7 +1,7 @@
 {
   "api_name": "DLUMA API",
   "api_version": "1.0",
-  "catalog_sha256": "E34A5BAF6111D7B24F9645927B66B4E4C2E577B62F0227C1B30BC83DA8564518",
+  "catalog_sha256": "E2E3CF38369A260C183247E4F443686D617D7B7789564D7634AC53F74A33FE6F",
   "operations": [
     {
       "id": "core.log",
@@ -529,6 +529,26 @@
       ],
       "thread": "game",
       "documentation": "Reads health, computed maximum health and stock alive state together from one validated local-player sample. Does not allocate a player handle or write player state. Lua returns a copy tagged with the map generation; call again after a reload or respawn rather than retaining it as live state."
+    },
+    {
+      "id": "player.get_skill_rank",
+      "numeric_id": 3017,
+      "domain": "player",
+      "name": "dluma.player.get_skill_rank",
+      "request": "DlumaNamedRequest",
+      "result": "DlumaPlayerSkillRankResult",
+      "status": "gated",
+      "capability": "player.skills",
+      "access": [
+        "player.read"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "documentation": "Reads the local player's learned rank for an exact stock skill ID. Zero means the known skill is unlearned. The read does not change skills or saves."
     },
     {
       "id": "events.update.subscribe",
@@ -2009,6 +2029,63 @@
       ],
       "thread": "game",
       "documentation": "Unregisters one handler owned by the calling mod."
+    },
+    {
+      "id": "combat.deal_damage",
+      "numeric_id": 16001,
+      "domain": "combat",
+      "name": "dluma.combat.deal_damage",
+      "request": "DlumaDealDamageRequest",
+      "result": "DlumaDamageResult",
+      "status": "gated",
+      "capability": "combat.deal_damage",
+      "access": [
+        "combat.write"
+      ],
+      "scopes": [
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "documentation": "Available only with actual authorized host authority in single-player. Eligible targets are hostile infected in line of sight. Apply health and physics in one hit per actor; never automatically retry uncertain outcomes. A zero impact_id denotes a standalone hit."
+    },
+    {
+      "id": "combat.radial_damage",
+      "numeric_id": 16002,
+      "domain": "combat",
+      "name": "dluma.combat.radial_damage",
+      "request": "DlumaRadialDamageRequest",
+      "result": "DlumaDamageResult",
+      "status": "gated",
+      "capability": "combat.radial_damage",
+      "access": [
+        "combat.write"
+      ],
+      "scopes": [
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "documentation": "Available only with actual authorized host authority in single-player. Eligible targets are hostile infected in line of sight. Apply health and physics in one hit per actor; never automatically retry uncertain outcomes. A zero impact_id denotes a standalone hit."
+    },
+    {
+      "id": "combat.on_projectile_impact",
+      "numeric_id": 16003,
+      "domain": "combat",
+      "name": "dluma.combat.on_projectile_impact",
+      "request": "DlumaEventSubscribeRequest",
+      "result": "DlumaTokenResult",
+      "status": "gated",
+      "capability": "combat.projectile_impact",
+      "access": [
+        "combat.write"
+      ],
+      "scopes": [
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "documentation": "Subscribe by exact projectile name and callback ID to host-confirmed impacts in the current map. Requires actual authorized host authority in single-player. Callback payload is DlumaProjectileImpact; the projectile string view is valid only during the callback."
     }
   ]
 }

@@ -56,6 +56,7 @@
 #define DLUMA_LOCAL_LUA_POLICY_EVENTS_ENEMY_KILLED (1UL << 11)
 #define DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_HANDLE (1UL << 12)
 #define DLUMA_LOCAL_LUA_POLICY_QUEST_PHASE_OBSERVE (1UL << 13)
+#define DLUMA_LOCAL_LUA_POLICY_COMBAT_WRITE (1UL << 14)
 
 #define DLUMA_LUA_QUEST_UI_MAX_SNAPSHOTS 128u
 #define DLUMA_LUA_QUEST_UI_MAX_SCRIPT_ID 128u
@@ -997,6 +998,11 @@ void dluma_ui_game_thread_tick(
 #define DLUMA_UI_MENU_VISIBLE_STATISTICS 0x10U
 void dluma_ui_note_live_frontend_screen(void *screen);
 unsigned int dluma_ui_discord_menu_visibility_snapshot(void);
+#if defined(DLUMA_PRIVATE_SKILLS_ACTION_PROBE) && DLUMA_PRIVATE_SKILLS_ACTION_PROBE
+void dluma_ui_probe_skills_action(const char *map_name, const WCHAR *project_root);
+void dluma_ui_tick_private_skills_page(const char *map_name, const WCHAR *project_root,
+                                       unsigned int generation);
+#endif
 int dluma_project_launch_note_custom_source(
     DlumaProjectMountSourceKind source_kind,
     const char *normalized_project_root,

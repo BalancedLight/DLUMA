@@ -1,9 +1,16 @@
 #ifndef DLUMA_LUA_PROJECT_EXIT_H
 #define DLUMA_LUA_PROJECT_EXIT_H
 #include "dlw_project_exit_authority.h"
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct DlumaModOwner;
+struct DlumaProjectileImpact;
+/* The impact and its string views are borrowed only for this synchronous call. */
+int dluma_lua_runtime_projectile_impact(struct DlumaModOwner *owner,
+    uint64_t callback_id, uint64_t token, const struct DlumaProjectileImpact *impact);
 
 typedef struct DlumaLuaProjectExitDrain {
     unsigned int expected_generation;

@@ -7,6 +7,8 @@
 #include "dlw_seasonal_date.h"
 #include "dlw_custom_main_menu_runtime.h"
 #include "dlw_localization.h"
+#include "dlw_frontend_policy.h"
+#include "dlw_player_media_adapter.h"
 
 /*
  * This is intentionally a narrow Player-only adapter.  The named macOS
@@ -66,6 +68,11 @@ typedef void(__fastcall *DlumaSetTextExplicitFn)(
     void *text_element, const DlumaTtlWideString *text);
 typedef const DlumaTtlWideString *(__fastcall *DlumaGetTextExplicitFn)(
     void *text_element);
+typedef void(__fastcall *DlumaSetElementVisibleFn)(
+    void *element, unsigned char visible);
+typedef unsigned char(__fastcall *DlumaIsElementVisibleFn)(
+    const void *element);
+typedef void *(__fastcall *DlumaMenuGetObjectLevelFn)(void *object);
 
 typedef struct DlumaNativeNewsGroupView
 {
@@ -98,6 +105,12 @@ typedef struct DlumaMainMenuNativeState
     DlumaFindElementFn find_element;
     DlumaSetTextExplicitFn set_text_explicit;
     DlumaGetTextExplicitFn get_text_explicit;
+    DlumaSetElementVisibleFn set_element_visible;
+    DlumaIsElementVisibleFn is_element_visible;
+    DlumaMenuGetObjectLevelFn get_object_level;
+    void *hidden_menu;
+    void *hidden_newsfeed;
+    unsigned char hidden_newsfeed_was_visible;
     volatile LONG stopping;
     volatile LONG active_calls;
     unsigned char installed;
@@ -370,6 +383,64 @@ static int dluma_main_menu_native_publish_identity(void *menu_main)
         }
     }
     return version_published && commit_published;
+}
+
+/* Resolve the live root on each update.  The stock news group continues to
+ * own its children, so none of its pointers or queues are detached. */
+static void dluma_main_menu_native_reconcile_news_visibility(
+    DlumaMainMenuNativeState *state, void *menu_main)
+{
+    static const char newsfeed_name[] = "newsfeed";
+    DlumaTtlString key;
+    void *newsfeed;
+    int hide;
+    if (!state || !menu_main || !state->find_element ||
+        !state->set_element_visible || !state->is_element_visible)
+        return;
+    key.data = newsfeed_name;
+    key.size = (unsigned int)(sizeof(newsfeed_name) - 1U);
+    key.capacity = key.size;
+    newsfeed = state->find_element(menu_main, &key, 1);
+    if (!newsfeed || !dluma_is_readable(newsfeed, sizeof(void *)))
+        return;
+    hide = dluma_frontend_hide_ticker();
+    if (state->hidden_menu != menu_main ||
+        state->hidden_newsfeed != newsfeed)
+    {
+        state->hidden_menu = 0;
+        state->hidden_newsfeed = 0;
+        if (hide)
+        {
+            state->hidden_newsfeed_was_visible =
+                state->is_element_visible(newsfeed) ? 1U : 0U;
+            state->hidden_menu = menu_main;
+            state->hidden_newsfeed = newsfeed;
+        }
+    }
+    if (hide)
+        state->set_element_visible(newsfeed, 0);
+    else if (state->hidden_menu == menu_main &&
+             state->hidden_newsfeed == newsfeed)
+    {
+        state->set_element_visible(
+            newsfeed, state->hidden_newsfeed_was_visible);
+        state->hidden_menu = 0;
+        state->hidden_newsfeed = 0;
+    }
+}
+
+static void dluma_main_menu_native_reconcile_music(
+    DlumaMainMenuNativeState *state, void *menu_main)
+{
+    if (!state || !state->get_object_level || !menu_main ||
+        !dluma_frontend_silence_music())
+        return;
+    __try {
+        dluma_player_media_adapter_quiet_menu(
+            state->get_object_level(menu_main));
+    } __except (1) {
+        /* The screen and level belong to the current menu generation. */
+    }
 }
 
 static int dluma_main_menu_native_enqueue_text(
@@ -670,9 +741,15 @@ static void __fastcall dluma_main_menu_native_on_init_hook(void *menu_main)
     if (dluma_main_menu_native_validate_menu(state, menu_main))
     {
         dluma_ui_note_live_frontend_screen(menu_main);
+        /* A recreated screen may reuse the same addresses as the prior
+         * generation. Capture the new element's visibility independently. */
+        state->hidden_menu = 0;
+        state->hidden_newsfeed = 0;
         state->identity_pending = 1;
         state->news_pending = 1;
         state->news_deadline = GetTickCount64() + 2000ULL;
+        dluma_main_menu_native_reconcile_news_visibility(state, menu_main);
+        dluma_main_menu_native_reconcile_music(state, menu_main);
     }
     dluma_atomic_decrement(&state->active_calls);
 }
@@ -702,7 +779,10 @@ static __int64 __fastcall dluma_main_menu_native_on_post_update_hook(
     }
     if (dluma_main_menu_native_validate_menu(state, menu_main))
     {
-        if (state->news_pending && dluma_main_menu_native_enqueue_messages(menu_main))
+        dluma_main_menu_native_reconcile_news_visibility(state, menu_main);
+        dluma_main_menu_native_reconcile_music(state, menu_main);
+        if (state->news_pending && !dluma_frontend_hide_ticker() &&
+            dluma_main_menu_native_enqueue_messages(menu_main))
             state->news_pending = 0;
         dluma_ui_note_live_frontend_screen(menu_main);
         dluma_ui_first_launch_main_menu_post(menu_main);
@@ -712,6 +792,7 @@ static __int64 __fastcall dluma_main_menu_native_on_post_update_hook(
      * this validated update is the only path that moves queued text through
      * the clipped news bar. */
     if (dluma_main_menu_native_validate_menu(state, menu_main) &&
+        !dluma_frontend_hide_ticker() &&
         state->news_post_update && state->get_time_delta &&
         dluma_main_menu_native_validate_group(
             state, (BYTE *)menu_main + DLUMA_MAIN_MENU_NATIVE_NEWS_GROUP_OFFSET,
@@ -872,6 +953,12 @@ static int dluma_main_menu_native_validate_windows_profile(
         "?GetTextExplicit@IUIText@@UEAAAEBV?$string_base@_W@ttl@@XZ");
     state->get_time_delta = (DlumaGuiObjectGetTimeDeltaFn)GetProcAddress(
         engine, "?GetTimeDelta@IObject@gui@@QEBAMXZ");
+    state->set_element_visible = (DlumaSetElementVisibleFn)GetProcAddress(
+        engine, "?SetVisible@IUIElement@@QEAAX_N@Z");
+    state->is_element_visible = (DlumaIsElementVisibleFn)GetProcAddress(
+        engine, "?IsVisible@IUIElement@@QEBA_NXZ");
+    state->get_object_level = (DlumaMenuGetObjectLevelFn)GetProcAddress(
+        engine, "?GetLevel@IObject@gui@@QEBAPEAVILevel@@XZ");
     if (!state->find_element || !state->set_text_explicit ||
         !state->get_text_explicit || !state->get_time_delta)
         return 0;

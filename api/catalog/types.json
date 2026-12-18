@@ -2,6 +2,14 @@
   "$schema": "../schemas/api-types.schema.json",
   "types": [
     {
+      "name": "DlumaPlayerSkillRankResult",
+      "documentation": "The learned stock skill rank and map generation copied from the local player.",
+      "fields": [
+        { "name": "rank", "type": "u32" },
+        { "name": "map_generation", "type": "u32" }
+      ]
+    },
+    {
       "name": "DlumaPlayerVitalsResult",
       "documentation": "One copied local-player sample: current health, computed maximum health, stock alive state, and map generation.",
       "fields": [
@@ -1440,6 +1448,122 @@
         {
           "name": "failed",
           "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "DlumaDealDamageRequest",
+      "documentation": "A directional hit against an eligible hostile infected; impact_id is zero for a standalone hit.",
+      "fields": [
+        {
+          "name": "target",
+          "type": "object_handle"
+        },
+        {
+          "name": "direction",
+          "type": "vec3"
+        },
+        {
+          "name": "health_damage",
+          "type": "f32"
+        },
+        {
+          "name": "physics_damage",
+          "type": "f32"
+        },
+        {
+          "name": "impact_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "DlumaRadialDamageRequest",
+      "documentation": "A bounded radial hit; impact_id is zero for a standalone request.",
+      "fields": [
+        {
+          "name": "origin",
+          "type": "vec3"
+        },
+        {
+          "name": "radius",
+          "type": "f32"
+        },
+        {
+          "name": "health_damage",
+          "type": "f32"
+        },
+        {
+          "name": "physics_damage",
+          "type": "f32"
+        },
+        {
+          "name": "edge_health_damage",
+          "type": "f32"
+        },
+        {
+          "name": "edge_physics_damage",
+          "type": "f32"
+        },
+        {
+          "name": "knockdown_radius",
+          "type": "f32"
+        },
+        {
+          "name": "impact_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "DlumaDamageResult",
+      "documentation": "Counts of affected, blocked, failed, and uncertain targets; uncertain outcomes must not be automatically retried.",
+      "fields": [
+        {
+          "name": "affected",
+          "type": "u32"
+        },
+        {
+          "name": "blocked",
+          "type": "u32"
+        },
+        {
+          "name": "failed",
+          "type": "u32"
+        },
+        {
+          "name": "uncertain",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DlumaProjectileImpact",
+      "documentation": "Copied attributable impact; target is zero when absent. The projectile string view is borrowed only during the callback.",
+      "fields": [
+        {
+          "name": "impact_id",
+          "type": "u64"
+        },
+        {
+          "name": "map_generation",
+          "type": "u32"
+        },
+        {
+          "name": "position",
+          "type": "vec3"
+        },
+        {
+          "name": "direction",
+          "type": "vec3"
+        },
+        {
+          "name": "target",
+          "type": "object_handle"
+        },
+        {
+          "name": "projectile",
+          "type": "string_view"
         }
       ]
     }

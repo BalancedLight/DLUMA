@@ -1,0 +1,15 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.skills-purchase-trial",
+  "name": "Skills Purchase Trial",
+  "version": "1.0.0",
+  "description": "Observe one disposable Lab skill purchase and run a named project action.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": ["player"],
+  "access": ["game.read", "player.read"],
+  "load_priority": 0
+}

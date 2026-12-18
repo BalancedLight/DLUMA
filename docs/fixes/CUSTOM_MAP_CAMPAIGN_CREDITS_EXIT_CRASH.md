@@ -42,8 +42,8 @@ ordinary map exits, stale frontend transition
 labels, ambiguous ownership, different threads, and unvalidated DLLs follow
 the unmodified game path.
 
-The ownership proof is produced by the existing custom-content observer, so
-the guard requires `CustomMapAssetIsolation=1`.  This is a dependency for
+The credits ownership proof is produced by the existing custom-content observer, so
+that route requires `CustomMapAssetIsolation=1`.  This is a dependency for
 attribution only; the credits guard does not start or relax the broad
 all-or-nothing project-reset transaction.
 
@@ -56,6 +56,22 @@ CustomMapAssetIsolation=1
 The runtime log records each verified arm/disarm plus total and per-site
 suppressed-null counts. Workshop Lua cannot enable, disable, or invoke the
 native guard.
+
+## Static Player menu
+
+An approved native frontend policy can disable the 3D menu level. In this
+mode the same cleanup fault can occur on an ordinary custom-map exit. If the
+crash fix is enabled and asset isolation is off, the loader validates the
+same Player profile and installs only the observed `+0x1078A40` protection.
+It leaves the isolation setting unchanged.
+
+The existing destroy-state callback checks state five, the live game and
+session, the last validated custom-map level and the active mod generation.
+Only the thread inside the matching original destroy callback may skip the
+null animation call. A pending campaign transition takes precedence.
+The guard is disarmed when the callback unwinds. A completed session with a
+cleared session field also tells the lifecycle worker to retire the map.
+Temporary absence of a level during loading does not retire it.
 
 ## Build support and safety
 

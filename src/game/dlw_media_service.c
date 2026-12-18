@@ -451,9 +451,10 @@ static void dluma_media_reclaim_finished_owner_cues(const DlumaModOwner* owner)
     }
 }
 
-static DlumaStatus dluma_media_cue_play(
+static DlumaStatus dluma_media_cue_play_internal(
     DlumaModOwner* owner,
     const DlumaAudioCuePlayRequest* request,
+    const DlumaVec3* point,
     DlumaTokenResult* result)
 {
     DlumaMediaBankSlot* bank;
@@ -477,6 +478,8 @@ static DlumaStatus dluma_media_cue_play(
     status = dluma_media_resolve_bank(
         owner, request->bank_token, &bank, 0);
     if (status != DLUMA_STATUS_OK) return status;
+    if ((point != 0) != (dluma_stricmp(bank->manifest.route, "positional") == 0))
+        return DLUMA_STATUS_ACCESS_DENIED;
     if (!dluma_companion_archive_manifest_has_cue(
             bank->archive, bank->manifest.bank_identifier,
             cue, &duration))
@@ -503,14 +506,17 @@ static DlumaStatus dluma_media_cue_play(
     adapter_request.version = DLUMA_MEDIA_STRUCT_VERSION;
     adapter_request.start_ms = request->start_ms;
     adapter_request.initial_gain = request->initial_gain;
-    adapter_request.route = DLUMA_MEDIA_ROUTE_MUSIC;
+    adapter_request.route = point
+        ? DLUMA_MEDIA_ROUTE_POSITIONAL : DLUMA_MEDIA_ROUTE_MUSIC;
     adapter_request.flags = request->loop
         ? DLUMA_MEDIA_CUE_FLAG_LOOP : 0U;
     adapter_request.fade_in_ms = request->fade_in_ms;
     adapter_request.fade_out_ms = request->fade_out_ms;
-    adapter_result = dluma_player_media_adapter_play(
-        bank->adapter_token, cue, &adapter_request,
-        &adapter_token);
+    adapter_result = point
+        ? dluma_player_media_adapter_play_positional(
+              bank->adapter_token, cue, &adapter_request, point, &adapter_token)
+        : dluma_player_media_adapter_play(
+              bank->adapter_token, cue, &adapter_request, &adapter_token);
     status = dluma_media_status(adapter_result);
     if (status != DLUMA_STATUS_OK) return status;
     memset(&g_dluma_media.waves[index], 0,
@@ -524,6 +530,47 @@ static DlumaStatus dluma_media_cue_play(
         DLUMA_MEDIA_TOKEN_WAVE,
         g_dluma_media.waves[index].generation, index);
     return DLUMA_STATUS_OK;
+}
+
+static DlumaStatus dluma_media_cue_play(
+    DlumaModOwner* owner, const DlumaAudioCuePlayRequest* request,
+    DlumaTokenResult* result)
+{
+    return dluma_media_cue_play_internal(owner, request, 0, result);
+}
+
+DlumaStatus dluma_media_play_positional(
+    DlumaModOwner* owner, const DlumaAudioCuePlayRequest* request,
+    const DlumaVec3* point, DlumaTokenResult* result)
+{
+    DlumaStatus status;
+    DlumaVec3 position;
+    if (!owner || !request || !point || !result ||
+        !dluma_is_readable(request, sizeof(*request)) ||
+        !dluma_is_readable(point, sizeof(*point)) ||
+        !dluma_is_readable(result, sizeof(*result)) ||
+        request->struct_size < sizeof(*request) || request->struct_version != 1U ||
+        result->struct_size < sizeof(*result) || result->struct_version != 1U ||
+        request->fade_in_ms || request->fade_out_ms || request->loop > 1U)
+        return DLUMA_STATUS_INVALID_ARGUMENT;
+    position = *point;
+    if (!(position.x >= -1000000.0f && position.x <= 1000000.0f &&
+          position.y >= -1000000.0f && position.y <= 1000000.0f &&
+          position.z >= -1000000.0f && position.z <= 1000000.0f))
+        return DLUMA_STATUS_INVALID_ARGUMENT;
+    status = dluma_mod_owner_require(
+        owner, 7U, DLUMA_ACCESS_AUDIO_PLAY, 1U, GetCurrentThreadId());
+    if (status != DLUMA_STATUS_OK) return status;
+    if (!dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine))
+        return DLUMA_STATUS_WRONG_THREAD;
+    if (!g_dluma_media.initialized || g_dluma_media.stopping ||
+        g_dluma_media.transitioning ||
+        dluma_atomic_compare_exchange(&g_dluma_media.transition_refusals, 0, 0))
+        return DLUMA_STATUS_UNAVAILABLE;
+    if (!owner->map_generation || owner->map_generation !=
+            dluma_lua_runtime_current_map_generation())
+        return DLUMA_STATUS_STALE_HANDLE;
+    return dluma_media_cue_play_internal(owner, request, &position, result);
 }
 
 static DlumaStatus dluma_media_cue_state(

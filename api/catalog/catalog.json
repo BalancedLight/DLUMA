@@ -22,7 +22,8 @@
     "quest_phases",
     "ui_surface",
     "hud",
-    "mod_handlers"
+    "mod_handlers",
+    "combat"
   ],
   "status_values": [
     "implemented",

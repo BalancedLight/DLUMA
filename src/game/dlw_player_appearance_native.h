@@ -47,6 +47,9 @@ typedef struct DlumaAppearanceCatalog {
 
 DlumaAppearanceReason dluma_player_appearance_capture(DlumaAppearanceCatalog* catalog);
 int dluma_player_appearance_write_ready(void);
+/* Current Player frame only. -1 means no current session sample. */
+int dluma_player_session_networked(void);
+int dluma_player_frame_networked(const DlumaPlayerActorFrame* frame);
 DlumaAppearanceReason dluma_player_appearance_select(const DlumaAppearanceCatalog* catalog,
     uint32_t index, uint32_t* changed);
 

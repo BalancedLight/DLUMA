@@ -5,9 +5,12 @@
 #include "dlw_quest_hud.h"
 #include "game/dlw_hud_visibility_service.h"
 #include "game/dlw_player_vector_read.h"
+#include "bindings/dlw_player_variables_binding.h"
 #include "dlw_boss_actions.h"
 
 #include <math.h>
+
+__declspec(dllimport) BOOL WINAPI QueryPerformanceFrequency(LARGE_INTEGER* frequency);
 
 /* Exact Windows Developer Tools fingerprint and adapter targets.  These
  * constants are intentionally centralized here; none is a Mach-O address. */
@@ -33,6 +36,47 @@
  * made ready.  They are not decompiler-import aliases from gamedll. */
 #define DLUMA_NATIVE_CONTROL_GET_WORLD_POSITION_RVA 0x00136AF0UL
 #define DLUMA_NATIVE_CONTROL_GET_FORWARD_VECTOR_RVA 0x00137170UL
+#define DLUMA_NATIVE_IGSOBJECT_RAYTRACE_RVA 0x0027F780UL
+#define DLUMA_NATIVE_CONTROL_WORLD_BOUNDS_RVA 0x0013EAB0UL
+
+/* Exact Player's skill name lookup, script condition and PlayerState load.
+ * These are borrowed read-only on the validated local player frame. */
+#define DLUMA_NATIVE_SKILL_NAMES_RVA 0x01DF4738UL
+#define DLUMA_NATIVE_SKILL_DEFINITION_COUNT_RVA 0x01DF4758UL
+#define DLUMA_NATIVE_PLAYER_LEARNED_SKILLS_OFFSET 0x00D8UL
+#define DLUMA_NATIVE_SKILL_LOOKUP_DEPTH 64U
+
+typedef struct DlumaNativeSkillTree {
+    uintptr_t root;
+    uint32_t count;
+} DlumaNativeSkillTree;
+
+typedef struct DlumaNativeSkillNameNode {
+    uintptr_t name;
+    uint32_t length;
+    uint32_t capacity;
+    int16_t id;
+    BYTE padding[6];
+    uintptr_t left;
+    uintptr_t parent;
+    uintptr_t right;
+} DlumaNativeSkillNameNode;
+
+typedef struct DlumaNativeLearnedSkillNode {
+    int16_t id;
+    int16_t padding;
+    int16_t instance_id;
+    int16_t rank;
+    BYTE extra[8];
+    uintptr_t left;
+    uintptr_t parent;
+    uintptr_t right;
+} DlumaNativeLearnedSkillNode;
+
+typedef char DlumaNativeSkillNameNodeLayout[
+    offsetof(DlumaNativeSkillNameNode, left) == 24 ? 1 : -1];
+typedef char DlumaNativeLearnedSkillNodeLayout[
+    offsetof(DlumaNativeLearnedSkillNode, left) == 16 ? 1 : -1];
 
 #define DLUMA_NATIVE_SENSOR_VTABLE_RVA 0x0188EEC8UL
 #define DLUMA_NATIVE_SENSOR_CHECK_RVA 0x00ECB720UL
@@ -254,6 +298,28 @@ typedef DlumaNativeVec3* (__fastcall *DlumaNativeControlGetWorldPositionFn)(
     void*, DlumaNativeVec3*);
 typedef DlumaNativeVec3* (__fastcall *DlumaNativeControlGetForwardVectorFn)(
     void*, DlumaNativeVec3*);
+/* The non-cache IGSObject overload takes a mutable endpoint and an excluded
+ * IControlObject. Its collision output is only defined on a hit. */
+typedef struct DlumaRadialCollision {
+    BYTE vectors[24];
+    void* control;
+    int32_t mesh_element;
+    BYTE remainder[28];
+} DlumaRadialCollision;
+typedef char DlumaRadialCollisionLayout[
+    sizeof(DlumaRadialCollision) == 64 &&
+    offsetof(DlumaRadialCollision, control) == 24 &&
+    offsetof(DlumaRadialCollision, mesh_element) == 32 ? 1 : -1];
+typedef unsigned char (__fastcall *DlumaNativeRadialRayFn)(
+    void*, unsigned char, DlumaRadialCollision*, const DlumaNativeVec3*,
+    DlumaNativeVec3*, uint16_t, void*, uint32_t, uint32_t, int32_t);
+typedef const float* (__fastcall *DlumaNativeWorldBoundsFn)(void*);
+static const BYTE g_radial_ray_prefix[] = {
+    0x88,0x54,0x24,0x10,0x4C,0x8B,0xDC,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57
+};
+static const BYTE g_radial_bounds_prefix[] = {
+    0x48,0x8B,0x49,0x08,0xE9,0xD7,0xEE,0xFE,0xFF
+};
 typedef unsigned char (__fastcall *DlumaNativeLocalEnabledFn)(void*);
 typedef void (__fastcall *DlumaNativeLocalSetFn)(void*);
 typedef unsigned char (__fastcall *DlumaNativeSensorInsideFn)(void*);
@@ -410,6 +476,8 @@ typedef struct DlumaNativeProductionBackend {
     DlumaNativeObjectLinkFn get_next;
     DlumaNativeObjectLevelFn get_level;
     DlumaNativeObjectIdFn get_id;
+    DlumaNativeRadialRayFn radial_ray;
+    DlumaNativeWorldBoundsFn radial_bounds;
     DlumaNativeClassNameFn get_class_name;
     DlumaNativeFromClassFn from_class_name;
     DlumaNativeQuestFindFn quest_find;
@@ -478,6 +546,19 @@ typedef struct DlumaNativeGameplayState {
 } DlumaNativeGameplayState;
 
 static DlumaNativeGameplayState g_dluma_native;
+
+/* Candidates from the active level and its same-map component owners. */
+typedef struct DlumaQuietCandidate {
+    void* object;
+    void* complete;
+    void* owner_level;
+    int32_t id;
+} DlumaQuietCandidate;
+static DlumaQuietCandidate g_dluma_quiet_candidates[DLUMA_NATIVE_MAX_INDEX];
+static unsigned char g_dluma_quiet_seen_ids[(DLUMA_NATIVE_SEED_SCAN_MAX + 1U) / 8U];
+static uint32_t g_dluma_quiet_candidate_count;
+static uint64_t g_dluma_quiet_candidate_epoch;
+static uint32_t g_dluma_quiet_requested_generation;
 static volatile LONG g_dluma_native_stop_ok;
 /* The observer can be fetched from the game vtable immediately before
  * quiesce and entered after normal state teardown.  Pinning the module and
@@ -900,11 +981,19 @@ static uint64_t dluma_native_prod_clock(void* user)
 static void* dluma_native_prod_active_level(
     void* user, char* map_out, uint32_t map_capacity)
 {
+    DlumaEngineLevelQueryResult result;
+    void* level;
+    ULONG_PTR vtable;
     (void)user;
-    if (!map_out || !map_capacity || !g_dluma.engine.ready ||
-        !dluma_engine_query_level(&g_dluma.engine, map_out, map_capacity))
-        return 0;
-    return g_dluma.engine.last_level_interface;
+    if (!map_out || !map_capacity || !g_dluma.engine.ready) return 0;
+    result = dluma_engine_query_level_identity(
+        &g_dluma.engine, map_out, map_capacity, &level, &vtable);
+    if (result == DLUMA_ENGINE_LEVEL_QUERY_SUCCESS) return level;
+    if (result == DLUMA_ENGINE_LEVEL_QUERY_NULL &&
+        dluma_engine_query_session_level_identity(
+            &g_dluma.engine, map_out, map_capacity, &level, &vtable))
+        return level;
+    return 0;
 }
 
 static void* dluma_native_prod_object_by_id(void* user, void* level, int32_t object_id)
@@ -1140,6 +1229,24 @@ static void* dluma_native_prod_control_object_interface(void* user, void* object
         object, ".?AVIControlObject@@", sizeof(".?AVIControlObject@@"));
 }
 
+int dluma_native_player_scene_interfaces(void* player, void** game_object, void** control)
+{
+    if (!game_object || !control) return 0;
+    *game_object = 0;
+    *control = 0;
+    if (!player || !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine))
+        return 0;
+    __try {
+        void* object = dluma_native_prod_resolve_base_interface(
+            player, ".?AVIGSObject@@", sizeof(".?AVIGSObject@@"));
+        void* actor = dluma_native_prod_control_object_interface(0, player);
+        if (!object || !actor) return 0;
+        *game_object = object;
+        *control = actor;
+        return 1;
+    } __except (1) { return 0; }
+}
+
 static int dluma_native_position_is_sane(float value)
 {
     uint32_t bits;
@@ -1242,7 +1349,7 @@ static int dluma_native_capture_player_frame(void* user, DlumaPlayerActorFrame* 
     return dluma_player_actor_binding_current_frame(frame);
 }
 
-static int dluma_native_player_vector_context_current(
+static int dluma_native_player_frame_context_current(
     void* user, uint32_t expected_generation, void* expected_level)
 {
     (void)user;
@@ -1274,7 +1381,7 @@ static int dluma_native_gameplay_player_vector(uint32_t generation, DlumaGameVec
 {
     const DlumaPlayerVectorReadBackend backend = {
         NULL, &g_dluma_native.production, dluma_native_capture_player_frame,
-        dluma_native_player_vector_context_current, dluma_native_prod_control_object_interface,
+        dluma_native_player_frame_context_current, dluma_native_prod_control_object_interface,
         accessor, validity
     };
     static uint32_t logged_generation;
@@ -1327,6 +1434,123 @@ int dluma_native_gameplay_player_position(uint32_t generation, DlumaGameVec3* ou
 {
     return dluma_native_gameplay_player_vector(generation, output,
         dluma_native_prod_world_get_position, dluma_player_position_vector_valid);
+}
+
+static int dluma_native_copy_skill_memory(uintptr_t address, void* out, size_t size)
+{
+    if (!address || address > UINTPTR_MAX - (size - 1) ||
+        !dluma_is_readable((const void*)address, size)) return 0;
+    memcpy(out, (const void*)address, size);
+    return 1;
+}
+
+static int dluma_native_find_skill_id(const DlumaNativeSkillTree* names,
+    const char* name, size_t length, int16_t definition_count, int16_t* id)
+{
+    uintptr_t link = names->root, parent = 0;
+    unsigned int step;
+    if (!link || !names->count) return 0;
+    for (step = 0; link && step < names->count && step < DLUMA_NATIVE_SKILL_LOOKUP_DEPTH; ++step) {
+        DlumaNativeSkillNameNode node;
+        const size_t link_offset = offsetof(DlumaNativeSkillNameNode, left);
+        size_t prefix_length;
+        int cmp;
+        if (link < link_offset || !dluma_native_copy_skill_memory(link - link_offset, &node, sizeof(node)) ||
+            node.parent != parent || !node.name || !node.length || node.length > node.capacity)
+            return 0;
+        prefix_length = node.length < length ? node.length : length;
+        if (node.name > UINTPTR_MAX - (prefix_length - 1) ||
+            !dluma_is_readable((const void*)node.name, prefix_length)) return 0;
+        cmp = memcmp(name, (const void*)node.name, prefix_length);
+        if (!cmp && length == node.length) {
+            if (node.id < 0 || node.id >= definition_count) return 0;
+            *id = node.id;
+            return 1;
+        }
+        parent = link;
+        link = (cmp < 0 || (!cmp && length < node.length)) ? node.left : node.right;
+    }
+    return link ? 0 : -1;
+}
+
+static int dluma_native_find_learned_skill(const DlumaNativeSkillTree* learned,
+    int16_t id, uint32_t* rank)
+{
+    uintptr_t link = learned->root, parent = 0;
+    unsigned int step;
+    if ((!link) != (learned->count == 0)) return 0;
+    for (step = 0; link && step < learned->count && step < DLUMA_NATIVE_SKILL_LOOKUP_DEPTH; ++step) {
+        DlumaNativeLearnedSkillNode node;
+        const size_t link_offset = offsetof(DlumaNativeLearnedSkillNode, left);
+        if (link < link_offset || !dluma_native_copy_skill_memory(link - link_offset, &node, sizeof(node)) ||
+            node.parent != parent || node.id < 0 || node.id != node.instance_id || node.rank < 0)
+            return 0;
+        if (node.id == id) {
+            *rank = (uint32_t)node.rank;
+            return 1;
+        }
+        parent = link;
+        link = id < node.id ? node.left : node.right;
+    }
+    if (link) return 0;
+    *rank = 0;
+    return 1;
+}
+
+int dluma_native_gameplay_player_skill_rank_supported(void)
+{
+    /* The actor binding already verifies the Player executable and the full
+     * cbc7dd79 gamedll hash. Keep this gate tied to that profile. */
+    const DlumaNativeProductionBackend* production = &g_dluma_native.production;
+    return g_dluma_native.started && g_dluma_native.production_backend &&
+        production->gamedll_image_size == DLUMA_NATIVE_GAMEDLL_IMAGE_SIZE &&
+        dluma_player_actor_binding_frame_ready();
+}
+
+int dluma_native_gameplay_read_player_skill_rank(uint32_t generation,
+    const char* skill_id, uint32_t* out_rank)
+{
+    DlumaPlayerActorFrame frame = {0}, after = {0};
+    DlumaNativeSkillTree names, learned;
+    void* state = NULL;
+    void* state_after = NULL;
+    int16_t definition_count, id;
+    uint32_t rank = 0;
+    size_t name_length;
+    int status = 0;
+    if (!skill_id || !out_rank || !generation ||
+        !dluma_native_gameplay_player_skill_rank_supported()) return 0;
+    name_length = strlen(skill_id);
+    if (!name_length || name_length > 128U) return 0;
+    __try {
+        if (!dluma_native_player_frame_context_current(NULL, generation, g_dluma_native.level) ||
+            !dluma_player_actor_binding_current_frame(&frame) ||
+            frame.level != g_dluma_native.level ||
+            frame.gamedll != (uintptr_t)g_dluma_native.production.gamedll_base ||
+            frame.gamedll_size != DLUMA_NATIVE_GAMEDLL_IMAGE_SIZE ||
+            !dluma_player_state_binding_borrow((void*)frame.gamedll, &state) ||
+            (uintptr_t)state > UINTPTR_MAX - DLUMA_NATIVE_PLAYER_LEARNED_SKILLS_OFFSET ||
+            !dluma_native_copy_skill_memory(frame.gamedll + DLUMA_NATIVE_SKILL_DEFINITION_COUNT_RVA,
+                &definition_count, sizeof(definition_count)) || definition_count <= 0 ||
+            !dluma_native_copy_skill_memory(frame.gamedll + DLUMA_NATIVE_SKILL_NAMES_RVA, &names, sizeof(names)))
+            __leave;
+
+        status = dluma_native_find_skill_id(&names, skill_id, name_length, definition_count, &id);
+        if (status > 0 &&
+            (!dluma_native_copy_skill_memory((uintptr_t)state + DLUMA_NATIVE_PLAYER_LEARNED_SKILLS_OFFSET,
+                &learned, sizeof(learned)) || !dluma_native_find_learned_skill(&learned, id, &rank)))
+            status = 0;
+        if (status && (!dluma_native_player_frame_context_current(NULL, generation, frame.level) ||
+            !dluma_player_actor_binding_current_frame(&after) || after.token != frame.token ||
+            after.level != frame.level || after.player != frame.player || after.gamedll != frame.gamedll ||
+            !dluma_player_state_binding_borrow((void*)frame.gamedll, &state_after) ||
+            state_after != state))
+            status = 0;
+    } __except (1) {
+        status = 0;
+    }
+    if (status > 0) *out_rank = rank;
+    return status;
 }
 
 static void* dluma_native_prod_sensor_area_interface(void* user, void* object)
@@ -1809,6 +2033,9 @@ static uint64_t dluma_native_now(void)
 static void dluma_native_reset_index(void)
 {
     unsigned int i;
+    g_dluma_quiet_candidate_count = 0;
+    g_dluma_quiet_candidate_epoch = 0;
+    memset(g_dluma_quiet_seen_ids, 0, sizeof(g_dluma_quiet_seen_ids));
     dluma_native_lock(&g_dluma_native.match_lock);
     ++g_dluma_native.index_epoch;
     if (!g_dluma_native.index_epoch) ++g_dluma_native.index_epoch;
@@ -1972,6 +2199,29 @@ static void dluma_native_log_reject_sample(const char* reason)
     dluma_log_pair("WARN", "world_index_reject_sample", reason);
 }
 
+/* Keep the suppression pass short even on maps with thousands of props.
+ * The normal named index still receives every original candidate. */
+static uint32_t dluma_native_quiet_class(DlumaNativeGameplayBackend* b,
+    void* object, const char* class_name)
+{
+    if (!b->object_is_a || b->object_is_a(b->user, object, "PlayerDI")) return 0;
+    if (dluma_native_streq(class_name,"HumanAI") ||
+        b->object_is_a(b->user,object,"HumanAI")) return DLUMA_LUA54_AI_INDEX_HUMAN;
+    if (dluma_native_streq(class_name,"AI") ||
+        b->object_is_a(b->user,object,"AI")) return DLUMA_LUA54_AI_INDEX_AI;
+    if (b->object_is_a(b->user,object,"AIBaseSpawnBox") ||
+        dluma_native_streq(class_name,"AISpawnBox") ||
+        dluma_native_streq(class_name,"AISpawnBoxCompound") ||
+        dluma_native_streq(class_name,"AIEventSpawnBoxCompound") ||
+        dluma_native_streq(class_name,"AIRandomSpawnBoxCompound") ||
+        dluma_native_streq(class_name,"AISpawnBoxDensity") ||
+        dluma_native_streq(class_name,"AISpawnBoxNumber") ||
+        dluma_native_streq(class_name,"AISpawnBoxWaves") ||
+        dluma_native_streq(class_name,"AISpawnBoxDirectional") ||
+        dluma_native_streq(class_name,"AISpawner")) return 3U;
+    return 0;
+}
+
 static int dluma_native_add_index_entry(void* object)
 {
     DlumaNativeIndexEntry* entry;
@@ -2022,6 +2272,38 @@ static int dluma_native_add_index_entry(void* object)
     }
     object_id = g_dluma_native.backend.object_id
         ? g_dluma_native.backend.object_id(g_dluma_native.backend.user, object) : -1;
+    if (g_dluma_quiet_requested_generation == g_dluma_native.generation &&
+        object_id >= 0 &&
+        g_dluma_quiet_candidate_count < DLUMA_NATIVE_MAX_INDEX &&
+        g_dluma_native.backend.object_by_id &&
+        (distinct_owner || g_dluma_native.backend.object_by_id(g_dluma_native.backend.user,
+            g_dluma_native.level, object_id) == object)) {
+        int seen = 0;
+        if (!distinct_owner && (uint32_t)object_id <= DLUMA_NATIVE_SEED_SCAN_MAX) {
+            uint32_t word = (uint32_t)object_id / 8U;
+            unsigned char bit = (unsigned char)(1U << ((uint32_t)object_id % 8U));
+            seen = (g_dluma_quiet_seen_ids[word] & bit) != 0;
+            g_dluma_quiet_seen_ids[word] |= bit;
+        } else {
+            uint32_t cursor;
+            for (cursor = 0; cursor < g_dluma_quiet_candidate_count; ++cursor)
+                if (g_dluma_quiet_candidates[cursor].id == object_id &&
+                    g_dluma_quiet_candidates[cursor].owner_level == owner_level) { seen = 1; break; }
+        }
+        char quiet_name[DLUMA_LUA54_MAX_CLASS_NAME] = {0};
+        if (!seen && g_dluma_native.backend.object_class &&
+            g_dluma_native.backend.object_class(g_dluma_native.backend.user,object,
+                quiet_name,DLUMA_ARRAY_COUNT(quiet_name)) && !quiet_name[sizeof(quiet_name)-1] &&
+            dluma_native_quiet_class(&g_dluma_native.backend,object,quiet_name)) {
+            DlumaQuietCandidate* candidate =
+                &g_dluma_quiet_candidates[g_dluma_quiet_candidate_count++];
+            candidate->object = object;
+            candidate->complete = complete;
+            candidate->owner_level = owner_level;
+            candidate->id = object_id;
+            g_dluma_quiet_candidate_epoch = g_dluma_native.index_epoch;
+        }
+    }
     if (object_id >= 0) {
         for (i = 0; i < g_dluma_native.builder_count; ++i) {
             if (g_dluma_native.index[i].object_id == object_id) {
@@ -2359,6 +2641,10 @@ static void dluma_native_complete_index(uint64_t expected_epoch)
     if (g_dluma_native.static_readiness & DLUMA_NATIVE_READY_ACTION_CHAIN)
         dluma_native_set_capability_state(
             DLUMA_NATIVE_READY_ACTION_CHAIN, DLUMA_NATIVE_CAP_READY);
+    if ((g_dluma_native.static_readiness & DLUMA_NATIVE_READY_QUEST_MUTATION) &&
+        g_dluma_native.backend.quest_mutate)
+        dluma_native_set_capability_state(
+            DLUMA_NATIVE_READY_QUEST_MUTATION, DLUMA_NATIVE_CAP_READY);
     if (g_dluma_native.static_readiness & DLUMA_NATIVE_READY_WORLD_POSITION)
         dluma_native_set_capability_state(
             DLUMA_NATIVE_READY_WORLD_POSITION, DLUMA_NATIVE_CAP_READY);
@@ -3312,6 +3598,23 @@ static int dluma_native_validate_world_position_adapter(void)
                DLUMA_NATIVE_CONTROL_GET_FORWARD_VECTOR_RVA;
 }
 
+/* Optional pair. A missing export must not affect the other world readers. */
+static void dluma_native_bind_radial_sight(DlumaNativeProductionBackend* production)
+{
+    void* ray = 0;
+    void* bounds = 0;
+    if (!dluma_native_export_at(production->engine,
+            "?Raytrace@IGSObject@@QEAAEEPEAUSCollision@@AEBVvec3@@AEAV3@GPEAVIControlObject@@IIH@Z",
+            DLUMA_NATIVE_IGSOBJECT_RAYTRACE_RVA, g_radial_ray_prefix,
+            DLUMA_ARRAY_COUNT(g_radial_ray_prefix), &ray) ||
+        !dluma_native_export_at(production->engine,
+            "?GetExtentsInWorld@IControlObject@@QEBAAEBVextents@@XZ",
+            DLUMA_NATIVE_CONTROL_WORLD_BOUNDS_RVA, g_radial_bounds_prefix,
+            DLUMA_ARRAY_COUNT(g_radial_bounds_prefix), &bounds)) return;
+    production->radial_ray = (DlumaNativeRadialRayFn)ray;
+    production->radial_bounds = (DlumaNativeWorldBoundsFn)bounds;
+}
+
 static int dluma_native_validate_subtitle_adapter(void)
 {
     void** level_vtable = (void**)(g_dluma_native.production.gamedll_base +
@@ -3544,6 +3847,7 @@ static int dluma_native_prepare_production_backend(void)
     backend->readiness = DLUMA_NATIVE_READY_WORLD_FIND;
     if (dluma_native_validate_world_position_adapter()) {
         backend->readiness |= DLUMA_NATIVE_READY_WORLD_POSITION;
+        dluma_native_bind_radial_sight(production);
         dluma_log_line("INFO", "world_position_ready");
     } else {
         dluma_log_line("WARN", "native_adapter_world_position_static_validation_failed");
@@ -3906,8 +4210,12 @@ void dluma_native_gameplay_game_thread_tick(void)
         g_dluma_native.next_recovery_ms = 0;
         dluma_native_reset_index();
     }
-    dluma_native_maybe_recover_index();
-    dluma_native_tick_index();
+    /* A retained level can still own queued events while the current level
+     * query is empty. New ID scans need a positively observed level. */
+    if (level) {
+        dluma_native_maybe_recover_index();
+        dluma_native_tick_index();
+    }
     dluma_native_refresh_interaction_capability();
     dluma_native_drain_hook_events();
     dluma_native_tick_subscription_resolution();
@@ -4288,6 +4596,513 @@ static int dluma_native_indexed_ai_current(
         !dluma_native_streq(current_class, entry->class_name))
         return 0;
     return dluma_native_position_context_current(epoch, generation, level);
+}
+
+int dluma_native_radial_sight_ready(void)
+{
+    const DlumaNativeProductionBackend* p = &g_dluma_native.production;
+    return dluma_native_gameplay_player_position_supported() &&
+        p->get_level && p->radial_ray && p->radial_bounds &&
+        dluma_native_position_context_current(g_dluma_native.index_epoch,
+            g_dluma_native.generation, g_dluma_native.level) &&
+        dluma_native_prefix_matches((const void*)p->radial_ray,
+            g_radial_ray_prefix, DLUMA_ARRAY_COUNT(g_radial_ray_prefix)) &&
+        dluma_native_prefix_matches((const void*)p->radial_bounds,
+            g_radial_bounds_prefix, DLUMA_ARRAY_COUNT(g_radial_bounds_prefix));
+}
+
+static int dluma_radial_frame_matches(const DlumaPlayerActorFrame* expected,
+    const void* player_object, const void* exclude, DlumaNativeIndexEntry* entry,
+    void* control)
+{
+    DlumaPlayerActorFrame current;
+    void* object = 0;
+    void* actor = 0;
+    return dluma_player_actor_binding_current_frame(&current) &&
+        current.token == expected->token && current.player == expected->player &&
+        current.level == expected->level && current.gamedll == expected->gamedll &&
+        current.gamedll_size == expected->gamedll_size &&
+        dluma_native_player_scene_interfaces(current.player, &object, &actor) &&
+        object == player_object && actor == exclude &&
+        g_dluma_native.production.get_level(object) == current.level &&
+        dluma_native_indexed_ai_current(entry, entry->index_epoch,
+            entry->generation, current.level) &&
+        dluma_native_prod_control_object_interface(0, entry->object) == control;
+}
+
+DlumaRadialSight dluma_native_radial_sight(
+    uint64_t owner_id, uint64_t handle_id, uint32_t generation,
+    const DlumaGameVec3* origin, float radius, DlumaGameVec3* center)
+{
+    DlumaNativeProductionBackend* p = &g_dluma_native.production;
+    DlumaPlayerActorFrame frame = {0};
+    DlumaNativeHandle handle;
+    DlumaNativeIndexEntry* entry = &handle.entry;
+    DlumaNativeVec3 start, end;
+    DlumaGameVec3 middle;
+    __declspec(align(16)) DlumaRadialCollision hit = {0};
+    void* object = 0;
+    void* exclude = 0;
+    void* control;
+    const float* bounds;
+    float box[6];
+    double dx, dy, dz, squared;
+    unsigned int i;
+    unsigned char collided;
+    if (!owner_id || !handle_id || !generation || !origin || !center ||
+        origin->struct_size < sizeof(*origin) || !(radius > 0.0f && radius <= 64.0f) ||
+        !dluma_native_position_is_sane(origin->x) ||
+        !dluma_native_position_is_sane(origin->y) ||
+        !dluma_native_position_is_sane(origin->z)) return DLUMA_RADIAL_SIGHT_UNKNOWN;
+    __try {
+        if (!dluma_native_radial_sight_ready() ||
+            !dluma_player_actor_binding_current_frame(&frame) ||
+            frame.gamedll != (uintptr_t)p->gamedll || frame.gamedll_size != p->gamedll_image_size ||
+            !dluma_native_player_frame_context_current(0, generation, frame.level) ||
+            !dluma_native_player_scene_interfaces(frame.player, &object, &exclude) ||
+            !dluma_native_find_handle(owner_id, handle_id, generation, &handle, 0) ||
+            entry->level != frame.level || entry->complete == frame.player ||
+            entry->object == object || !dluma_native_indexed_ai_class(entry->class_name))
+            return DLUMA_RADIAL_SIGHT_UNKNOWN;
+        control = dluma_native_prod_control_object_interface(0, entry->object);
+        if (!control || control == exclude ||
+            !dluma_radial_frame_matches(&frame, object, exclude, entry, control))
+            return DLUMA_RADIAL_SIGHT_UNKNOWN;
+        bounds = p->radial_bounds(control);
+        if (!bounds || !dluma_is_readable(bounds, sizeof(box))) return DLUMA_RADIAL_SIGHT_UNKNOWN;
+        memcpy(box, bounds, sizeof(box));
+        for (i = 0; i < 3U; ++i)
+            if (!dluma_native_position_is_sane(box[i]) ||
+                !dluma_native_position_is_sane(box[i+3]) || box[i] > box[i+3])
+                return DLUMA_RADIAL_SIGHT_UNKNOWN;
+        middle.struct_size = sizeof(middle);
+        middle.x = end.x = (box[0] + box[3]) * 0.5f;
+        middle.y = end.y = (box[1] + box[4]) * 0.5f;
+        middle.z = end.z = (box[2] + box[5]) * 0.5f;
+        start.x = origin->x; start.y = origin->y; start.z = origin->z;
+        dx = (double)end.x - start.x;
+        dy = (double)end.y - start.y;
+        dz = (double)end.z - start.z;
+        squared = dx*dx + dy*dy + dz*dz;
+        if (!(squared > 0.0)) return DLUMA_RADIAL_SIGHT_UNKNOWN;
+        if (squared > (double)radius * radius) return DLUMA_RADIAL_SIGHT_BLOCKED;
+        if (!dluma_radial_frame_matches(&frame, object, exclude, entry, control))
+            return DLUMA_RADIAL_SIGHT_UNKNOWN;
+        /* Player's world ray, excluding the local actor. A zero return is
+         * ambiguous on level loss. Require a stable receiver on both sides. */
+        hit.mesh_element = -1;
+        collided = p->radial_ray(object, 0x27U, &hit, &start, &end, 0, exclude, 0, 0, 4044024);
+        if (!dluma_radial_frame_matches(&frame, object, exclude, entry, control) ||
+            !dluma_native_position_is_sane(end.x) || !dluma_native_position_is_sane(end.y) ||
+            !dluma_native_position_is_sane(end.z)) return DLUMA_RADIAL_SIGHT_UNKNOWN;
+        if (collided && hit.control != control) return DLUMA_RADIAL_SIGHT_BLOCKED;
+        if (!collided && (end.x != middle.x || end.y != middle.y || end.z != middle.z))
+            return DLUMA_RADIAL_SIGHT_UNKNOWN;
+        *center = middle;
+        return DLUMA_RADIAL_SIGHT_CLEAR;
+    } __except (1) {
+        return DLUMA_RADIAL_SIGHT_UNKNOWN;
+    }
+}
+
+/* Root-ID lookup is authoritative only for the current level generation.
+ * A saved pointer is a comparison token and is never dereferenced without a
+ * fresh ID lookup and complete-object/class revalidation. */
+#define DLUMA_QUIET_ID_BATCH 192U
+#define DLUMA_QUIET_CANDIDATE_BATCH 8U
+#define DLUMA_QUIET_RESTORE_BATCH 16U
+#define DLUMA_QUIET_LEDGER_LIMIT 1024U
+#define DLUMA_QUIET_FALLBACK_INTERVAL_MS 8ULL
+typedef struct DlumaQuietActor {
+    void* object;
+    void* complete;
+    void* local_enable;
+    void* owner_level;
+    int32_t id;
+    uint32_t actor_class;
+    unsigned char state; /* 0 free, 1 confirmed disabled, 2 uncertain */
+} DlumaQuietActor;
+typedef struct DlumaQuietActors {
+    uint32_t generation, cursor, sweep_live, last_live, owned_count, debt_count;
+    uint32_t restore_cursor, candidate_cursor, map_cursor;
+    uint64_t candidate_epoch, next_fallback_ms;
+    uint32_t fallback_ids, stale_candidates, mutation_failures;
+    uint32_t last_frame_us, peak_frame_us, candidate_count;
+    void* level;
+    unsigned char restoring, restore_failed, prefer_index;
+    DlumaQuietActor actors[DLUMA_QUIET_LEDGER_LIMIT];
+} DlumaQuietActors;
+static DlumaQuietActors g_dluma_quiet_actors;
+
+static int dluma_native_quiet_context_current(uint32_t generation, void* level)
+{
+    return generation && g_dluma_native.generation == generation && level &&
+        g_dluma_native.level == level && !g_dluma.stop_requested &&
+        !dluma_atomic_compare_exchange(&g_dluma_native.stopping, 0, 0);
+}
+
+/* The dynamic check intentionally requires neither an authored name nor an
+ * index entry. PlayerDI is excluded even if an unexpected hierarchy gives it
+ * an AI-like reported class. */
+static int dluma_native_quiet_identity(uint32_t generation, void* level, void* owner,
+    int32_t id, void* object, void* expected_complete, uint32_t expected_class,
+    void** complete_out, uint32_t* class_out)
+{
+    DlumaNativeGameplayBackend* b = &g_dluma_native.backend;
+    char class_name[DLUMA_LUA54_MAX_CLASS_NAME] = {0};
+    uint32_t cls;
+    void* complete;
+    void* current_owner = 0;
+    if (!dluma_native_quiet_context_current(generation, level) ||
+        !object || !dluma_is_readable(object, sizeof(void*)) ||
+        !owner || !dluma_is_readable(owner,sizeof(void*)) ||
+        (owner == level && b->object_by_id(b->user, level, id) != object) ||
+        (owner != level && (!expected_complete ||
+            !dluma_native_object_owner_matches_active_map(object,&current_owner,0,0,0) ||
+            current_owner != owner)) ||
+        !b->object_class(b->user, object, class_name, DLUMA_ARRAY_COUNT(class_name)) ||
+        class_name[sizeof(class_name)-1] != 0 ||
+        b->object_id(b->user, object) != id ||
+        b->object_level(b->user, object) != owner)
+        return 0;
+    cls = dluma_native_quiet_class(b,object,class_name);
+    if (!cls || (expected_class && expected_class != cls)) return 0;
+    complete = b->complete_object(b->user, object);
+    if (!complete || !dluma_is_readable(complete, sizeof(void*)) ||
+        (expected_complete && expected_complete != complete) ||
+        !dluma_native_quiet_context_current(generation, level) ||
+        (owner == level && b->object_by_id(b->user, level, id) != object))
+        return 0;
+    if (complete_out) *complete_out = complete;
+    if (class_out) *class_out = cls;
+    return 1;
+}
+
+static int dluma_native_quiet_budget_available(LONGLONG started, LONGLONG budget)
+{
+    LARGE_INTEGER now;
+    return budget > 0 && QueryPerformanceCounter(&now) &&
+        now.QuadPart >= started && now.QuadPart - started < budget;
+}
+
+static void dluma_native_quiet_forget(DlumaQuietActors* state, DlumaQuietActor* actor)
+{
+    if (actor->state == 1) --state->owned_count;
+    if (actor->state) --state->debt_count;
+    memset(actor, 0, sizeof(*actor));
+}
+
+static int dluma_native_quiet_actors_frame(uint32_t generation, int active,
+    uint32_t* live, uint32_t* disabled)
+{
+    DlumaQuietActors* state = &g_dluma_quiet_actors;
+    DlumaNativeGameplayBackend* b = &g_dluma_native.backend;
+    LARGE_INTEGER started, frequency;
+    LONGLONG budget = 0;
+    uint32_t attempted = 0, candidates = 0, indexed = 0, candidate_total;
+    uint64_t candidate_epoch;
+    int fallback_due, use_quiet_candidates, published_checked=0;
+    unsigned int fallback_count=0;
+    void* level;
+    int supported, failed = 0, complete = 0;
+    if (!live || !disabled || !generation ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine))
+        return -1;
+    *live = 0; *disabled = 0;
+    if (state->generation && state->generation != generation) {
+        const int lost = state->debt_count != 0;
+        memset(state, 0, sizeof(*state));
+        if (lost) return -1;
+    }
+    level = g_dluma_native.level;
+    if (!dluma_native_quiet_context_current(generation, level) ||
+        !(g_dluma_native.static_readiness & DLUMA_NATIVE_READY_WORLD_FIND) ||
+        g_dluma_native.index_phase == DLUMA_NATIVE_INDEX_UNINITIALIZED ||
+        !b->object_by_id || !b->object_id || !b->object_level || !b->object_class ||
+        !b->object_is_a || !b->complete_object)
+        return -1;
+    if (state->level && state->level != level) {
+        const int lost = state->debt_count != 0;
+        memset(state, 0, sizeof(*state));
+        if (lost) return -1;
+    }
+    if (!state->generation) { state->generation = generation; state->level = level; }
+    if (!active && !state->restoring) {
+        state->restoring = 1; state->restore_cursor = 0; state->restore_failed = 0;
+    }
+    if (active && state->restoring) return -1;
+    supported = (g_dluma_native.readiness & DLUMA_NATIVE_READY_LOCAL_ENABLE) &&
+        b->local_enable_interface && b->local_enable_get && b->local_enable_set;
+    started.QuadPart = 0;
+    if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart >= 4000 &&
+        QueryPerformanceCounter(&started))
+        budget = frequency.QuadPart / 4000; /* 250 microseconds */
+    if (state->candidate_epoch != g_dluma_native.index_epoch) {
+        state->candidate_epoch = g_dluma_native.index_epoch;
+        state->candidate_cursor = state->map_cursor = 0;
+    }
+    candidate_epoch = g_dluma_native.index_epoch;
+    use_quiet_candidates = g_dluma_quiet_candidate_epoch == candidate_epoch &&
+        g_dluma_quiet_candidate_count != 0;
+    /* During index construction use only freshly resolved root IDs
+     * and the separately validated actor list, never the unfinished builder. */
+    candidate_total = use_quiet_candidates ? g_dluma_quiet_candidate_count :
+        (g_dluma_native.index_phase == DLUMA_NATIVE_INDEX_COMPLETE ? g_dluma_native.index_count : 0);
+    state->candidate_count = candidate_total;
+    if (state->candidate_cursor >= candidate_total) state->candidate_cursor = 0;
+    fallback_due = !g_dluma_native.production_backend ||
+        dluma_native_now() >= state->next_fallback_ms;
+    if (active) {
+        /* Prioritize existing actors on alternate frames so dense ranges of
+         * ordinary props cannot consume the whole budget before a recheck. */
+        state->prefer_index ^= 1U;
+        while (
+               attempted < DLUMA_QUIET_ID_BATCH &&
+               candidates < DLUMA_QUIET_CANDIDATE_BATCH &&
+               (!attempted || dluma_native_quiet_budget_available(started.QuadPart, budget))) {
+            int32_t id;
+            void* object;
+            void* owner = level;
+            const DlumaQuietCandidate* candidate = 0;
+            DlumaQuietCandidate published;
+            void* object_complete = 0;
+            void* local = 0;
+            uint32_t cls = 0, i, empty = DLUMA_QUIET_LEDGER_LIMIT;
+            DlumaQuietActor* owned = 0;
+            int enabled, after;
+            /* Streamed IDs get a turn even if the indexed walk uses its budget. */
+            if (fallback_due && state->cursor <= DLUMA_NATIVE_SEED_SCAN_MAX &&
+                g_dluma_native.production_backend && fallback_count < 12U &&
+                ((!attempted && !state->prefer_index) || !candidate_total)) {
+                id=(int32_t)state->cursor++;
+                ++fallback_count;
+                if (state->fallback_ids != UINT32_MAX) ++state->fallback_ids;
+            } else if (!complete && candidate_total && g_dluma_native.index_epoch == candidate_epoch &&
+                indexed < candidate_total &&
+                indexed < DLUMA_QUIET_CANDIDATE_BATCH / 2U) {
+                uint32_t cursor = state->candidate_cursor++;
+                if (use_quiet_candidates) {
+                    candidate = &g_dluma_quiet_candidates[cursor];
+                } else {
+                    const DlumaNativeIndexEntry* entry = &g_dluma_native.index[cursor];
+                    published.object = entry->object;
+                    published.complete = entry->complete;
+                    published.id = entry->object_id;
+                    published.owner_level = entry->level;
+                    candidate = &published;
+                }
+                ++indexed;
+                if (state->candidate_cursor >= candidate_total) {
+                    state->candidate_cursor = 0;
+                    complete = 1;
+                }
+                id = candidate->id;
+                owner = candidate->owner_level;
+            } else if (use_quiet_candidates && g_dluma_native.production_backend &&
+                       g_dluma_native.index_phase==DLUMA_NATIVE_INDEX_COMPLETE &&
+                       g_dluma_native.index_epoch==candidate_epoch && g_dluma_native.index_count &&
+                       !published_checked) {
+                const DlumaNativeIndexEntry* entry;
+                published_checked=1;
+                state->map_cursor%=g_dluma_native.index_count;
+                entry=&g_dluma_native.index[state->map_cursor++];
+                published.object=entry->object;
+                published.complete=entry->complete;
+                published.id=id=entry->object_id;
+                published.owner_level=owner=entry->level;
+                candidate=&published;
+            } else if (fallback_due && state->cursor <= DLUMA_NATIVE_SEED_SCAN_MAX) {
+                ++fallback_count;
+                id = (int32_t)state->cursor++;
+                if (state->fallback_ids != UINT32_MAX) ++state->fallback_ids;
+            } else break;
+            if (id < 0) { ++attempted; continue; }
+            object = candidate && owner != level ? candidate->object :
+                b->object_by_id(b->user, level, id);
+            ++attempted;
+            if (!object) {
+                continue;
+            }
+            if (candidate && object != candidate->object) {
+                if (state->stale_candidates != UINT32_MAX) ++state->stale_candidates;
+                candidate = 0; /* Reused root ID. Validate the replacement below. */
+            }
+            if (!candidate) {
+                /* A root lookup may return an actor owned by a streamed
+                 * sublevel. Require the active map and a fresh root round trip
+                 * before admitting its actual owner to the restore ledger. */
+                if (!dluma_is_readable(object,sizeof(void*)) ||
+                    !dluma_native_object_owner_matches_active_map(object,&owner,0,0,0) ||
+                    b->object_by_id(b->user,level,id)!=object) continue;
+                if (owner!=level) {
+                    object_complete=b->complete_object(b->user,object);
+                    if (!object_complete) continue;
+                }
+            }
+            if (!dluma_native_quiet_identity(generation, level, owner, id, object,
+                    candidate ? candidate->complete : object_complete, 0,
+                    &object_complete, &cls)) continue;
+            /* Charge the mutation quota to actors, not non-AI scenery.
+             * All lookups still count towards both the time and ID budgets. */
+            ++candidates;
+            /* Immediately promote late arrivals so reactivation does not wait
+             * for another complete pass over the 65,536 root IDs. */
+            if (!candidate && g_dluma_native.production_backend &&
+                g_dluma_native.index_epoch == candidate_epoch &&
+                (uint32_t)id <= DLUMA_NATIVE_SEED_SCAN_MAX) {
+                uint32_t i2;
+                for (i2=0;i2<g_dluma_quiet_candidate_count;++i2)
+                    if (g_dluma_quiet_candidates[i2].owner_level==owner &&
+                        g_dluma_quiet_candidates[i2].id==id) break;
+                if (i2<DLUMA_NATIVE_MAX_INDEX) {
+                    DlumaQuietCandidate* late=&g_dluma_quiet_candidates[i2];
+                    late->id=id; late->object=object; late->owner_level=owner;
+                    late->complete=object_complete;
+                    if (i2==g_dluma_quiet_candidate_count) ++g_dluma_quiet_candidate_count;
+                    g_dluma_quiet_candidate_epoch=candidate_epoch;
+                }
+            }
+            if (!candidate_total || (candidate && (!use_quiet_candidates || candidate!=&published)))
+                ++state->sweep_live;
+            for (i = 0; i < DLUMA_QUIET_LEDGER_LIMIT; ++i) {
+                DlumaQuietActor* item = &state->actors[i];
+                if (!item->state) { if (empty == DLUMA_QUIET_LEDGER_LIMIT) empty = i; continue; }
+                if (item->id == id && item->owner_level == owner) { owned = item; break; }
+            }
+            if (owned && (owned->object != object || owned->complete != object_complete ||
+                          owned->actor_class != cls)) {
+                dluma_native_quiet_forget(state, owned);
+                failed = 1;
+                continue;
+            }
+            if (!supported) continue;
+            local = b->local_enable_interface(b->user, object);
+            if (!local || !dluma_native_quiet_identity(generation, level, owner, id, object,
+                    object_complete, cls, 0, 0) ||
+                !b->local_enable_get(b->user, local, &enabled)) { failed = 1; continue; }
+            if (owned && owned->local_enable != local) {
+                dluma_native_quiet_forget(state, owned); failed = 1; continue;
+            }
+            if (owned && enabled) {
+                /* Reuse this slot even when it is the first occupied entry. */
+                empty=i;
+                dluma_native_quiet_forget(state, owned);
+                owned = 0;
+            }
+            if (!owned && enabled) {
+                if (empty == DLUMA_QUIET_LEDGER_LIMIT ||
+                    !dluma_native_quiet_identity(generation, level, owner, id, object,
+                        object_complete, cls, 0, 0) ||
+                    b->local_enable_interface(b->user, object) != local) {
+                    failed = 1; continue;
+                }
+                owned = &state->actors[empty];
+                owned->owner_level=owner;
+                owned->object = object; owned->complete = object_complete;
+                owned->local_enable = local; owned->id = id; owned->actor_class = cls;
+                owned->state = 2; ++state->debt_count;
+                if (!b->local_enable_set(b->user, local, 0) ||
+                    !dluma_native_quiet_identity(generation, level, owner, id, object,
+                        object_complete, cls, 0, 0) ||
+                    b->local_enable_interface(b->user, object) != local ||
+                    !b->local_enable_get(b->user, local, &after) || after) {
+                    failed = 1; continue;
+                }
+                owned->state = 1; ++state->owned_count;
+            }
+        }
+        if (fallback_count && g_dluma_native.production_backend)
+            state->next_fallback_ms = dluma_native_now() + DLUMA_QUIET_FALLBACK_INTERVAL_MS;
+        if (complete) {
+            state->last_live = state->sweep_live;
+            state->sweep_live = 0;
+        }
+        if (state->cursor > DLUMA_NATIVE_SEED_SCAN_MAX) {
+            if (!candidate_total) {
+                state->last_live = state->sweep_live; state->sweep_live = 0;
+                complete = 1;
+            }
+            state->cursor = 0;
+        }
+    } else {
+        while (state->restore_cursor < DLUMA_QUIET_LEDGER_LIMIT &&
+               attempted < DLUMA_QUIET_RESTORE_BATCH &&
+               (!attempted || dluma_native_quiet_budget_available(started.QuadPart, budget))) {
+            DlumaQuietActor* actor = &state->actors[state->restore_cursor++];
+            void* local;
+            int enabled, after;
+            ++attempted;
+            if (!actor->state) continue;
+            if (!dluma_native_quiet_identity(generation, level, actor->owner_level, actor->id,
+                    actor->object, actor->complete, actor->actor_class, 0, 0)) {
+                dluma_native_quiet_forget(state, actor); failed = 1; continue;
+            }
+            if (!supported) { failed = 1; continue; }
+            local = b->local_enable_interface(b->user, actor->object);
+            if (!local || local != actor->local_enable ||
+                !dluma_native_quiet_identity(generation, level, actor->owner_level, actor->id,
+                    actor->object, actor->complete, actor->actor_class, 0, 0) ||
+                !b->local_enable_get(b->user, local, &enabled)) { failed = 1; continue; }
+            if (enabled) { dluma_native_quiet_forget(state, actor); continue; }
+            if (!dluma_native_quiet_identity(generation, level, actor->owner_level, actor->id,
+                    actor->object, actor->complete, actor->actor_class, 0, 0) ||
+                b->local_enable_interface(b->user, actor->object) != local ||
+                !b->local_enable_set(b->user, local, 1) ||
+                !dluma_native_quiet_identity(generation, level, actor->owner_level, actor->id,
+                    actor->object, actor->complete, actor->actor_class, 0, 0) ||
+                b->local_enable_interface(b->user, actor->object) != local ||
+                !b->local_enable_get(b->user, local, &after) || !after) {
+                failed = 1; continue;
+            }
+            dluma_native_quiet_forget(state, actor);
+        }
+        if (failed) state->restore_failed = 1;
+        if (state->restore_cursor == DLUMA_QUIET_LEDGER_LIMIT) {
+            complete = 1; state->restore_cursor = 0;
+            if (state->debt_count || state->restore_failed) failed = 1;
+            if (!state->debt_count) state->restoring = 0;
+            else state->restore_failed = 0;
+        }
+    }
+    if (failed && state->mutation_failures != UINT32_MAX) ++state->mutation_failures;
+    if (budget > 0) {
+        LARGE_INTEGER finished;
+        if (QueryPerformanceCounter(&finished) && finished.QuadPart >= started.QuadPart) {
+            ULONGLONG elapsed = (ULONGLONG)(finished.QuadPart - started.QuadPart);
+            ULONGLONG micros = elapsed > (~(ULONGLONG)0) / 1000000ULL ?
+                (ULONGLONG)UINT32_MAX : (elapsed * 1000000ULL) / (ULONGLONG)frequency.QuadPart;
+            state->last_frame_us = micros > UINT32_MAX ? UINT32_MAX : (uint32_t)micros;
+            if (state->last_frame_us > state->peak_frame_us)
+                state->peak_frame_us = state->last_frame_us;
+        }
+    }
+    *live = state->last_live; *disabled = state->owned_count;
+    return !supported || failed ? -1 : complete ? 1 : 0;
+}
+
+int dluma_native_quiet_actors(uint32_t generation, int active,
+    uint32_t* live, uint32_t* disabled)
+{
+    g_dluma_quiet_requested_generation = active ? generation : 0;
+    __try { return dluma_native_quiet_actors_frame(generation, active, live, disabled); }
+    __except (1) { if (live) *live = 0; if (disabled) *disabled = 0; return -1; }
+}
+
+int dluma_native_quiet_actor_diagnostics(uint32_t generation,
+    DlumaQuietActorDiagnostics* out)
+{
+    DlumaQuietActors* state = &g_dluma_quiet_actors;
+    if (!out || !generation || state->generation != generation ||
+        !dluma_engine_game_frame_dispatch_active_on_current_thread(&g_dluma.engine))
+        return 0;
+    out->generation = state->generation;
+    out->candidate_count = state->candidate_count;
+    out->fallback_ids = state->fallback_ids;
+    out->stale_candidates = state->stale_candidates;
+    out->mutation_failures = state->mutation_failures;
+    out->last_frame_us = state->last_frame_us;
+    out->peak_frame_us = state->peak_frame_us;
+    return 1;
 }
 
 static int dluma_native_ai_nearby_indexed_read(

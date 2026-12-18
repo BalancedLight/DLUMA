@@ -12,6 +12,7 @@ from xml.parsers import expat
 import zipfile
 
 from inspect_stock_skills import CATALOG, PAUSE, SKILLS, inspect, named_descendant, read_asset, scene, source_files, xml
+from dluma_mod_package import PackageError, validate_lock, validate_manifest, write_lock
 
 COMMON = "data/skills/common_skills.xml"
 SKILL_ID = "DLUMAApiLabRunnerSlot7"
@@ -19,6 +20,8 @@ TIER = 7
 ORIGINAL_POSITION = "713.999939,461.999969,0.000000"
 GRID_POSITION = "480.000000,273.000000,0.000000"
 LAB_CATALOG = "data/locale/En/loader_texts_all.scr"
+ACTION_MOD_ID = "example.skills-purchase-trial"
+ACTION_TRIAL = Path(__file__).resolve().parents[1] / "examples/skills-purchase-trial"
 
 
 def prepare_purchase_setup(data):
@@ -182,6 +185,27 @@ def build_startup_pack(base, destination, overlay):
             rebuilt.writestr(name, contents)
 
 
+def stage_action_proof(output, source=ACTION_TRIAL):
+    """Copy and lock the isolated project mod without modifying its source."""
+    originals = {name: (source / name).read_bytes() for name in ("mod.dluma.json", "main.lua")}
+    package = output / "action-proof/data/scripts/lua/project" / ACTION_MOD_ID
+    package.mkdir(parents=True)
+    for name, data in originals.items():
+        with (package / name).open("xb") as stream:
+            stream.write(data)
+    manifest, _ = validate_manifest(package)
+    if (manifest["id"] != ACTION_MOD_ID or manifest["scope"] != "project"
+            or manifest["language"] != "lua" or manifest["entry"] != "main.lua"):
+        raise PackageError("the staged action proof manifest does not match the lab project")
+    write_lock(package)
+    validate_lock(package)
+    if any((package / name).read_bytes() != data for name, data in originals.items()):
+        raise PackageError("the staged action proof differs from the authored source")
+    return {"native_skill_id": SKILL_ID, "mod_id": ACTION_MOD_ID,
+            "package": package.relative_to(output).as_posix(),
+            "sha256": {name: hashlib.sha256(data).hexdigest() for name, data in originals.items()}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="Local stock Data0.pak")
@@ -189,6 +213,8 @@ def main():
     parser.add_argument("--base-pack", type=Path, help="Stock DLUMA pack for a lab-only startup pack")
     parser.add_argument("--lab-player-setup", type=Path,
                         help="Read the disposable Lab setup and stage a separate one-point fixture")
+    parser.add_argument("--action-proof", action="store_true",
+                        help="also stage the locked, isolated Lab purchase action project")
     args = parser.parse_args()
     try:
         with zipfile.ZipFile(args.input) as package:
@@ -209,7 +235,8 @@ def main():
         if args.base_pack:
             with zipfile.ZipFile(args.base_pack) as base, (args.output / "dluma.pak").open("xb") as dest:
                 build_startup_pack(base, dest, output)
-        (args.output / "stock-skills-lab.json").write_text(json.dumps({
+        action_proof = stage_action_proof(args.output) if args.action_proof else None
+        metadata = {
             "map": "dluma_api_lab",
             "skill": SKILL_ID,
             "tier": TIER,
@@ -222,7 +249,11 @@ def main():
             "inputs": {SKILLS: hashlib.sha256(original).hexdigest(),
                        COMMON: hashlib.sha256(definitions["common_skills.xml"]).hexdigest()},
             "outputs": {path: hashlib.sha256(data).hexdigest() for path, data in output.items()},
-        }, indent=2) + "\n", encoding="utf-8")
+        }
+        if action_proof is not None:
+            metadata["action_proof"] = action_proof
+        (args.output / "stock-skills-lab.json").write_text(json.dumps(
+            metadata, indent=2) + "\n", encoding="utf-8")
     except (OSError, ValueError, ET.ParseError, expat.ExpatError, zipfile.BadZipFile) as exc:
         print(f"Stock Skills lab overlay: {exc}", file=sys.stderr)
         return 1

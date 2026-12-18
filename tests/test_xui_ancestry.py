@@ -20,6 +20,10 @@ static struct { HudNode nodes[8]; unsigned node_count; } g_hud;
 #define dluma_stricmp _stricmp
 #define dluma_strcmp strcmp
 static int scan_screen(const char* screen) { return !strcmp(screen,"HUD.xui"); }
+/* Rooted traversal is covered by hud_tree_backend_fake_harness.c. This
+ * fixture exercises the separate non-rooted ancestry resolver. */
+static int resolve_from_root(const char* screen, const char* path, HudNode** found)
+{ (void)screen; (void)path; (void)found; return 0; }
 '''
     main = r'''
 int main(void) {

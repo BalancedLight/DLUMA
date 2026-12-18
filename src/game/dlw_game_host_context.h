@@ -6,6 +6,7 @@
 #include "../core/dlw_capability_registry.h"
 #include "../dlw_companion_archive.h"
 #include "../dlw_lua_config.h"
+#include "dlw_combat_service.h"
 
 typedef void (*DlumaGameHostEventSinkFn)(
     void* user,
@@ -76,6 +77,14 @@ struct DlumaAppearanceDiagnosticState* dluma_game_host_context_appearance_diagno
 void dluma_game_host_context_prepare_capabilities(
     DlumaGameHostContext* context,
     DlumaCapabilityRegistry* registry);
+
+/* Private trusted-host integration, never passed to a mod. Binding is valid
+ * only for this owner and its current map generation. A provider must not keep
+ * context or owner pointers and must deliver synchronously on the game thread. */
+int dluma_game_host_context_bind_combat(DlumaGameHostContext* context,
+    const DlumaCombatProvider* provider);
+int dluma_game_host_context_publish_impact(DlumaGameHostContext* context,
+    const DlumaProjectileImpact* impact);
 
 DlumaStatus dluma_game_host_context_invoke(
     DlumaGameHostContext* context,

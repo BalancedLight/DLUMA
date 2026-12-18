@@ -23763,7 +23763,36 @@ void* __fastcall HookAudioFsOpenNative(
     std::uint32_t flags) noexcept
 {
     ActiveHookCall call(g_fs_open_native_audio_status);
-    if(g_xui_observation_only)return file_observation::Open(ObservationFileCallbacks(true),true,explicit_source,full_path,mode,flags);
+    if (g_xui_observation_only) {
+        char input[DLUMA_MAX_WPATH * 2U] = {}, physical[DLUMA_MAX_WPATH * 2U] = {};
+        char source_root[content::kSourcePathCapacity] = {};
+        void* replacement_source = nullptr;
+        int route = 0;
+        if (dluma_asset_mod_runtime_has_overrides() &&
+            trace::CopyReadableCString(input, sizeof(input), full_path, 4096) ==
+                trace::AssetTraceStringCopyResult::Copied) {
+            if (mode == 0 && (flags == 0U || flags == 0x40U) && explicit_source &&
+                CopySourcePath(source_root, sizeof(source_root), explicit_source))
+                route = dluma_asset_mod_runtime_resolve_native(input, source_root,
+                    physical, sizeof(physical), &replacement_source);
+            if (!route && mode == 0 && (flags == 0U || flags == 0x40U))
+                route = dluma_asset_mod_runtime_resolve_open(input, nullptr, 0,
+                    physical, sizeof(physical), &replacement_source);
+            dluma_asset_mod_runtime_note_path(input, route, 2U, (uint32_t)mode, flags);
+            if (route < 0) {
+                dluma_asset_mod_runtime_note_open(route, 0);
+                return nullptr;
+            }
+            if (!route && mode == 0 && (flags == 0U || flags == 0x40U))
+                replacement_source = dluma_asset_mod_runtime_source_for_path(input);
+        }
+        void* const result = file_observation::Open(ObservationFileCallbacks(true), true,
+            replacement_source ? replacement_source : explicit_source,
+            route > 0 ? physical : full_path, mode, flags);
+        if (route > 0 || replacement_source)
+            dluma_asset_mod_runtime_note_open(1, result != nullptr);
+        return result;
+    }
     const std::uintptr_t caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
     const std::uint32_t caller_rva = caller >= g_context.engine_base &&
         caller < g_context.engine_base + g_context.engine_size_of_image
@@ -23783,13 +23812,20 @@ void* __fastcall HookAudioFsOpenNative(
     char asset_physical[DLUMA_MAX_WPATH * 2U] = {};
     char asset_source_root[content::kSourcePathCapacity] = {};
     void* asset_source = nullptr;
-    const bool asset_override = mode == 0 && (flags == 0U || flags == 0x40U) &&
+    const int asset_route = mode == 0 && (flags == 0U || flags == 0x40U) &&
         selected_source && CopySourcePath(asset_source_root,
             sizeof(asset_source_root), selected_source) &&
         trace::CopyReadableCString(asset_input, sizeof(asset_input), full_path, 4096) ==
-            trace::AssetTraceStringCopyResult::Copied &&
+            trace::AssetTraceStringCopyResult::Copied ?
         dluma_asset_mod_runtime_resolve_native(asset_input, asset_source_root,
-            asset_physical, sizeof(asset_physical), &asset_source) != 0;
+            asset_physical, sizeof(asset_physical), &asset_source) : 0;
+    if (asset_input[0]) dluma_asset_mod_runtime_note_path(
+        asset_input, asset_route, 2U, (uint32_t)mode, flags);
+    if (asset_route < 0) {
+        dluma_asset_mod_runtime_note_open(asset_route, 0);
+        return nullptr;
+    }
+    const bool asset_override = asset_route > 0;
     const char* effective_path = asset_override ? asset_physical : full_path;
     void* effective_source = asset_override ? asset_source : explicit_source;
     filebridge::FactoryRequest factory_request = {};
@@ -23829,6 +23865,7 @@ void* __fastcall HookAudioFsOpenNative(
     if (fmod_open || speech_open) (void)ReadStableSourceRegistryGeneration(&pin_source_generation);
     void* const result = g_original_fs_open_native(
         effective_source, effective_path, mode, flags);
+    if (asset_override) dluma_asset_mod_runtime_note_open(asset_route, result != nullptr);
     native_file_call.returned(result);
     NoteProductionResourceOpen(result,effective_path);
     NoteProductionXuiOpen(result,effective_path,effective_source);
@@ -24297,7 +24334,30 @@ void* __fastcall HookFsOpen(const char* path, int mode,
 {
     if(g_xui_observation_only){
         ActiveHookCall call(g_fs_open_engine_status);
-        return file_observation::Open(ObservationFileCallbacks(false),false,nullptr,path,mode,flags);
+        char input[DLUMA_MAX_WPATH * 2U] = {}, alias[DLUMA_MAX_WPATH * 2U] = {};
+        char physical[DLUMA_MAX_WPATH * 2U] = {};
+        void* mounted = nullptr;
+        const bool observed = dluma_asset_mod_runtime_has_overrides() &&
+            trace::CopyReadableCString(input, sizeof(input), path, 4096) ==
+                trace::AssetTraceStringCopyResult::Copied;
+        const int route = observed && mode == 0 ?
+            dluma_asset_mod_runtime_resolve_open(input, alias, sizeof(alias), physical, sizeof(physical), &mounted) : 0;
+        if (observed) dluma_asset_mod_runtime_note_path(input, route, 1U, (uint32_t)mode, flags);
+        if (route < 0) {
+            dluma_asset_mod_runtime_note_open(route, 0);
+            return nullptr;
+        }
+        // The private directory is mounted explicitly. A public alias may
+        // never be visible in the selected project's search order.
+        void* result = nullptr;
+        if (route > 0 && mounted && physical[0] && dluma_asset_mod_runtime_script_alias(alias))
+            result=file_observation::Open(ObservationFileCallbacks(true),true,
+                mounted,physical,mode,flags & ~1U);
+        if (!result)
+            result = file_observation::Open(ObservationFileCallbacks(false), false, nullptr,
+                route > 0 ? alias : path, mode, route > 0 ? flags & ~1U : flags);
+        if (route > 0) dluma_asset_mod_runtime_note_open(route, result != nullptr);
+        return result;
     }
     filebridge::FactoryRequest factory_request = {};
     factory_request.route = filewin::Route::PublicOpen;
@@ -24362,13 +24422,28 @@ void* __fastcall HookFsOpen(const char* path, int mode,
     }
     char asset_input[DLUMA_MAX_WPATH * 2U] = {};
     char asset_alias[DLUMA_MAX_WPATH * 2U] = {};
-    const bool asset_override = mode == 0 &&
+    char script_physical[DLUMA_MAX_WPATH * 2U] = {};
+    void* script_source = nullptr;
+    const int asset_route = mode == 0 &&
         trace::CopyReadableCString(asset_input, sizeof(asset_input), path, 4096) ==
-            trace::AssetTraceStringCopyResult::Copied &&
+            trace::AssetTraceStringCopyResult::Copied ?
         dluma_asset_mod_runtime_resolve_open(asset_input, asset_alias,
-            sizeof(asset_alias), nullptr, 0, nullptr) != 0;
-    void* const result = g_original_fs_open(
+            sizeof(asset_alias), script_physical, sizeof(script_physical), &script_source) : 0;
+    if (asset_input[0]) dluma_asset_mod_runtime_note_path(
+        asset_input, asset_route, 1U, (uint32_t)mode, flags);
+    if (asset_route < 0) {
+        dluma_asset_mod_runtime_note_open(asset_route, 0);
+        native_file_call.returned(nullptr);
+        return nullptr;
+    }
+    const bool asset_override = asset_route > 0;
+    void* result = nullptr;
+    if (asset_override && script_source && script_physical[0] && g_original_fs_open_native &&
+        dluma_asset_mod_runtime_script_alias(asset_alias))
+        result=g_original_fs_open_native(script_source,script_physical,mode,flags & ~1U);
+    if (!result) result = g_original_fs_open(
         asset_override ? asset_alias : path, mode, asset_override ? flags & ~1U : flags);
+    if (asset_override) dluma_asset_mod_runtime_note_open(asset_route, result != nullptr);
     native_file_call.returned(result);
     NoteProductionResourceOpen(result,nullptr);
     NoteProductionXuiOpen(result,nullptr);
@@ -39595,6 +39670,20 @@ FixStatus CurrentStatus()
 }  // namespace dluma::fixes::custom_map_asset_isolation
 
 #include "NativeXuiReceiverBridge.inl"
+
+extern "C" int dluma_custom_map_xui_observation_active(void)
+{
+    using namespace dluma::fixes::custom_map_asset_isolation;
+    const auto* public_open = g_native_file_statuses[
+        static_cast<unsigned>(filewin::Route::PublicOpen)];
+    const auto* native_open = g_native_file_statuses[
+        static_cast<unsigned>(filewin::Route::NativeOpen)];
+    return g_initialized && g_xui_observation_only &&
+        g_xui_manager_observation_ready && g_xui_instance_observation_ready &&
+        dluma_atomic_compare_exchange(&g_native_file_bridge.observing, 0, 0) &&
+        public_open && public_open->installed && native_open && native_open->installed &&
+        ObservationFileHooksReady();
+}
 
 extern "C" int dluma_xui_native_frame(void** level,uintptr_t* manager)
 {using namespace dluma::fixes::custom_map_asset_isolation;return NativeDocumentFrame(level,manager);}

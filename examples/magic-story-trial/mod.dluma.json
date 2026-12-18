@@ -1,0 +1,15 @@
+{
+  "schema": "dluma.mod.v1",
+  "api_version": "1.0",
+  "id": "example.magic-story-proof",
+  "name": "Magic Story Trial",
+  "version": "1.0.0",
+  "description": "Verify project-owned Magic progression and a quest gate on disposable maps.",
+  "author": "DLUMA",
+  "language": "lua",
+  "scope": "project",
+  "entry": "main.lua",
+  "hosts": ["player"],
+  "access": ["game.read", "storage.mod", "quest.phase.handle", "quest.write", "player.read", "world.query"],
+  "load_priority": 0
+}

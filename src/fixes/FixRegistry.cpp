@@ -170,6 +170,19 @@ bool InitializeAllFixes(const RuntimeContext& context)
     return true;
 }
 
+/* Native frontend policy is known only after the first registry pass.
+ * Reuse the same owner and shutdown path without enabling asset isolation. */
+void PrepareStaticSessionExit(const RuntimeContext& context)
+{
+    RegistryLock lock;
+    if (!g_initialized || !g_dluma.config.custom_map_campaign_credits_exit_crash_enabled ||
+        g_dluma.config.custom_map_asset_isolation_enabled ||
+        custom_map_campaign_credits_exit::CurrentStatus().state != FixState::Disabled)
+        return;
+    UpdateStatus(Statuses(), custom_map_campaign_credits_exit::Initialize(
+        context, true, false, true));
+}
+
 void ShutdownAllFixes()
 {
     RegistryLock lock;

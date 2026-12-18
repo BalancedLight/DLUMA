@@ -4,6 +4,7 @@
 #include "dlw_custom_main_menu_runtime.h"
 #include "dlw_custom_main_menu_runtime_core.h"
 #include "dlw_player_media_adapter.h"
+#include "dlw_frontend_policy.h"
 
 typedef struct DlumaCustomMainMenuMusicState
 {
@@ -248,6 +249,8 @@ int dluma_custom_main_menu_music_reconcile(const char *cue_name)
     DlumaMediaCuePlayRequest request;
     unsigned int bank_index = 0;
     int transition;
+    if (dluma_frontend_silence_music())
+        return dluma_cmm_music_release_override();
     if (!g_dluma_cmm_music.prepared || g_dluma_cmm_music.unavailable)
         return cue_name && cue_name[0] ? 0 : 1;
     transition = dluma_custom_main_menu_runtime_music_transition(

@@ -5,6 +5,15 @@
 
 static unsigned creates, updates, destroys;
 static int allow_destroy = 1;
+static int run_active = 1;
+static uint64_t allowed_owner;
+static uint32_t allowed_generation;
+int dluma_frontend_run_active(void) { return run_active; }
+int dluma_frontend_surface_allowed(uint64_t owner, uint32_t generation)
+{
+    return run_active && (!allowed_owner || owner == allowed_owner) &&
+        (!allowed_generation || generation == allowed_generation);
+}
 int dluma_hud_backend_available(void) { return 1; }
 void dluma_hud_backend_pump(void) { }
 int dluma_hud_backend_create(uint64_t o, uint32_t w, uint32_t h, uint32_t g)
@@ -35,6 +44,9 @@ int main(void)
     owner.owner_id = 1; owner.generation = 2; owner.map_generation = 3;
     foreign.owner_id = 2; foreign.generation = 2; foreign.map_generation = 3;
     create.width = 2; create.height = 2;
+    allowed_owner = 1; allowed_generation = 3;
+    CHECK(dluma_hud_surface_invoke(&foreign, 13001, &create, &token) == DLUMA_STATUS_UNAVAILABLE);
+    CHECK(creates == 0);
     CHECK(dluma_hud_surface_invoke(&owner, 13001, &create, &token) == DLUMA_STATUS_OK);
     CHECK(token.token != 0 && creates == 1);
     update.token = token.token; update.stride = 8; update.pixels.data = pixels; update.pixels.size = sizeof(pixels);
@@ -43,6 +55,9 @@ int main(void)
     CHECK(dluma_hud_surface_invoke(&owner, 13002, &update, &result) == DLUMA_STATUS_INVALID_ARGUMENT);
     update.pixels.size = sizeof(pixels);
     CHECK(dluma_hud_surface_invoke(&owner, 13002, &update, &result) == DLUMA_STATUS_OK && updates == 1);
+    run_active = 0;
+    CHECK(dluma_hud_surface_invoke(&owner, 13002, &update, &result) == DLUMA_STATUS_UNAVAILABLE);
+    run_active = 1;
     owner.map_generation++;
     CHECK(dluma_hud_surface_invoke(&owner, 13002, &update, &result) == DLUMA_STATUS_STALE_HANDLE);
     allow_destroy = 0;
@@ -52,6 +67,7 @@ int main(void)
     allow_destroy = 1;
     dluma_hud_surface_pump();
     CHECK(destroys == 1);
+    allowed_owner = 0; allowed_generation = 0;
     owner.map_generation--;
     for (i = 0; i < 4; ++i) {
         owner.owner_id = i + 1;
@@ -64,6 +80,21 @@ int main(void)
     CHECK(dluma_hud_surface_invoke(&owner, 13006, &release, &result) == DLUMA_STATUS_OK);
     dluma_hud_surface_revoke_owner(0);
     CHECK(destroys == 5);
+    owner.owner_id = 1;
+    CHECK(dluma_hud_surface_invoke(&owner, 13001, &create, &token) == DLUMA_STATUS_OK);
+    release.token = token.token;
+    owner.map_generation++;
+    CHECK(dluma_hud_surface_invoke(&owner, 13006, &release, &result) == DLUMA_STATUS_OK);
+    CHECK(destroys == 6);
+    owner.map_generation--;
+    CHECK(dluma_hud_surface_invoke(&owner, 13001, &create, &token) == DLUMA_STATUS_OK);
+    run_active = 0;
+    allow_destroy = 0;
+    dluma_hud_surface_pump();
+    CHECK(destroys == 6);
+    allow_destroy = 1;
+    dluma_hud_surface_pump();
+    CHECK(destroys == 7);
     puts("HUD surface ownership and pixel bounds passed");
     return 0;
 }

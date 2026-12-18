@@ -89,7 +89,8 @@ enum DlumaLua54Permission {
     /* Editor Lua is intentionally unavailable in the MVP.  Retaining the
      * manifest permission in the private bitset keeps parsing and diagnostics
      * additive without exposing an Editor Lua host. */
-    DLUMA_LUA54_PERMISSION_EDITOR_QUEST_EXTEND = 1u << 29
+    DLUMA_LUA54_PERMISSION_EDITOR_QUEST_EXTEND = 1u << 29,
+    DLUMA_LUA54_PERMISSION_COMBAT_WRITE = 1u << 30
 };
 
 enum DlumaLua54Capability {
@@ -144,7 +145,8 @@ enum DlumaLua54EventKind {
     DLUMA_LUA54_EVENT_CONFIG_CHANGED = 12,
     DLUMA_LUA54_EVENT_QUEST_PHASE_PROVIDER = 13,
     DLUMA_LUA54_EVENT_QUEST_PHASE_OBSERVER = 14,
-    DLUMA_LUA54_EVENT_MOD_HANDLER = 15
+    DLUMA_LUA54_EVENT_MOD_HANDLER = 15,
+    DLUMA_LUA54_EVENT_PROJECTILE_IMPACT = 16
 };
 
 /* UPDATE.state only. A host that omits the sample keeps state zero.
@@ -742,6 +744,13 @@ typedef struct DlumaLua54Event {
     uint32_t handler_source_kind;
     DlumaLua54ByteView handler_source_mod;
 } DlumaLua54Event;
+
+struct DlumaProjectileImpact;
+typedef struct DlumaLua54ProjectileImpactEvent {
+    DlumaLua54Event base;
+    uint64_t callback_id, token;
+    const struct DlumaProjectileImpact *impact;
+} DlumaLua54ProjectileImpactEvent;
 
 typedef struct DlumaLua54Status {
     uint32_t struct_size;

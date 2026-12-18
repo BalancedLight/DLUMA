@@ -1,0 +1,121 @@
+{
+  "$schema": "../schemas/api-domain.schema.json",
+  "domain": "combat",
+  "service": {
+    "id": "dluma.combat.v1",
+    "version": 1
+  },
+  "operations": [
+    {
+      "id": "combat.deal_damage",
+      "ordinal": 1,
+      "status": "gated",
+      "capability": "combat.deal_damage",
+      "access": [
+        "combat.write"
+      ],
+      "scopes": [
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaDealDamageRequest",
+      "result": "DlumaDamageResult",
+      "limits": {},
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "scope_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "owner_revoked"
+      ],
+      "documentation": "Available only with actual authorized host authority in single-player. Eligible targets are hostile infected in line of sight. Apply health and physics in one hit per actor; never automatically retry uncertain outcomes. A zero impact_id denotes a standalone hit.",
+      "adapters": {
+        "core": "dluma_game_combat_deal_damage",
+        "lua": "dluma.combat.deal_damage",
+        "csharp": "IModContext.Combat.DealDamage",
+        "c": "DlumaCombatV1.deal_damage",
+        "cpp": "context.combat().deal_damage"
+      },
+      "tests": [
+        "api_catalog_contract"
+      ]
+    },
+    {
+      "id": "combat.radial_damage",
+      "ordinal": 2,
+      "status": "gated",
+      "capability": "combat.radial_damage",
+      "access": [
+        "combat.write"
+      ],
+      "scopes": [
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaRadialDamageRequest",
+      "result": "DlumaDamageResult",
+      "limits": {},
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "scope_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "owner_revoked"
+      ],
+      "documentation": "Available only with actual authorized host authority in single-player. Eligible targets are hostile infected in line of sight. Apply health and physics in one hit per actor; never automatically retry uncertain outcomes. A zero impact_id denotes a standalone hit.",
+      "adapters": {
+        "core": "dluma_game_combat_radial_damage",
+        "lua": "dluma.combat.radial_damage",
+        "csharp": "IModContext.Combat.RadialDamage",
+        "c": "DlumaCombatV1.radial_damage",
+        "cpp": "context.combat().radial_damage"
+      },
+      "tests": [
+        "api_catalog_contract"
+      ]
+    },
+    {
+      "id": "combat.on_projectile_impact",
+      "ordinal": 3,
+      "status": "gated",
+      "capability": "combat.projectile_impact",
+      "access": [
+        "combat.write"
+      ],
+      "scopes": [
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaEventSubscribeRequest",
+      "result": "DlumaTokenResult",
+      "limits": {
+        "name_bytes": 96,
+        "subscriptions_per_owner": 128
+      },
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "scope_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "owner_revoked"
+      ],
+      "documentation": "Subscribe by exact projectile name and callback ID to host-confirmed impacts in the current map. Requires actual authorized host authority in single-player. Callback payload is DlumaProjectileImpact; the projectile string view is valid only during the callback.",
+      "adapters": {
+        "core": "dluma_game_combat_on_projectile_impact",
+        "lua": "dluma.combat.on_projectile_impact",
+        "csharp": "IModContext.Combat.OnProjectileImpact",
+        "c": "DlumaCombatV1.on_projectile_impact",
+        "cpp": "context.combat().on_projectile_impact"
+      },
+      "tests": [
+        "api_catalog_contract"
+      ]
+    }
+  ]
+}

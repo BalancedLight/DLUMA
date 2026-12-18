@@ -30,6 +30,13 @@ DlumaStatus dluma_media_service_invoke(
     uint32_t operation_id,
     const void* request,
     void* result);
+/* Private run-owned positional companion audio. The usual cue token may be
+ * stopped through audio.cue.stop with a zero fade. */
+DlumaStatus dluma_media_play_positional(
+    DlumaModOwner* owner,
+    const DlumaAudioCuePlayRequest* request,
+    const DlumaVec3* point,
+    DlumaTokenResult* result);
 int dluma_media_service_revoke_owner(
     uint64_t owner_id,
     uint32_t owner_generation);

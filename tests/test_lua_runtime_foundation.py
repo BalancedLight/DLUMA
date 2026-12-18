@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -15,6 +18,7 @@ SCOPE_MAP = 3
 SCOPE_GLOBAL = 1
 EVENT_LOAD = 1
 EVENT_MAP_LOAD = 3
+EVENT_MAP_UNLOAD = 4
 EVENT_UPDATE = 5
 EVENT_KEY = 6
 EVENT_SENSOR_ENTER = 7
@@ -23,6 +27,9 @@ EVENT_INTERACT_BEGIN = 9
 EVENT_CONFIG_CHANGED = 12
 EVENT_QUEST_PHASE_PROVIDER = 13
 EVENT_QUEST_PHASE_OBSERVER = 14
+EVENT_MOD_HANDLER = 15
+UPDATE_RUNNING = 1
+UPDATE_PAUSED = 2
 CAP_RUNTIME = 1 << 0
 CAP_STORAGE = 1 << 1
 CAP_WORLD_FIND = 1 << 2
@@ -518,6 +525,7 @@ class Harness:
         dynamic_capabilities: int | None = None,
         quest_mutate_mirrors: bool = False,
         config_get_fail: bool = False,
+        package_modules: dict[str, bytes] | None = None,
     ):
         if not HELPER.is_file():
             pytest.fail(f"private Lua helper is not packaged: {HELPER}")
@@ -539,6 +547,8 @@ class Harness:
         self.dynamic_capabilities = dynamic_capabilities
         self.owner_capabilities: dict[int, int] = {}
         self.config_get_fail = config_get_fail
+        self.package_modules = package_modules or {}
+        self.package_buffers: dict[str, ctypes.Array] = {}
         self.config: dict[str, tuple[int, bytes]] = {}
         self.subscription_add_calls: list[tuple[int, int, int, str]] = []
         self.subscription_remove_calls: list[tuple[int, int, int, str]] = []
@@ -555,6 +565,7 @@ class Harness:
         self.shared_api_uncertain = False
         self.shared_asset_success = False
         self.shared_visibility_success = False
+        self.registered_documents: dict[tuple[int, bytes], bytes | str] = {}
         self.shared_appearance_success = False
         self.quest_reports: list[dict[str, object]] = []
         self.quest_mutate_calls: list[tuple[int, str, str]] = []
@@ -870,6 +881,14 @@ class Harness:
         def module_load(
             _user, module_name, _source_out, _size_out, _token_out, error
         ):
+            name = module_name.decode()
+            if name in self.package_modules:
+                data = self.package_modules[name]
+                buffer = self.package_buffers.setdefault(name, ctypes.create_string_buffer(data))
+                _source_out[0] = ctypes.cast(buffer, ctypes.c_char_p)
+                _size_out[0] = len(data)
+                _token_out[0] = 1
+                return 1
             error.contents.struct_size = ctypes.sizeof(HostError)
             error.contents.code = b"module_not_found"
             error.contents.message = b"test package has no additional modules"
@@ -916,6 +935,29 @@ class Harness:
             _user, _operation_id, _request, _request_size,
             _result, _result_size, error
         ):
+            if _operation_id == 14018:
+                class DocumentRequest(ctypes.Structure):
+                    _fields_ = [("size", ctypes.c_uint32), ("version", ctypes.c_uint32),
+                                ("name", ByteView)]
+                class DocumentResult(ctypes.Structure):
+                    _fields_ = [("header", ctypes.c_byte * 32), ("data", ctypes.c_void_p),
+                                ("capacity", ctypes.c_uint64), ("required", ctypes.c_uint64)]
+                request = ctypes.cast(_request, ctypes.POINTER(DocumentRequest)).contents
+                screen = ctypes.string_at(request.name.data, request.name.size)
+                owner = int(_user or 0)
+                self.shared_api_calls.append((_operation_id, (owner, screen)))
+                value = self.registered_documents.get((owner, screen), "unsupported_capability")
+                if isinstance(value, str):
+                    error.contents.struct_size = ctypes.sizeof(HostError)
+                    error.contents.code = value.encode()
+                    error.contents.message = b"document fixture error"
+                    error.contents.retryable = int(value == "not_found")
+                    return 0
+                output = ctypes.cast(_result, ctypes.POINTER(DocumentResult)).contents
+                assert output.capacity >= len(value) + 1
+                ctypes.memmove(output.data, value + b"\0", len(value) + 1)
+                output.required = len(value) + 1
+                return 1
             if self.shared_appearance_success and _operation_id in (3013, 3014, 3015):
                 if _operation_id == 3015:
                     class AppearanceRequest(ctypes.Structure):
@@ -1221,6 +1263,8 @@ class Harness:
         capabilities: int = CAP_RUNTIME | CAP_STORAGE,
         permissions: str = "storage.mod, ui.debug",
         require_state: bool = True,
+        project: str = "SampleProject",
+        map_name: str = "nowhere",
     ) -> tuple[int, int]:
         self.owner_capabilities[owner_id] = capabilities
         encoded = {
@@ -1249,8 +1293,8 @@ class Harness:
             encoded["version"],
             encoded["permissions"],
             b"test.lua",
-            b"SampleProject",
-            b"nowhere",
+            project.encode(),
+            map_name.encode(),
             b"",
             b"test-loader",
             0,
@@ -1277,6 +1321,8 @@ class Harness:
         state_value: int = 0,
         generation: int = 17,
         new_pump: bool = True,
+        project: str = "SampleProject",
+        map_name: str = "nowhere",
     ) -> int:
         if new_pump:
             assert self.api.begin_pump(state) == 1
@@ -1292,8 +1338,8 @@ class Harness:
             state_value,
             delta,
             encoded_name,
-            b"SampleProject",
-            b"nowhere",
+            project.encode(),
+            map_name.encode(),
             EnemyKilledEvent(),
             ConfigChangedEvent(),
         )
@@ -1414,6 +1460,184 @@ local mod = dluma.mod()
 {body}
 return mod
 """
+
+
+def test_xui_document_available_queries_named_screen_without_writes():
+    harness = Harness()
+    harness.registered_documents.update({
+        (11, b"LabPanel"): b"LabPanel",
+        (11, b"LabPanel.xui"): b"LabPanel",
+        (11, b"HUD.xui"): b"HUD",
+        (11, b"MenuSkills.xui"): "not_found",
+        (11, b"NotSupported.xui"): "unsupported_capability",
+        (11, b"WrongThread.xui"): "wrong_thread",
+        (11, b"a" * 123): b"Long",
+        (11, b"b" * 123 + b".xui"): b"Long",
+        (11, "Écran.xui".encode()): b"Unicode",
+    })
+    source = declaration('''
+assert(dluma.xui.document_available("LabPanel") == true)
+assert(dluma.xui.document_available("LabPanel.xui", "LabPanel") == true)
+assert(dluma.xui.document_available(string.rep("a", 123)) == true)
+assert(dluma.xui.document_available(string.rep("b", 123) .. ".xui", "Long") == true)
+assert(dluma.xui.document_available("Écran.xui", "Unicode") == true)
+local value, problem = dluma.xui.document_available("MenuSkills.xui")
+assert(value == nil and problem.code == "not_ready" and problem.retryable == true)
+value, problem = dluma.xui.document_available("LabPanel.xui", "labpanel")
+assert(value == nil and problem.code == "not_ready" and problem.retryable == true)
+value, problem = dluma.xui.document_available("NotSupported.xui")
+assert(value == nil and problem.code == "unsupported_capability")
+value, problem = dluma.xui.document_available("WrongThread.xui")
+assert(value == nil and problem.code == "wrong_thread"
+  and problem.message == "document fixture error" and problem.retryable == false)
+assert(dluma.xui.document_available("HUD.xui", "HUD") == true)
+assert(dluma.hud.get_registered_document() == "HUD")
+value, problem = dluma.xui.replace_document("MenuSkills.xui", "old", "new")
+assert(value == nil and problem.code == "unsupported_capability")
+''')
+    try:
+        state, loaded = harness.create(source, owner_id=11,
+                                       approved_permissions=PERMISSION_UI_OVERLAY,
+                                       capabilities=CAP_RUNTIME, permissions="ui.overlay")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.shared_api_calls == [(14018, (11, name)) for name in (
+            b"LabPanel", b"LabPanel.xui", b"a" * 123,
+            b"b" * 123 + b".xui", "Écran.xui".encode(), b"MenuSkills.xui",
+            b"LabPanel.xui", b"NotSupported.xui", b"WrongThread.xui", b"HUD.xui", b"HUD.xui")]
+    finally:
+        harness.close()
+
+
+def test_xui_document_available_validates_input_before_host_lookup():
+    harness = Harness()
+    source = declaration(r'''
+local function invalid(screen, expected)
+  local value, problem = dluma.xui.document_available(screen, expected)
+  assert(value == nil and problem.code == "invalid_argument")
+end
+invalid(nil)
+invalid(1)
+invalid("")
+invalid("folder/screen.xui")
+invalid("folder\\screen.xui")
+invalid("C:screen.xui")
+invalid("bad\nname")
+invalid("bad\0name")
+invalid(string.char(255))
+invalid(string.rep("a", 124))
+invalid(string.rep("b", 124) .. ".xui")
+invalid("screen", "")
+invalid("screen", 1)
+invalid("screen", string.rep("x", 512))
+invalid("screen", "bad\nidentity")
+invalid("screen", string.char(255))
+''')
+    try:
+        state, loaded = harness.create(source, owner_id=11,
+                                       approved_permissions=PERMISSION_UI_OVERLAY,
+                                       capabilities=CAP_RUNTIME, permissions="ui.overlay")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.shared_api_calls == []
+    finally:
+        harness.close()
+
+
+def test_xui_document_available_checks_each_mods_permission():
+    harness = Harness()
+    harness.registered_documents[(11, b"LabPanel.xui")] = b"LabPanel"
+    harness.registered_documents[(22, b"LabPanel.xui")] = b"LabPanel"
+    allowed = declaration('assert(dluma.xui.document_available("LabPanel.xui", "LabPanel"))')
+    denied = declaration('''
+local value, problem = dluma.xui.document_available("LabPanel.xui")
+assert(value == nil and problem.code == "permission_denied")
+''')
+    try:
+        for owner, source, permissions in ((11, allowed, PERMISSION_UI_OVERLAY),
+                                           (33, denied, 0),
+                                           (22, allowed, PERMISSION_UI_OVERLAY)):
+            state, loaded = harness.create(source, owner_id=owner,
+                                           approved_permissions=permissions,
+                                           capabilities=CAP_RUNTIME, permissions="ui.overlay")
+            assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.shared_api_calls == [
+            (14018, (11, b"LabPanel.xui")),
+            (14018, (22, b"LabPanel.xui")),
+        ]
+    finally:
+        harness.close()
+
+
+def test_xui_document_available_follows_registration_changes_without_affecting_hud():
+    harness = Harness()
+    panel = b"LabPanel.xui"
+    hud = b"HUD.xui"
+    harness.registered_documents[(11, hud)] = b"HUD"
+    harness.registered_documents[(22, hud)] = b"HUD"
+    panel_source = declaration('''
+local expected = {"not_ready", true, "not_ready", "unsupported_capability", true}
+local index = 0
+mod:on_update(function()
+  index = index + 1
+  local value, problem = dluma.xui.document_available("LabPanel.xui", "LabPanel")
+  if expected[index] == true then
+    assert(value == true and problem == nil)
+  else
+    assert(value == nil and problem.code == expected[index])
+    assert(problem.retryable == (problem.code == "not_ready"))
+  end
+  assert(dluma.hud.get_registered_document() == "HUD")
+end)
+''')
+    hud_source = declaration('''
+mod:on_update(function()
+  assert(dluma.xui.document_available("HUD.xui", "HUD") == true)
+end)
+''')
+    try:
+        options = dict(approved_permissions=PERMISSION_UI_OVERLAY,
+                       capabilities=CAP_RUNTIME, permissions="ui.overlay")
+        first, loaded = harness.create(panel_source, owner_id=11, **options)
+        assert loaded == 1, bytes(harness.status(first).last_error)
+        second, loaded = harness.create(hud_source, owner_id=22, **options)
+        assert loaded == 1, bytes(harness.status(second).last_error)
+        registrations = ("not_found", b"LabPanel", b"DifferentScript",
+                         "unsupported_capability", b"LabPanel")
+        for registration in registrations:
+            harness.registered_documents[(11, panel)] = registration
+            for state in (first, second):
+                assert harness.dispatch(state, EVENT_UPDATE, delta=0.016) == 1
+                status = harness.status(state)
+                assert not status.disabled and not status.last_error
+        assert harness.shared_api_calls == [
+            (14018, (11, panel)), (14018, (11, hud)), (14018, (22, hud)),
+        ] * len(registrations)
+    finally:
+        harness.close()
+
+
+def test_xui_document_available_reports_unavailable_host_adapter():
+    harness = Harness()
+    harness.registered_documents[(11, b"LabPanel.xui")] = "host_adapter_unavailable"
+    harness.registered_documents[(11, b"HUD.xui")] = b"HUD"
+    source = declaration('''
+local value, problem = dluma.xui.document_available("LabPanel.xui")
+assert(value == nil and problem.code == "unsupported_capability"
+  and problem.object_name == "LabPanel.xui" and not problem.retryable)
+value, problem = dluma.xui.get_registered_document("LabPanel.xui")
+assert(value == nil and problem.code == "host_adapter_unavailable")
+assert(dluma.hud.get_registered_document() == "HUD")
+''')
+    try:
+        state, loaded = harness.create(source, owner_id=11,
+                                       approved_permissions=PERMISSION_UI_OVERLAY,
+                                       capabilities=CAP_RUNTIME, permissions="ui.overlay")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.shared_api_calls == [
+            (14018, (11, b"LabPanel.xui")), (14018, (11, b"LabPanel.xui")),
+            (14018, (11, b"HUD.xui")),
+        ]
+    finally:
+        harness.close()
 
 
 def test_hud_named_requests_forward_to_shared_api():
@@ -2625,6 +2849,104 @@ end))
         harness.close()
 
 
+def test_staged_magic_story_routes_execute_in_compiled_helper(tmp_path):
+    """Staged bytes and sidecar identifiers through the real Lua helper, with fake host services."""
+    project = tmp_path / 'project'
+    stage = subprocess.run([sys.executable, str(ROOT / 'tools/stage_magic_story_trial.py'), str(project)],
+                           cwd=ROOT, capture_output=True, text=True, check=False)
+    assert stage.returncode == 0, stage.stderr
+    package = project / 'data/scripts/lua/project/example.magic-story-proof'
+    sidecar = json.loads((project / 'data/quests/dluma_api_lab/dluma_magic_session1_quest.dlumaq.json').read_text())
+    routes = {row['phase']: row for row in sidecar['bindings']}
+    assert set(routes) == {'MagicReveal', 'CheckpointReached', 'WardGranted', 'WardEquipmentGranted'}
+    modules = {name: (package / (name + '.lua')).read_bytes()
+               for name in ('trial', 'magic_story', 'equipment_preference', 'floor_recovery', 'skills_view')}
+    harness = Harness(manual_clock=True, quest_mutate_mirrors=True, package_modules=modules)
+
+    class HandlerEvent(Event):
+        _fields_ = [('handler_source_kind', ctypes.c_uint32), ('handler_source_mod', ByteView)]
+
+    def dispatch_route(state, phase, arguments=None):
+        route = routes[phase]
+        buffers = []
+        def view(text):
+            raw = text.encode()
+            buf = ctypes.create_string_buffer(raw)
+            buffers.append(buf)
+            return ByteView(ctypes.cast(buf, ctypes.c_char_p), len(raw))
+        event = HandlerEvent()
+        event.struct_size = ctypes.sizeof(HandlerEvent)
+        event.kind, event.map_generation = EVENT_MOD_HANDLER, 17
+        event.name = route['handler'].encode()
+        event.project, event.map = b'SampleProject', b'dluma_api_lab'
+        payload = event.quest_phase
+        payload.struct_size, payload.map_generation = ctypes.sizeof(QuestPhaseEvent), 17
+        payload.quest_id, payload.phase_id = view(route['quest']), view(route['phase'])
+        payload.provider, payload.handler = view(route['provider_mod']), view(route['handler'])
+        payload.arguments_json = view(json.dumps(route['arguments'] if arguments is None else arguments))
+        event.handler_source_kind = 2
+        harness.begin_pump(state)
+        return harness.api.dispatch(state, ctypes.cast(ctypes.byref(event), ctypes.POINTER(Event)))
+
+    try:
+        state, loaded = harness.create((package / 'main.lua').read_text(encoding='utf-8'),
+            script_id='example.magic-story-proof', scope=2, project='SampleProject', map_name='dluma_api_lab',
+            memory=4*1024*1024, instructions=300000, wall_ms=500,
+            approved_permissions=PERMISSION_GAME_READ | PERMISSION_STORAGE | PERMISSION_QUEST_PHASE_HANDLE | PERMISSION_QUEST_WRITE,
+            capabilities=CAP_RUNTIME | CAP_STORAGE | CAP_QUEST_NATIVE_CONTROL | CAP_QUEST_PHASE_HANDLERS,
+            permissions='game.read,storage.mod,quest.phase.handle,quest.write')
+        assert loaded == 1, harness.logs
+        assert harness.dispatch(state, EVENT_MAP_LOAD, project='SampleProject', map_name='dluma_api_lab') == 1, harness.logs
+        assert dispatch_route(state, 'MagicReveal') == 1
+        assert dispatch_route(state, 'CheckpointReached', {}) == 1
+        assert not any('authored checkpoint MagicRespawnCheckpoint' in text for _, text in harness.logs)
+        assert dispatch_route(state, 'CheckpointReached', {'checkpoint_id': 'WrongCheckpoint'}) == 1
+        assert not any('authored checkpoint MagicRespawnCheckpoint' in text for _, text in harness.logs)
+        assert dispatch_route(state, 'CheckpointReached') == 1
+        assert sum('authored checkpoint MagicRespawnCheckpoint' in text for _, text in harness.logs) == 1
+        assert harness.dispatch(state, EVENT_KEY, name='34', state_value=1,
+                                project='SampleProject', map_name='dluma_api_lab') == 1
+        assert any(phase == 'WardGranted' for _, _, phase in harness.quest_mutate_calls)
+        assert dispatch_route(state, 'WardGranted') == 1
+        assert any('ward-granted' in text and 'gate=2' in text for _, text in harness.logs)
+
+        def awards():
+            return [call for call in harness.quest_mutate_calls if call[2] == 'GrantTrialWand']
+
+        def frame(pause, delta):
+            harness.advance(round(delta * 1000))
+            harness.dispatch(state, EVENT_UPDATE, state_value=pause, delta=delta,
+                             project='SampleProject', map_name='dluma_api_lab')
+
+        assert not awards()
+        frame(UPDATE_PAUSED, 0.25)
+        frame(UPDATE_PAUSED, 0.25)
+        assert not awards()
+        # The first running frame after a pause does not contribute game time.
+        frame(UPDATE_RUNNING, 0.25)
+        frame(UPDATE_RUNNING, 0.1)
+        frame(UPDATE_RUNNING, 0.1)
+        assert not awards()
+        frame(UPDATE_RUNNING, 0.05)
+        assert len(awards()) == 1, '\n'.join(text for _, text in harness.logs)
+        assert dispatch_route(state, 'WardEquipmentGranted') == 1
+        training = [text for _, text in harness.logs if 'ward-equipment-granted map=' in text]
+        assert len(training) == 1 and 'level=3 xp=25 points=1 spark=1 ward=1 gate=2' in training[0]
+        assert harness.dispatch(state, EVENT_KEY, name='34', state_value=1,
+                                project='SampleProject', map_name='dluma_api_lab') == 1
+        assert dispatch_route(state, 'WardGranted') == 1
+        assert dispatch_route(state, 'WardEquipmentGranted') == 1
+        assert dispatch_route(state, 'MagicReveal') == 1
+        frame(UPDATE_RUNNING, 0.25)
+        assert len(awards()) == 1
+        assert sum(phase == 'WardGranted' for _, _, phase in harness.quest_mutate_calls) == 1
+        assert sum('ward-equipment-granted map=' in text for _, text in harness.logs) == 1
+        assert any('session1-reveal' in text and 'level=3 xp=25 points=1 spark=1 ward=1 gate=2' in text
+                   for _, text in harness.logs)
+    finally:
+        harness.close()
+
+
 def test_fifty_timer_callbacks_with_host_work_do_not_false_fail_budget():
     harness = Harness(manual_clock=True, host_sleep_s=0.002)
     source = declaration(
@@ -2659,6 +2981,92 @@ assert(type(timer) == "number" and timer_err == nil)
         assert harness.storage["timer_count"] == (2, b"50")
         assert harness.debug_lines == []
         assert sum(text.startswith("timer-") for _, text in harness.logs) == 50
+    finally:
+        harness.close()
+
+
+def test_lazy_feature_namespaces_remain_discoverable_readonly_and_sandboxed():
+    harness = Harness()
+    source = declaration('''
+assert(load == nil and loadfile == nil and loadstring == nil and dofile == nil)
+assert(type(require) == "function" and package == nil and debug == nil)
+assert(getmetatable == nil and setmetatable == nil and rawget == nil and rawset == nil)
+local functions = {
+  {dluma.std, "new_skill_registry"},
+  {dluma.std, "new_project_rank_registry"},
+  {dluma.xui, "new_project_rank_menu"},
+  {dluma.std, "new_secondary_slot_controller"},
+  {dluma.std, "new_project_retry_controller"},
+}
+for _, entry in ipairs(functions) do
+  local namespace, name = entry[1], entry[2]
+  local first = namespace[name]
+  assert(type(first) == "function" and namespace[name] == first)
+  local ok = pcall(function() namespace[name] = function() end end)
+  assert(not ok and namespace[name] == first)
+end
+local ok = pcall(function() dluma.std = {} end)
+assert(not ok and type(dluma.std.new_project_rank_registry) == "function")
+ok = pcall(function() dluma.xui = {} end)
+assert(not ok and type(dluma.xui.new_project_rank_menu) == "function")
+local new_skills, new_ranks = dluma.std.new_skill_registry, dluma.std.new_project_rank_registry
+local skills, ranks = assert(new_skills()), assert(new_ranks())
+local menu = assert(dluma.xui.new_project_rank_menu(ranks))
+assert(#assert(menu.cards()) == 0)
+local slot = assert(dluma.std.new_secondary_slot_controller({
+  read_secondary_slot = function() return {session="fixture", revision=1} end,
+  apply_secondary_slot = function() error("unexpected slot mutation") end,
+}, 4))
+assert(slot.snapshot().session == "fixture" and slot.close())
+assert(menu.close() and ranks.close() and skills.close())
+assert(dluma.std.new_skill_registry == new_skills and dluma.std.new_project_rank_registry == new_ranks)
+''')
+    try:
+        state, loaded = harness.create(source, instructions=2_000_000)
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.status(state).disabled == 0
+    finally:
+        harness.close()
+
+
+def test_owned_secondary_inventory_in_embedded_helper_map_lifecycle():
+    # This exercises the helper's sandbox and real map callbacks using an
+    # author-owned inventory. It does not call Player's native inventory.
+    harness = Harness()
+    source = declaration('''
+local inventory, owner, original
+mod:on_map_load(function(ctx)
+  inventory = assert(dluma.std.new_owned_secondary_inventory(ctx.map))
+  original = assert(inventory.give("fixture:knife", 2, "custom-data"))
+  assert(inventory.equip(4, original))
+  owner = assert(inventory.new_owner())
+  local slot = assert(owner.controller(4))
+  assert(slot.claim("fixture:wand", {use_policy="unlimited"}))
+  local before = inventory.snapshot()
+  local moved, issue = inventory.unequip(4)
+  assert(moved == nil and issue.code == "secondary_slot_reserved")
+  assert(inventory.snapshot().revision == before.revision)
+  local first, second = assert(inventory.use(4)), assert(inventory.use(4))
+  assert(not first.consumed and not second.consumed and first.instance_id == second.instance_id)
+  dluma.log("info", "owned slot claimed")
+end)
+mod:on_map_unload(function()
+  assert(owner.close())
+  local restored = inventory.snapshot().slots[4]
+  assert(restored.instance_id == original and restored.quantity == 2 and restored.payload == "custom-data")
+  assert(owner.close())
+  dluma.log("info", "owned slot restored")
+end)
+''')
+    try:
+        state, loaded = harness.create(source, instructions=2_000_000, wall_ms=500)
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.dispatch(state, EVENT_MAP_LOAD, map_name="lab") == 1, harness.logs
+        assert harness.dispatch(state, EVENT_MAP_UNLOAD, map_name="lab") == 1, harness.logs
+        assert [text for _, text in harness.logs if text.startswith("owned slot")] == [
+            "owned slot claimed", "owned slot restored"
+        ]
+        assert harness.status(state).disabled == 0
     finally:
         harness.close()
 

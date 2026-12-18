@@ -4,16 +4,70 @@
   <XuiScene>
     <Properties><Id>ApiLabXPPreview</Id><Width>1280</Width><Height>720</Height></Properties>
     <AdvGroup>
-      <Properties><Id>ApiLabXP</Id><Width>162</Width><Height>16</Height><Position>559,660,0</Position><Show>false</Show></Properties>
-      <IUIAARectangle><Properties><Id>Track</Id><Width>162</Width><Height>16</Height><Position>0,0,0</Position><ImagePath>white</ImagePath><Color>0xe6181025</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
-      <IUIAARectangle><Properties><Id>Fill01</Id><Width>17</Width><Height>10</Height><Position>3,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
-      <IUIAARectangle><Properties><Id>Fill02</Id><Width>17</Width><Height>10</Height><Position>23,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
-      <IUIAARectangle><Properties><Id>Fill03</Id><Width>17</Width><Height>10</Height><Position>43,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
-      <IUIAARectangle><Properties><Id>Fill04</Id><Width>17</Width><Height>10</Height><Position>63,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
-      <IUIAARectangle><Properties><Id>Fill05</Id><Width>17</Width><Height>10</Height><Position>83,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
-      <IUIAARectangle><Properties><Id>Fill06</Id><Width>17</Width><Height>10</Height><Position>103,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
-      <IUIAARectangle><Properties><Id>Fill07</Id><Width>17</Width><Height>10</Height><Position>123,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
-      <IUIAARectangle><Properties><Id>Fill08</Id><Width>17</Width><Height>10</Height><Position>143,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
+      <Properties><Id>ApiLabXP</Id><Width>184</Width><Height>16</Height><Position>537,660,0</Position><Show>false</Show></Properties>
+      <AdvGroup>
+        <Properties><Id>MagicSpark</Id><Width>16</Width><Height>16</Height><Position>0,0,0</Position><Show>false</Show></Properties>
+        <IUIAARectangle><Properties><Id>Background</Id><Width>16</Width><Height>16</Height><Position>0,0,0</Position><ImagePath>white</ImagePath><Color>0xff34214c</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        <IUIAARectangle><Properties><Id>Vertical</Id><Width>4</Width><Height>12</Height><Position>6,2,0</Position><ImagePath>white</ImagePath><Color>0xffe8c9ff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        <IUIAARectangle><Properties><Id>Horizontal</Id><Width>12</Width><Height>4</Height><Position>2,6,0</Position><ImagePath>white</ImagePath><Color>0xffe8c9ff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+      </AdvGroup>
+      <IUIAARectangle><Properties><Id>Track</Id><Width>162</Width><Height>16</Height><Position>22,0,0</Position><ImagePath>white</ImagePath><Color>0xe6181025</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+      <IUIAARectangle><Properties><Id>Fill01</Id><Width>17</Width><Height>10</Height><Position>25,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
+      <IUIAARectangle><Properties><Id>Fill02</Id><Width>17</Width><Height>10</Height><Position>45,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
+      <IUIAARectangle><Properties><Id>Fill03</Id><Width>17</Width><Height>10</Height><Position>65,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
+      <IUIAARectangle><Properties><Id>Fill04</Id><Width>17</Width><Height>10</Height><Position>85,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
+      <IUIAARectangle><Properties><Id>Fill05</Id><Width>17</Width><Height>10</Height><Position>105,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
+      <IUIAARectangle><Properties><Id>Fill06</Id><Width>17</Width><Height>10</Height><Position>125,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
+      <IUIAARectangle><Properties><Id>Fill07</Id><Width>17</Width><Height>10</Height><Position>145,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
+      <IUIAARectangle><Properties><Id>Fill08</Id><Width>17</Width><Height>10</Height><Position>165,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor><Opacity>1</Opacity></Properties></IUIAARectangle>
+    </AdvGroup>
+    <AdvGroup>
+      <Properties><Id>ApiLabMagicOverlay</Id><Width>430</Width><Height>264</Height><Position>40,190,0</Position><Show>false</Show></Properties>
+      <IUIAARectangle><Properties><Id>Background</Id><Width>430</Width><Height>264</Height><Position>0,0,0</Position><ImagePath>white</ImagePath><Color>0xf0181025</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+      <MyText><Properties><Id>Title</Id><Width>350</Width><Height>36</Height><Position>18,13,0</Position><Text>Magic Rank</Text><Font>HUDNormalOutline</Font><TextColor>0xfff4e9ff</TextColor></Properties></MyText>
+      <AdvGroup>
+        <Properties><Id>XP</Id><Width>250</Width><Height>16</Height><Position>18,55,0</Position></Properties>
+        <IUIAARectangle><Properties><Id>Track</Id><Width>250</Width><Height>16</Height><Position>0,0,0</Position><ImagePath>white</ImagePath><Color>0xff34214c</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        <IUIAARectangle><Properties><Id>Fill01</Id><Width>27</Width><Height>10</Height><Position>3,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        <IUIAARectangle><Properties><Id>Fill02</Id><Width>27</Width><Height>10</Height><Position>34,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        <IUIAARectangle><Properties><Id>Fill03</Id><Width>27</Width><Height>10</Height><Position>65,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        <IUIAARectangle><Properties><Id>Fill04</Id><Width>27</Width><Height>10</Height><Position>96,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        <IUIAARectangle><Properties><Id>Fill05</Id><Width>27</Width><Height>10</Height><Position>127,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        <IUIAARectangle><Properties><Id>Fill06</Id><Width>27</Width><Height>10</Height><Position>158,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        <IUIAARectangle><Properties><Id>Fill07</Id><Width>27</Width><Height>10</Height><Position>189,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        <IUIAARectangle><Properties><Id>Fill08</Id><Width>27</Width><Height>10</Height><Position>220,3,0</Position><ImagePath>white</ImagePath><Color>0xffc89aff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+      </AdvGroup>
+      <AdvGroup>
+        <Properties><Id>Spark</Id><Width>394</Width><Height>40</Height><Position>18,85,0</Position></Properties>
+        <AdvGroup>
+          <Properties><Id>Icon</Id><Width>32</Width><Height>32</Height><Position>0,2,0</Position></Properties>
+          <IUIAARectangle><Properties><Id>Background</Id><Width>32</Width><Height>32</Height><Position>0,0,0</Position><ImagePath>white</ImagePath><Color>0xff563775</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+          <IUIAARectangle><Properties><Id>Vertical</Id><Width>6</Width><Height>24</Height><Position>13,4,0</Position><ImagePath>white</ImagePath><Color>0xfff4e9ff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+          <IUIAARectangle><Properties><Id>Horizontal</Id><Width>24</Width><Height>6</Height><Position>4,13,0</Position><ImagePath>white</ImagePath><Color>0xfff4e9ff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        </AdvGroup>
+        <MyText><Properties><Id>Label</Id><Width>115</Width><Height>34</Height><Position>44,3,0</Position><Text>Spark</Text><Font>HUDNormalOutline</Font><TextColor>0xfff4e9ff</TextColor></Properties></MyText>
+        <MyText><Properties><Id>Active</Id><Width>200</Width><Height>34</Height><Position>170,3,0</Position><Show>false</Show><Text>Active</Text><Font>HUDNormalOutline</Font><TextColor>0xffd2b5f2</TextColor></Properties></MyText>
+        <MyText><Properties><Id>Disabled</Id><Width>200</Width><Height>34</Height><Position>170,3,0</Position><Show>false</Show><Text>Disabled</Text><Font>HUDNormalOutline</Font><TextColor>0xffd2b5f2</TextColor></Properties></MyText>
+      </AdvGroup>
+      <AdvGroup>
+        <Properties><Id>Ward</Id><Width>394</Width><Height>40</Height><Position>18,131,0</Position></Properties>
+        <AdvGroup>
+          <Properties><Id>Icon</Id><Width>32</Width><Height>32</Height><Position>0,2,0</Position></Properties>
+          <IUIAARectangle><Properties><Id>Background</Id><Width>32</Width><Height>32</Height><Position>0,0,0</Position><ImagePath>white</ImagePath><Color>0xff563775</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+          <IUIAARectangle><Properties><Id>ShieldTop</Id><Width>20</Width><Height>5</Height><Position>6,7,0</Position><ImagePath>white</ImagePath><Color>0xfff4e9ff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+          <IUIAARectangle><Properties><Id>ShieldBody</Id><Width>14</Width><Height>14</Height><Position>9,12,0</Position><ImagePath>white</ImagePath><Color>0xfff4e9ff</Color><UseVertexColor>true</UseVertexColor></Properties></IUIAARectangle>
+        </AdvGroup>
+        <MyText><Properties><Id>Label</Id><Width>115</Width><Height>34</Height><Position>44,3,0</Position><Text>Ward</Text><Font>HUDNormalOutline</Font><TextColor>0xfff4e9ff</TextColor></Properties></MyText>
+        <MyText><Properties><Id>Locked</Id><Width>200</Width><Height>34</Height><Position>170,3,0</Position><Show>false</Show><Text>Locked</Text><Font>HUDNormalOutline</Font><TextColor>0xffd2b5f2</TextColor></Properties></MyText>
+        <MyText><Properties><Id>Available</Id><Width>200</Width><Height>34</Height><Position>170,3,0</Position><Show>false</Show><Text>Available</Text><Font>HUDNormalOutline</Font><TextColor>0xffd2b5f2</TextColor></Properties></MyText>
+        <MyText><Properties><Id>Learned</Id><Width>200</Width><Height>34</Height><Position>170,3,0</Position><Show>false</Show><Text>Learned</Text><Font>HUDNormalOutline</Font><TextColor>0xffd2b5f2</TextColor></Properties></MyText>
+      </AdvGroup>
+      <AdvGroup>
+        <Properties><Id>Points</Id><Width>394</Width><Height>34</Height><Position>18,180,0</Position></Properties>
+        <MyText><Properties><Id>Zero</Id><Width>300</Width><Height>30</Height><Position>0,0,0</Position><Show>false</Show><Text>Points: 0</Text><Font>HUDNormalOutline</Font><TextColor>0xfff4e9ff</TextColor></Properties></MyText>
+        <MyText><Properties><Id>One</Id><Width>300</Width><Height>30</Height><Position>0,0,0</Position><Show>false</Show><Text>Points: 1</Text><Font>HUDNormalOutline</Font><TextColor>0xfff4e9ff</TextColor></Properties></MyText>
+      </AdvGroup>
+      <MyText><Properties><Id>Instructions</Id><Width>394</Width><Height>42</Height><Position>18,219,0</Position><Text>F11 Close    Page Down Learn Ward</Text><Font>HUDNormalOutline</Font><TextColor>0xffd2b5f2</TextColor><MultiLine>true</MultiLine></Properties></MyText>
     </AdvGroup>
   </XuiScene>
 </XuiCanvas>
