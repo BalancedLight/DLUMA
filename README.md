@@ -2,7 +2,7 @@
 
 DLUMA is a mod loader and creator toolkit for Dying Light Player and Developer Tools on Windows. It adds a Mods menu, shared mod configuration, and a common API for Lua, C#, C, and C++ mods.
 
-Version **0.6.0pre** is a prerelease. Bugs, crashes, and unfinished features are expected. Dying Light and other installed mods can also affect your experience.
+Version **0.7.0pre** is a prerelease. Bugs, crashes, and unfinished features are expected. Dying Light and other installed mods can also affect your experience.
 
 ## Playing with DLUMA
 

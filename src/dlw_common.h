@@ -8,7 +8,7 @@
 #include "dlw_orderly_close_core.h"
 
 /* Loader filenames and existing version APIs use the numeric version. */
-#define DLUMA_VERSION "0.6.0"
+#define DLUMA_VERSION "0.7.0"
 #define DLUMA_DISPLAY_VERSION DLUMA_VERSION "pre"
 #define DLUMA_MAX_WPATH 1024
 #define DLUMA_WORKSHOP_PREVIEW_DDS_GENERATION 4U
