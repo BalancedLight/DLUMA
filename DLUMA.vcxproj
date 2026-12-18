@@ -338,6 +338,7 @@
     <ClCompile Include="src\dlw_frontend_error.c" />
     <ClCompile Include="src\dlw_frontend_error_core.c" />
     <ClCompile Include="src\dlw_orderly_close_core.c" />
+    <ClCompile Include="src\core\dlw_ui_text_format.c" />
     <ClCompile Include="src\dlw_ui.c" />
     <ClCompile Include="src\dlw_pause_xui_preload.cpp">
       <CompileAs>CompileAsCpp</CompileAs><ExceptionHandling>false</ExceptionHandling>
@@ -1179,6 +1180,7 @@
     <ClInclude Include="src\dlw_process_lifetime_sources.h" />
     <ClInclude Include="src\dlw_native_companion_source_owner.h" />
     <ClInclude Include="src\dlw_sha256_internal.h" />
+    <ClInclude Include="src\core\dlw_ui_text_format.h" />
     <ClInclude Include="src\dlw_ui_redirect_core.h" />
     <ClInclude Include="src\dlw_lua54_api.h" />
     <None Include="src\dlw_lua54_combat.inc" />
@@ -1328,6 +1330,7 @@
     <Import Project="$(VCTargetsPath)\BuildCustomizations\masm.targets" />
   </ImportGroup>
   <PropertyGroup>
+    <DlumaDirectoryCheck>python &quot;$(MSBuildProjectDirectory)\tools\prepare_build_directories.py&quot; --project-dir &quot;$(MSBuildProjectDirectory)&quot; --configuration &quot;$(Configuration)&quot; --int-dir &quot;$(IntDir)\.&quot; --out-dir &quot;$(OutDir)\.&quot; --package-dir &quot;$(DlumaPackageDir)\.&quot; --quest-graph-dir &quot;$(DlumaQuestGraphOutputDir)\.&quot; --editor-wiki-dir &quot;$(DlumaEditorWikiOutputDir)\.&quot; --editor-git-dir &quot;$(DlumaEditorGitOutputDir)\.&quot; --editor-theme-dir &quot;$(DlumaEditorThemeOutputDir)\.&quot;</DlumaDirectoryCheck>
     <DlumaBuildProvenanceArchiveArgument Condition="'$(DLUMAAllowSourceArchiveProvenance)' == 'true' or !Exists('$(ProjectDir).git')">--allow-source-archive</DlumaBuildProvenanceArchiveArgument>
   </PropertyGroup>
   <Target Name="GenerateDlumaBuildProvenance">
@@ -1338,8 +1341,20 @@
           BeforeTargets="PrepareForBuild"
           DependsOnTargets="GenerateDlumaBuildProvenance"
           Condition="'$(DesignTimeBuild)' != 'true'">
-    <RemoveDir Directories="$(IntDir);$(OutDir);$(DlumaPackageDir)" />
-    <MakeDir Directories="$(IntDir);$(OutDir);$(DlumaPackageDir)" />
+    <Exec Command="$(DlumaDirectoryCheck) --mode validate" />
+    <MakeDir Directories="$(IntDir);$(OutDir)" />
+  </Target>
+  <Target Name="CleanDlumaNativeDirectories"
+          BeforeTargets="_PrepareForClean;BeforeClean;BeforeCppClean"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="$(DlumaDirectoryCheck) --mode clean-native" />
+    <!-- The VC toolset also sweeps intermediate folders by extension.
+         Only let it clean tracked files when using custom directories. -->
+    <ItemGroup Condition="'$(IntDir)' != '$(MSBuildProjectDirectory)\build\obj\msvc\$(Configuration)\' or '$(OutDir)' != '$(MSBuildProjectDirectory)\bin\x64\$(Configuration)\'">
+      <CoreCppClean>
+        <DoDelete>false</DoDelete>
+      </CoreCppClean>
+    </ItemGroup>
   </Target>
   <Target Name="VerifyDlumaObjectManifest"
           BeforeTargets="Link"
@@ -1369,23 +1384,17 @@
   <Target Name="PackageWorkshop"
            AfterTargets="Build"
            Condition="'$(DesignTimeBuild)' != 'true' and '$(DlumaSkipPackage)' != 'true'">
-    <RemoveDir Directories="$(DlumaPackageDir)" />
-    <MakeDir Directories="$(DlumaPackageDir)" />
+    <Exec Command="$(DlumaDirectoryCheck) --mode reset-staging" />
     <Exec Command="call &quot;$(ProjectDir)tools\build_lua54_helper_msvc.bat&quot; $(Configuration) &quot;$(OutDir).&quot;" />
     <Exec Command="call &quot;$(ProjectDir)tools\build_discord_presence_helper_msvc.bat&quot; $(Configuration) &quot;$(OutDir).&quot;" />
-    <RemoveDir Directories="$(DlumaEditorThemeOutputDir)" />
-    <MakeDir Directories="$(DlumaEditorThemeOutputDir)" />
     <Exec Command="call &quot;$(ProjectDir)tools\build_editor_theme_helper_msvc.bat&quot; $(Configuration) &quot;$(DlumaEditorThemeOutputDir).&quot;" />
     <Exec Command="dotnet build &quot;$(ProjectDir)tools\editor-theme\Dluma.EditorTheme.Framework\Dluma.EditorTheme.Framework.csproj&quot; -c $(Configuration) --nologo -p:Platform=&quot;Any CPU&quot; -o &quot;$(DlumaEditorThemeOutputDir).&quot;" />
     <Copy SourceFiles="$(ProjectDir)assets\editor-splash\startup.gif" DestinationFolder="$(DlumaEditorThemeOutputDir)" />
     <Exec Command="dotnet build &quot;$(ProjectDir)sdk\dotnet\Dluma.Managed.slnx&quot; -c $(Configuration) --nologo -p:Platform=&quot;Any CPU&quot;" />
-    <RemoveDir Directories="$(DlumaQuestGraphOutputDir)" />
     <Exec Command="dotnet restore &quot;$(ProjectDir)workbench\Dluma.QuestGraph\Dluma.QuestGraph.csproj&quot; --locked-mode --nologo" />
     <Exec Command="dotnet publish &quot;$(ProjectDir)workbench\Dluma.QuestGraph\Dluma.QuestGraph.csproj&quot; -c $(Configuration) --no-restore --nologo -o &quot;$(DlumaQuestGraphOutputDir).&quot;" />
-    <RemoveDir Directories="$(DlumaEditorWikiOutputDir)" />
     <Exec Command="dotnet restore &quot;$(ProjectDir)workbench\Dluma.EditorWiki\Dluma.EditorWiki.csproj&quot; --locked-mode --nologo" />
     <Exec Command="dotnet publish &quot;$(ProjectDir)workbench\Dluma.EditorWiki\Dluma.EditorWiki.csproj&quot; -c $(Configuration) --no-restore --nologo -o &quot;$(DlumaEditorWikiOutputDir).&quot;" />
-    <RemoveDir Directories="$(DlumaEditorGitOutputDir)" />
     <Exec Command="dotnet restore &quot;$(ProjectDir)workbench\Dluma.EditorGit\Dluma.EditorGit.csproj&quot; --locked-mode --nologo" />
     <Exec Command="dotnet publish &quot;$(ProjectDir)workbench\Dluma.EditorGit\Dluma.EditorGit.csproj&quot; -c $(Configuration) --no-restore --nologo -o &quot;$(DlumaEditorGitOutputDir).&quot;" />
     <Exec Command="call &quot;$(ProjectDir)tools\build_nightly_launcher.bat&quot; $(Configuration) &quot;$(OutDir)nightly-helper&quot;" />
@@ -1398,7 +1407,7 @@
           DestinationFolder="$(DlumaPackageDir)" />
     <Exec Command="&quot;$(SystemRoot)\System32\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)tools\build_content_pack.ps1&quot; -OutputPath &quot;$(DlumaContentPackPath)&quot;" />
     <Exec Command="python &quot;$(ProjectDir)tools\build_managed_runtime.py&quot; --output-dir &quot;$(DlumaPackageDir).&quot; --managed-output &quot;$(DlumaManagedOutputDir).&quot; --quest-graph-output &quot;$(DlumaQuestGraphOutputDir).&quot; --editor-wiki-output &quot;$(DlumaEditorWikiOutputDir).&quot; --editor-git-output &quot;$(DlumaEditorGitOutputDir).&quot; --require-editor-wiki --require-editor-git --editor-theme-output &quot;$(DlumaEditorThemeOutputDir).&quot; --catalog-hash &quot;$(ProjectDir)api\generated\dluma_api_catalog.sha256&quot; --loader-symbol-manifest &quot;$(DlumaLoaderAddressManifestPath)&quot; --player-splash &quot;$(ProjectDir)assets\splash\splash_player.png&quot;" />
-    <Exec Command="python &quot;$(ProjectDir)tools\verify_package_manifest.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --mod-name &quot;$(TargetFileName)&quot; --require-editor-wiki --require-editor-git --require-editor-splash --require-player-splash" />
+    <Exec Command="python &quot;$(ProjectDir)tools\verify_package_manifest.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --mod-name &quot;$(TargetFileName)&quot; --require-complete" />
     <Exec Condition="'$(Configuration)' == 'Release'" Command="python &quot;$(ProjectDir)tools\prepare_release.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --output-dir &quot;$(ProjectDir)release&quot; --refresh-workshop" />
     <Message Importance="high"
              Text="Built clean $(Configuration) package at $(DlumaPackageDir). Any enabled local deployment runs only after package and PE verification." />
@@ -1427,7 +1436,7 @@
            Text="Local deployment requires Configuration=Debug or Release and Platform=x64." />
     <Error Condition="'$(DlumaSkipPackage)' == 'true'"
            Text="Local deployment cannot run when DlumaSkipPackage=true." />
-    <Exec Command="python &quot;$(ProjectDir)tools\verify_package_manifest.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --mod-name &quot;$(TargetFileName)&quot; --require-editor-wiki --require-editor-git --require-editor-splash --require-player-splash" />
+    <Exec Command="python &quot;$(ProjectDir)tools\verify_package_manifest.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --mod-name &quot;$(TargetFileName)&quot; --require-complete" />
     <Exec Command="python &quot;$(ProjectDir)tools\verify_pe.py&quot; &quot;$(DlumaPackageDir)$(TargetFileName)&quot;" />
     <Exec Command="python &quot;$(ProjectDir)tools\deploy_local_package.py&quot; --package-dir &quot;$(DlumaPackageDir).&quot; --subscribed-dir &quot;$(DlumaSubscribedWorkshopModsDir).&quot; --devtools-dir &quot;$(DlumaDevToolsWorkshopModsDir).&quot; --built-mod &quot;$(TargetPath)&quot; --built-pak &quot;$(DlumaContentPackPath)&quot; --mod-name &quot;$(TargetFileName)&quot;"
           StandardOutputImportance="High" />

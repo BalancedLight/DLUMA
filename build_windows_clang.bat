@@ -18,7 +18,7 @@ where python.exe >nul 2>nul || (echo ERROR: python.exe is required to generate b
 if not defined LIB (echo ERROR: Run this from a Visual Studio x64 Native Tools command prompt so the Windows SDK security libraries are available.& exit /b 1)
 
 set "DLUMA_CLANG_OBJ_DIR=build\obj\clang-batch\%DLUMA_CLANG_CONFIG%"
-set "DLUMA_CLANG_OUTPUT_DIR=bin\x64\%DLUMA_CLANG_CONFIG%"
+set "DLUMA_CLANG_OUTPUT_DIR=bin\clang\x64\%DLUMA_CLANG_CONFIG%"
 set "DLUMA_CLANG_CFLAGS=/MT /O2 /U_DEBUG"
 set "DLUMA_CLANG_LINKFLAGS=/opt:ref /opt:icf"
 set "DLUMA_CLANG_RUNTIME_LIB=libcmt.lib"

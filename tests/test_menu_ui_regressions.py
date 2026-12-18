@@ -17,6 +17,16 @@ def block(source: str, start: str, end: str) -> str:
     return source[begin:finish]
 
 
+def workshop_show_body(source: str) -> str:
+    return block(source, "static void dluma_ui_workshop_show_body(",
+                 "static void dluma_ui_workshop_post_body(")
+
+
+def workshop_post_body(source: str) -> str:
+    return block(source, "static void dluma_ui_workshop_post_body(",
+                 "static void __fastcall dluma_ui_workshop_show_hook(")
+
+
 def test_wrapper_keeps_validated_original_in_one_translation_unit():
     source = PATCHED_UI.read_text(encoding="utf-8")
     assert '#include "dlw_ui.c"' in source
@@ -31,20 +41,10 @@ def test_workshop_uses_six_rows_and_rebuilds_once_at_final_capacity():
     assert "DLUMA_UI_FIX_WORKSHOP_VISIBLE_ROWS 6" in source
     assert "DLUMA_UI_FIX_CAPACITY_SETTLE_MS" not in source
     assert "g_dluma_ui_fix_workshop_settle" not in source
-    show = block(
-        source,
-        "static void __fastcall dluma_ui_workshop_show_hook(",
-        "static void __fastcall dluma_ui_workshop_post_hook(",
-    )
+    show = workshop_show_body(source)
     assert show.count("dluma_ui_fix_refresh_workshop_after_capacity(screen, 0);") == 1
     assert "removes the previous need to press Refresh" in show
-    post_begin = source.rindex(
-        "static void __fastcall dluma_ui_workshop_post_hook("
-    )
-    post_end = source.index(
-        "static VOID CALLBACK dluma_ui_fix_timer_proc(", post_begin
-    )
-    post = source[post_begin:post_end]
+    post = workshop_post_body(source)
     assert "dluma_ui_fix_refresh_workshop_after_capacity" not in post
     workshop = WORKSHOP_XUI.read_text(encoding="utf-8")
     list_block = workshop[workshop.index("<Id>L_Maps</Id>") :]
@@ -140,11 +140,7 @@ def test_native_mod_rows_are_rebound_without_overwriting_options():
     assert rebind.count("mapping->item = 0;") == 2
     assert "dluma_ui_set_element_html_text_association" not in rebind
     assert "dluma_ui_set_element_text_association" not in rebind
-    post = block(
-        source,
-        "static void __fastcall dluma_ui_workshop_post_hook(",
-        "static VOID CALLBACK dluma_ui_fix_timer_proc(",
-    )
+    post = workshop_post_body(source)
     post_after_base = post[post.index("dluma_ui_workshop_post_hook_base(screen);") :]
     mods = post_after_base[
         post_after_base.index("else if (dluma_ui_is_mods_registry_screen(screen)") :
@@ -222,7 +218,7 @@ def test_successful_native_events_do_not_publish_registry_revisions():
     source = NATIVE_MODS.read_text(encoding="utf-8")
     dispatch = block(
         source,
-        "static void dluma_native_dispatch_queued_event(\n",
+        "static int dluma_native_dispatch_queued_event(\n",
         "static void dluma_native_api_event_sink(\n",
     )
     commit = dispatch[dispatch.index("if (callback_ok) {") :]
@@ -256,11 +252,7 @@ def test_keyboard_and_controller_divider_replay_skips_disabled_headers():
     assert next_row(5, 1) is None  # last selectable row remains bounded
 
     source = PATCHED_UI.read_text(encoding="utf-8")
-    post = block(
-        source,
-        "static void __fastcall dluma_ui_workshop_post_hook(",
-        "static VOID CALLBACK dluma_ui_fix_timer_proc(",
-    )
+    post = workshop_post_body(source)
     post_after_base = post[post.index("dluma_ui_workshop_post_hook_base(screen);") :]
     mods = post_after_base[
         post_after_base.index("else if (dluma_ui_is_mods_registry_screen(screen)") :
@@ -289,7 +281,7 @@ def test_workshop_reentry_resets_selection_focus_viewport_and_preview_to_top():
     refresh = block(
         source,
         "static void dluma_ui_fix_refresh_workshop_after_capacity(",
-        "static void __fastcall dluma_ui_workshop_show_hook(",
+        "static void dluma_ui_workshop_show_body(",
     )
     assert "if (!preserve_selection)" in refresh
     assert "dluma_ui_fix_reset_workshop_to_top(screen);" in refresh
@@ -300,20 +292,12 @@ def test_workshop_reentry_resets_selection_focus_viewport_and_preview_to_top():
 
 def test_logs_rows_are_not_touched_before_deferred_population():
     source = PATCHED_UI.read_text(encoding="utf-8")
-    show = block(
-        source,
-        "static void dluma_ui_workshop_show_body(",
-        "static void dluma_ui_workshop_post_body(",
-    )
+    show = workshop_show_body(source)
     logs_show = show[show.index("else if (dluma_ui_is_logs_screen(screen))") :]
     assert "dluma_ui_fix_present_logs_messages(screen);" not in logs_show
     assert "g_dluma_ui_fix_logs_messages_ready = 0;" in logs_show
 
-    post = block(
-        source,
-        "static void dluma_ui_workshop_post_body(",
-        "static void __fastcall dluma_ui_workshop_show_hook(",
-    )
+    post = workshop_post_body(source)
     base_call = post.index("dluma_ui_workshop_post_hook_base(screen);")
     sync_call = post.index("dluma_ui_fix_sync_logs_navigation(1);")
     present_call = post.index("dluma_ui_fix_present_logs_messages(screen);")
@@ -330,7 +314,7 @@ def test_hook_install_and_teardown_remain_exact_and_reversible():
     )
     restore = block(
         source,
-        "static void dluma_ui_fix_restore_lifecycle_hooks(void)\n{",
+        "static void dluma_ui_fix_restore_lifecycle_hooks(",
         "static void dluma_ui_fix_set_capacity(",
     )
     assert "g_dluma_workshop_post_vtable_slot" in install
@@ -340,13 +324,21 @@ def test_hook_install_and_teardown_remain_exact_and_reversible():
     assert "dluma_ui_workshop_post_hook_base" in restore
     assert "dluma_ui_workshop_show_hook_base" in restore
     stop = source[source.index("void dluma_ui_stop(void)") :]
-    assert stop.index("KillTimer(") < stop.index("dluma_ui_stop_base();")
+    assert stop.index("dluma_ui_stop_base();") < stop.index("if (!dluma_ui_stop_succeeded())")
+    # The base stop restores wrappers during quiescence, after closing
+    # callback admission and before waiting for callbacks to drain.
     assert "#define DLUMA_UI_RESTORE_WORKSHOP_WRAPPERS() dluma_ui_fix_restore_lifecycle_hooks()" in source
     base = ORIGINAL_UI.read_text(encoding="utf-8")
-    teardown = base[base.index("static void dluma_ui_restore_registry_hooks_now(void)\n{") :]
-    assert teardown.index("dluma_restart_admission_close(") < teardown.index(
-        "DLUMA_UI_RESTORE_WORKSHOP_WRAPPERS();"
-    ) < teardown.index("dluma_ui_loading_restore_hooks_now();")
+    base_stop = base[base.index("void dluma_ui_stop(void)") :]
+    assert base_stop.index("dluma_ui_quiesce();") < base_stop.index("drain_started = GetTickCount64();")
+    quiesce = block(base, "static void dluma_ui_quiesce_impl(", "void dluma_ui_quiesce(void)")
+    assert quiesce.index("&g_dluma_registry_hooks_stopping, 1") < quiesce.index(
+        "dluma_ui_restore_registry_hooks_now();"
+    )
+    detach = base[base.index("static void dluma_ui_restore_registry_hooks_now(void)") :]
+    assert detach.index("DLUMA_UI_RESTORE_WORKSHOP_WRAPPERS();") < detach.index(
+        "dluma_ui_restore_workshop_slot("
+    )
 
 
 def test_original_source_remains_unmodified_reference_implementation():

@@ -153,7 +153,7 @@ def test_details_has_one_logical_row_and_focusable_exact_source_rows() -> None:
     select = block(
         ui,
         "static int dluma_ui_mod_details_select_source(",
-        "static int dluma_ui_mod_details_append_bytes(",
+        "static void dluma_ui_mod_details_wrap_text(",
     )
     assert "source->source_identity" in picker
     assert "dluma_ui_mod_details_add_label_row" in add_source_row

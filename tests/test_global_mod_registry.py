@@ -389,12 +389,13 @@ def test_20b_details_panel_contains_wide_values_and_wraps_unbroken_utf8():
     assert "&amp;DLUMA_ModDetails_ViewScroll&amp;" in DETAILS_XUI
     formatting = c_block(
         UI,
-        "static int dluma_ui_mod_details_append_bytes(",
+        "static void dluma_ui_mod_details_wrap_text(",
         "static void dluma_ui_mod_details_update_for_row(",
     )
     assert "DLUMA_UI_MOD_DETAILS_HINT_COLUMNS" in formatting
-    assert "(continuation & 0xC0U) != 0x80U" in formatting
-    assert "(index % 32U) == 0U" in formatting
+    assert "dluma_ui_wrap_text_columns(" in formatting
+    assert "dluma_ui_mod_details_append_hash(" in formatting
+    assert "dluma_ui_format_fingerprint_pair(" in formatting
     assert "DLUMA_MOD_DETAILS_VALUE_PATH" in formatting
     assert "DLUMA_MOD_DETAILS_VALUE_SHA256" in formatting
     assert "DLUMA_MOD_DETAILS_VALUE_FINGERPRINT_PAIR" in formatting

@@ -18,6 +18,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--package-dir", required=True, type=Path)
     parser.add_argument("--mod-name", required=True)
+    parser.add_argument("--require-complete", action="store_true", help="require all components of a complete release package")
     parser.add_argument("--require-editor-wiki", action="store_true")
     parser.add_argument("--require-editor-git", action="store_true")
     parser.add_argument("--require-editor-splash", action="store_true")
@@ -79,17 +80,17 @@ def main() -> int:
             package_dir,
             expected_catalog_hash=read_catalog_hash(args.catalog_hash),
             expected_runtime_version=RUNTIME_VERSION,
-            require_editor_wiki=args.require_editor_wiki,
-            require_editor_git=args.require_editor_git,
+            require_editor_wiki=args.require_complete or args.require_editor_wiki,
+            require_editor_git=args.require_complete or args.require_editor_git,
         )
         runtime_paths = {
             str(record.get("path", "")).casefold()
             for record in runtime_manifest.get("files", [])
             if isinstance(record, dict)
         }
-        if args.require_editor_splash and "editor/startup.gif" not in runtime_paths:
+        if (args.require_complete or args.require_editor_splash) and "editor/startup.gif" not in runtime_paths:
             raise ValueError("runtime manifest omits editor/startup.gif")
-        if args.require_player_splash and "player/startup.png" not in runtime_paths:
+        if (args.require_complete or args.require_player_splash) and "player/startup.png" not in runtime_paths:
             raise ValueError("runtime manifest omits player/startup.png")
         required_editor = {
             f"editor/{name}".casefold()

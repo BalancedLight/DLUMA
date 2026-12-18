@@ -10,6 +10,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from tools import build_managed_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +36,7 @@ validator = load_module("validate_dlscript", ROOT / "tools" / "validate_dlscript
 peverify = load_module("verify_pe", ROOT / "tools" / "verify_pe.py")
 
 
-def test_editor_startup_artwork_is_required_by_build_and_release():
+def test_build_deploy_and_release_require_complete_packages():
     project = ET.parse(ROOT / "DLUMA.vcxproj")
     namespace = {"m": "http://schemas.microsoft.com/developer/msbuild/2003"}
     copies = [item for item in project.findall(".//m:Copy", namespace)
@@ -43,8 +45,8 @@ def test_editor_startup_artwork_is_required_by_build_and_release():
     assert "Condition" not in copies[0].attrib
     verifiers = [item.get("Command", "") for item in project.findall(".//m:Exec", namespace)
                  if "verify_package_manifest.py" in item.get("Command", "")]
-    assert verifiers and all("--require-editor-splash" in command for command in verifiers)
-    assert '"--require-editor-splash"' in (ROOT / "tools/prepare_release.py").read_text(encoding="utf-8")
+    assert verifiers and all("--require-complete" in command for command in verifiers)
+    assert '"--require-complete"' in (ROOT / "tools/prepare_release.py").read_text(encoding="utf-8")
 
 
 def test_editor_startup_artwork_survives_source_archive(tmp_path):
@@ -138,7 +140,7 @@ def test_visual_studio_build_creates_clean_non_live_package():
     assert target.attrib["AfterTargets"] == "Build"
     assert "'$(DesignTimeBuild)' != 'true'" in target.attrib["Condition"]
     assert "'$(Configuration)' == 'Release'" not in target.attrib["Condition"]
-    assert target.find("msbuild:RemoveDir", namespace) is not None
+    assert target.find("msbuild:Exec", namespace).get("Command") == "$(DlumaDirectoryCheck) --mode reset-staging"
     assert target.find("msbuild:Copy", namespace) is not None
     commands = [item.attrib["Command"] for item in target.findall("msbuild:Exec", namespace)]
     helper = next(command for command in commands if "build_lua54_helper_msvc.bat" in command)
@@ -167,7 +169,7 @@ def test_visual_studio_build_creates_clean_non_live_package():
     )
 
 
-def test_visual_studio_build_log_is_outside_cleaned_directories():
+def test_visual_studio_native_cleanup_is_explicit():
     project_path = ROOT / "DLUMA.vcxproj"
     project = ET.fromstring(project_path.read_text(encoding="utf-8"))
     namespace = {"msbuild": "http://schemas.microsoft.com/developer/msbuild/2003"}
@@ -182,10 +184,11 @@ def test_visual_studio_build_log_is_outside_cleaned_directories():
         "$(ProjectDir)build\\logs\\$(Configuration)\\$(MSBuildProjectName).log"
     )
     assert prepare is not None
-    removed = prepare.find("msbuild:RemoveDir", namespace)
-    assert removed is not None
-    assert "$(IntDir)" in removed.attrib["Directories"]
-    assert "$(ProjectDir)build\\logs" not in removed.attrib["Directories"]
+    assert project.find(".//msbuild:RemoveDir", namespace) is None
+    assert prepare.find("msbuild:Exec", namespace).get("Command") == "$(DlumaDirectoryCheck) --mode validate"
+    clean = project.find("msbuild:Target[@Name='CleanDlumaNativeDirectories']", namespace)
+    assert "BeforeClean" in clean.get("BeforeTargets").split(";")
+    assert clean.find("msbuild:Exec", namespace).get("Command") == "$(DlumaDirectoryCheck) --mode clean-native"
 
 
 def test_visual_studio_project_includes_native_implementation_sources():
@@ -228,12 +231,11 @@ def test_versioned_loader_deployment_removes_stale_siblings():
     assert "stale_mod.name.casefold() == mod_name.casefold()" in helper
 
 
-def test_package_manifest_rejects_extra_runtime_files(tmp_path):
+def make_package(tmp_path: Path, omitted: str | None = None) -> Path:
     package = tmp_path / "package"
     package.mkdir()
-    mod_name = "loader.mod"
     for name in (
-        mod_name,
+        MOD_NAME,
         "LICENSE",
         "THIRD_PARTY_NOTICES.md",
         "dluma.pak",
@@ -271,23 +273,18 @@ def test_package_manifest_rejects_extra_runtime_files(tmp_path):
             "managed/Dluma.Managed.Sdk.dll",
             "diagnostics/loader_address_ranges.json",
             "updater/apply_nightly_update.ps1",
-            "editor/dluma_editor_theme_system.dll",
-            "editor/Dluma.EditorTheme.Framework.dll",
-            "editor/0Harmony.dll",
-            "editor/Harmony-LICENSE.txt",
             "editor/startup.gif",
+            "player/startup.png",
             "licenses/dotnet/LICENSE.txt",
             "licenses/dotnet/ThirdPartyNotices.txt",
-            "quest-graph/Dluma.QuestGraph.exe",
-            "quest-graph/Dluma.QuestGraph.dll",
-            "quest-graph/Dluma.QuestGraph.deps.json",
-            "quest-graph/Dluma.QuestGraph.runtimeconfig.json",
-            "quest-graph/Dluma.QuestGraph.Core.dll",
-            "quest-graph/Nodify.dll",
-            "quest-graph/THIRD_PARTY_NOTICES.md",
-            "quest-graph/Licenses/Nodify-MIT.txt",
+            *(f"editor/{name}" for name in build_managed_runtime.EDITOR_THEME_ARTIFACTS),
+            *(f"quest-graph/{name}" for name in build_managed_runtime.QUEST_GRAPH_ARTIFACTS),
+            *(f"editor-wiki/{name}" for name in build_managed_runtime.EDITOR_WIKI_ARTIFACTS),
+            *(f"editor-git/{name}" for name in build_managed_runtime.EDITOR_GIT_ARTIFACTS),
         )
     ):
+        if omitted and (relative == omitted or relative.startswith(omitted + "/")):
+            continue
         source = tmp_path / "runtime-source" / str(index)
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes(relative.encode("utf-8"))
@@ -313,13 +310,49 @@ def test_package_manifest_rejects_extra_runtime_files(tmp_path):
         runtime_sources,
         runtime_manifest,
     )
+    return package
+
+
+@pytest.mark.parametrize("omitted", [None, "editor-wiki", "editor-git",
+                                     "editor/startup.gif", "player/startup.png"])
+@pytest.mark.parametrize("entrypoint", ["verifier", "archive", "refresh", "workshop"])
+def test_complete_package_policy(tmp_path: Path, omitted: str | None, entrypoint: str) -> None:
+    package = make_package(tmp_path, omitted)
+    output = tmp_path / "release"
+    if entrypoint == "verifier":
+        command = [sys.executable, str(ROOT / "tools/verify_package_manifest.py"),
+                   "--package-dir", str(package), "--mod-name", MOD_NAME, "--require-complete"]
+    else:
+        command = [sys.executable, str(ROOT / "tools/prepare_release.py"),
+                   "--package-dir", str(package), "--output-dir", str(output)]
+        if entrypoint == "refresh":
+            command.append("--refresh-workshop")
+        elif entrypoint == "workshop":
+            config = tmp_path / "workshop.json"
+            config.write_text(json.dumps({}), encoding="utf-8")
+            command.extend(["--workshop-config", str(config)])
+    result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    if omitted is None:
+        assert result.returncode == 0, result.stderr
+        if entrypoint in ("refresh", "workshop"):
+            assert (output / "workshop/content/mods" / MOD_NAME).is_file()
+        elif entrypoint == "archive":
+            assert (output / f"DLUMA-{LOADER_VERSION}.zip").is_file()
+    else:
+        assert result.returncode != 0
+        assert omitted in result.stderr
+        assert not output.exists()
+
+
+def test_package_manifest_rejects_extra_runtime_files(tmp_path):
+    package = make_package(tmp_path)
     command = [
         sys.executable,
         str(ROOT / "tools" / "verify_package_manifest.py"),
         "--package-dir",
         str(package),
         "--mod-name",
-        mod_name,
+        MOD_NAME,
     ]
     subprocess.run(command, check=True, capture_output=True, text=True)
     required = [*command, "--require-editor-splash"]

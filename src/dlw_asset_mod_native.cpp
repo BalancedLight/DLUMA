@@ -277,7 +277,12 @@ extern "C" int dluma_asset_mod_native_start(void)
     return 1;
 }
 
-extern "C" int dluma_asset_mod_native_stop(void)
+extern "C" int dluma_asset_mod_native_drained(void)
+{
+    return dluma_atomic_compare_exchange(&g_active_calls, 0, 0) == 0;
+}
+
+extern "C" DlumaAssetStopResult dluma_asset_mod_native_stop(void)
 {
     dluma_atomic_exchange(&g_stopping, 1);
     dluma_atomic_exchange(&g_ready, 0);
@@ -290,13 +295,17 @@ extern "C" int dluma_asset_mod_native_stop(void)
     const bool native_restored = Restore(g_native);
     const bool full_restored = Restore(g_full_path);
     const bool restored = public_restored && native_restored && full_restored;
-    if (!restored) dluma_log_pair("WARN", "asset_mod_native_stop", "owned_route_restore_failed");
+    if (!restored) {
+        dluma_log_pair("WARN", "asset_mod_native_stop", "owned_route_restore_failed");
+        return DLUMA_ASSET_STOP_RESTORE_FAILED;
+    }
     // Relay code and namespace generations stay allocated until process exit.
     // A native caller may already have entered its original trampoline.
     const ULONGLONG deadline = GetTickCount64() + 2000ULL;
-    while (dluma_atomic_compare_exchange(&g_active_calls, 0, 0) && GetTickCount64() < deadline)
+    while (!dluma_asset_mod_native_drained() && GetTickCount64() < deadline)
         Sleep(1);
-    return restored && dluma_atomic_compare_exchange(&g_active_calls, 0, 0) == 0;
+    return dluma_asset_mod_native_drained()
+        ? DLUMA_ASSET_STOP_DRAINED : DLUMA_ASSET_STOP_TIMED_OUT;
 }
 
 extern "C" int dluma_asset_mod_native_ready(void)

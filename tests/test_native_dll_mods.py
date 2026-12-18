@@ -333,14 +333,14 @@ def test_common_media_frame_pump_and_global_shutdown_order_are_explicit():
 
 def test_reinitialize_after_shutdown_is_rejected_before_returning_cached_manager():
     init = EXPORTS.split("static void* dluma_player_initialize(void)", 1)[1].split(
-        "static __int64 dluma_player_shutdown(void)", 1
+        "\n}", 1
     )[0]
-    reject = init.index("&g_dluma_shutdown_entered, 0, 0")
+    reject = init.index("&g_player_shutdown_state, 0, 0) != DLUMA_PLAYER_SHUTDOWN_IDLE")
     shutdown_count = init.index("&g_original_shutdown_count, 0, 0", reject)
     stale_manager = init.index("if (g_original_script_manager)", shutdown_count)
     assert reject < shutdown_count < stale_manager
     assert "reinitialization after shutdown is unsupported" in init
-    assert "dluma_atomic_exchange(&g_dluma_shutdown_entered, 0);" not in init
+    assert "dluma_atomic_exchange(&g_player_shutdown_state," not in init
 
 
 def test_common_media_sources_are_in_the_explicit_project_manifest():

@@ -13,11 +13,11 @@ if /I not "%DLUMA_LUA_CONFIG%"=="Release" if /I not "%DLUMA_LUA_CONFIG%"=="Debug
   exit /b 1
 )
 set "DLUMA_LUA_OBJ=build\obj\lua54-clang\%DLUMA_LUA_CONFIG%"
-set "DLUMA_LUA_OUT=bin\x64\Release"
+set "DLUMA_LUA_OUT=bin\clang\x64\Release"
 set "DLUMA_LUA_CFLAGS=/MT /O2"
 set "DLUMA_LUA_LINKFLAGS=/opt:ref /opt:icf"
 if /I "%DLUMA_LUA_CONFIG%"=="Debug" (
-  set "DLUMA_LUA_OUT=bin\x64\Debug"
+  set "DLUMA_LUA_OUT=bin\clang\x64\Debug"
   set "DLUMA_LUA_CFLAGS=/MTd /Od /Zi /Fd"%DLUMA_LUA_OBJ%\vc140.pdb""
   set "DLUMA_LUA_LINKFLAGS=/debug"
 )

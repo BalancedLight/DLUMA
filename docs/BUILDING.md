@@ -32,6 +32,10 @@ A `git archive` source export includes its commit revision in `tools/.git_archiv
 
 Use `Debug` instead of `Release` for a debug build. The optional `Offline` argument disables automatic local deployment even if local deployment settings exist. A normal checkout builds into repository-local output directories.
 
+Ordinary MSVC builds reuse native objects. Use Visual Studio's Clean or Rebuild after removing or renaming a source file if the object manifest reports stale files. Full native directory cleanup is limited to the default intermediate and output directories. Custom native directories must be dedicated to the build and separate from each other and the package directories.
+
+Packaging starts with fresh staging directories under `build/` for the package, quest graph, Editor Wiki, Editor Git and Editor theme. These paths are fixed per configuration. Overlapping paths and reparse points are rejected before cleanup. Use `/p:DlumaSkipPackage=true` with MSBuild for a native-only build that leaves staging untouched.
+
 You can also open `DLUMA.sln` in Visual Studio and build `Release | x64` or `Debug | x64`.
 
 The loader displays `0.7.0pre`. Package filenames use `0.7.0` for compatibility with existing installers and nightly update clients.
@@ -50,7 +54,7 @@ build/package/Release/
   dluma_runtime/
 ```
 
-`dluma_runtime/` contains the managed bootstrap and SDK, visual quest editor, Editor appearance helpers, pinned .NET and Windows Desktop runtime, runtime manifest, dependency notices, and release diagnostics. Distribute the complete package rather than copying only the `.mod` file.
+`dluma_runtime/` contains the managed bootstrap and SDK, visual quest editor, Editor Wiki, Editor Git, Editor appearance helpers, Editor and Player splash artwork, pinned .NET and Windows Desktop runtime, runtime manifest, dependency notices, and release diagnostics. Distribute the complete package rather than copying only the `.mod` file.
 
 ## Optional local deployment
 
@@ -104,10 +108,10 @@ python tools/generate_api.py --check
 python tools/generate_editor_theme.py --check
 python tools/validate_localization.py
 python tools/verify_pe.py --json "bin/x64/Release/DLUMA (0.7.0).mod"
-python tools/verify_package_manifest.py --package-dir build/package/Release --mod-name "DLUMA (0.7.0).mod"
+python tools/verify_package_manifest.py --package-dir build/package/Release --mod-name "DLUMA (0.7.0).mod" --require-complete
 dotnet build sdk/dotnet/Dluma.Managed.slnx -c Release
 ```
 
 The native build wrapper also runs the existing native mod core checks. UI changes need a menu check in Player or Developer Tools; package and API checks do not exercise the game UI.
 
-The Clang wrapper is a development alternative. Use the MSVC path above to produce a release package.
+The Clang wrapper writes development binaries to `bin/clang/x64/<Configuration>/` to keep MSVC outputs separate. Use the MSVC path above to produce a release package.

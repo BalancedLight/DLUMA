@@ -987,6 +987,21 @@ DWORD WINAPI dluma_worker_thread(LPVOID parameter)
     return 0;
 }
 
+static int dluma_host_prepare_runtime(void)
+{
+    if (!dluma_configure_runtime_paths()) return 0;
+    dluma_log_line("INFO", "DLUMA " DLUMA_DISPLAY_VERSION " starting.");
+    dluma_log_line("INFO", "Capabilities: isolated Lua 5.4 states, main-thread lifecycle dispatch, Workshop discovery, legacy .dlscript lifecycle, and fingerprint-gated native bindings.");
+    dluma_log_line("INFO", "The game-thread timer is the sole active-level query owner; the worker consumes stable snapshots.");
+    g_dluma.stop_event = CreateEventW(0, TRUE, FALSE, 0);
+    if (!g_dluma.stop_event) {
+        dluma_log_hex("ERROR", "CreateEventW for lifecycle stop failed",
+                    GetLastError());
+        return 0;
+    }
+    return 1;
+}
+
 int dluma_host_start(void)
 {
     DWORD thread_id = 0;
@@ -995,26 +1010,16 @@ int dluma_host_start(void)
     if (dluma_atomic_compare_exchange(&g_dluma.started, 1, 0) != 0) return 1;
     g_dluma.stop_requested = 0;
     g_dluma.retained_for_process_exit = 0;
-    dluma_atomic_exchange(&g_dluma.lifecycle_state, DLUMA_LIFECYCLE_RUNNING);
     dluma_crash_publish_runtime_context(
         "host_start", g_dluma.active_project_root, g_dluma.active_map,
         g_dluma.active_project_owner_epoch,
         g_dluma.active_project_owner_transition_generation);
-    if (!dluma_configure_runtime_paths()) {
-        dluma_atomic_exchange(&g_dluma.started, 0);
-        return 0;
-    }
-    dluma_log_line("INFO", "DLUMA " DLUMA_DISPLAY_VERSION " starting.");
-    dluma_log_line("INFO", "Capabilities: isolated Lua 5.4 states, main-thread lifecycle dispatch, Workshop discovery, legacy .dlscript lifecycle, and fingerprint-gated native bindings.");
-    dluma_log_line("INFO", "The game-thread timer is the sole active-level query owner; the worker consumes stable snapshots.");
-    g_dluma.stop_event = CreateEventW(0, TRUE, FALSE, 0);
-    if (!g_dluma.stop_event) {
-        dluma_log_hex("ERROR", "CreateEventW for lifecycle stop failed",
-                    GetLastError());
+    if (!dluma_host_prepare_runtime()) {
         dluma_atomic_exchange(&g_dluma.lifecycle_state, DLUMA_LIFECYCLE_FINALIZED);
         dluma_atomic_exchange(&g_dluma.started, 0);
         return 0;
     }
+    dluma_atomic_exchange(&g_dluma.lifecycle_state, DLUMA_LIFECYCLE_RUNNING);
     if (!dluma_lua_runtime_start())
         dluma_log_line("WARN", "Lua execution is unavailable for this session; loader forwarding and metadata discovery continue.");
     if (!dluma_shutdown_hooks_start())

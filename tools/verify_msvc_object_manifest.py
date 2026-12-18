@@ -52,7 +52,8 @@ def main() -> int:
         raise SystemExit(
             "MSVC object manifest mismatch; "
             f"missing={missing or '<none>'}, "
-            f"unexpected={unexpected or '<none>'}"
+            f"unexpected={unexpected or '<none>'}. "
+            "Run Clean or Rebuild to remove stale objects."
         )
     print(
         f"Verified {len(actual)} explicit MSVC objects in {object_dir}"

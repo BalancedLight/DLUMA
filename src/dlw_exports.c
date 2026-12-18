@@ -42,7 +42,15 @@ typedef __int64 (__cdecl *DlumaShutdownScriptFn)(void);
 static HMODULE g_original_game_dll;
 static DlumaInitializeScriptFn g_original_initialize;
 static DlumaShutdownScriptFn g_original_shutdown;
-static volatile LONG g_dluma_shutdown_entered;
+enum DlumaPlayerShutdownState {
+    DLUMA_PLAYER_SHUTDOWN_IDLE = 0,
+    DLUMA_PLAYER_SHUTDOWN_REQUESTED,
+    DLUMA_PLAYER_SHUTDOWN_RUNNING,
+    DLUMA_PLAYER_SHUTDOWN_WAITING_FOR_ASSETS,
+    DLUMA_PLAYER_SHUTDOWN_RETAINED,
+    DLUMA_PLAYER_SHUTDOWN_COMPLETED
+};
+static volatile LONG g_player_shutdown_state;
 static volatile LONG g_original_initialize_count;
 static volatile LONG g_original_initialize_attempted;
 static volatile LONG g_original_shutdown_count;
@@ -446,7 +454,7 @@ static void* dluma_player_initialize(void)
     int editor_playtest = dluma_dual_host_runtime_is_playtest();
 
     if (dluma_atomic_compare_exchange(
-            &g_dluma_shutdown_entered, 0, 0) != 0 ||
+            &g_player_shutdown_state, 0, 0) != DLUMA_PLAYER_SHUTDOWN_IDLE ||
         dluma_atomic_compare_exchange(
             &g_original_shutdown_count, 0, 0) != 0) {
         OutputDebugStringA("DLUMA: reinitialization after shutdown is unsupported.\n");
@@ -716,104 +724,130 @@ static void* dluma_player_initialize(void)
     return manager;
 }
 
+static __int64 dluma_retain_player_shutdown(void)
+{
+    dluma_editor_model_animation_fix_retain();
+    dluma_atomic_exchange(&g_player_shutdown_state, DLUMA_PLAYER_SHUTDOWN_RETAINED);
+    return 0;
+}
+
 static __int64 dluma_player_shutdown(void)
 {
     __int64 result = 0;
-    int loader_stopped;
-    int services_stopped;
-    int managed_stopped;
-    int quest_phase_stopped;
-    int callbacks_drained;
+    int loader_stopped = 1;
+    int original_called = 0;
 
-    if (dluma_atomic_compare_exchange(&g_dluma_shutdown_entered, 1, 0) != 0)
-        return 0;
-
-    dluma_player_startup_abort("shutdown_before_game_initialization");
-    if (dluma_configure_runtime_paths())
-        dluma_log_line("INFO", "ShutdownGameScriptDLL entered.");
-    if (!dluma_editor_model_animation_fix_quiesce()) {
-        dluma_editor_model_animation_fix_retain();
-        dluma_log_line(
-            "ERROR",
-            "Player animation-bind callbacks did not drain; shutdown stopped before tearing down the original gamedll and all reachable detour state remains pinned until process exit.");
-        return 0;
-    }
-    if (!dluma_animation_refresh_runtime_player_game_thread_shutdown())
-        dluma_log_line(
-            "WARN",
-            "Retained Player animation runtime pack was not released because "
-            "shutdown did not run on its established game-thread owner or an "
-            "animation refresh was still active; retaining it until process "
-            "exit.");
-    dluma_atomic_exchange(&g_dluma.stop_requested, 1);
-    dluma_runtime_list_capacity_stop();
-    dluma_localization_quiesce();
-
-    if (!dluma_custom_main_menu_runtime_stop()) {
-        dluma_editor_model_animation_fix_retain();
-        dluma_log_line(
-            "WARN",
-            "Custom-main-menu callbacks did not drain; retaining the complete dependent subsystem, staged source, and quiesced animation-bind detour until process exit.");
-        return 0;
-    }
-
-    int document_stopped=dluma_xui_document_service_shutdown();
-    int texture_stopped=dluma_texture_service_shutdown();
-    dluma_log_pair(document_stopped ? "INFO" : "WARN", "shutdown_hud_document",
-                   document_stopped ? "drained" : "retained");
-    dluma_log_pair(texture_stopped ? "INFO" : "WARN", "shutdown_hud_texture",
-                   texture_stopped ? "drained" : "retained");
-    if (!document_stopped || !texture_stopped || !dluma_boss_actions_stop() || !dluma_hud_visibility_shutdown()) {
-        dluma_editor_model_animation_fix_retain();
-        dluma_log_line("WARN", "HUD or boss action callbacks remain active; retaining loader dependencies.");
-        return 0;
-    }
-    quest_phase_stopped = dluma_quest_phase_player_stop();
-    if (!quest_phase_stopped) {
-        dluma_editor_model_animation_fix_retain();
-        dluma_log_line(
-            "WARN",
-            "Quest-phase dispatch is still active; retaining the complete "
-            "Player dependency graph and refusing teardown from inside the "
-            "callback.");
-        return 0;
-    }
-
-    services_stopped = dluma_media_service_quiesce_all();
-
-    loader_stopped = dluma_host_stop();
-    callbacks_drained =
-        loader_stopped && services_stopped && quest_phase_stopped;
-    /* Reverse host shutdown order is Lua -> C# -> native. A managed drain
-     * failure retains downstream native owners rather than tearing out a
-     * service table that managed code could still reach. */
-    managed_stopped =
-        dluma_managed_host_shutdown(callbacks_drained);
-    callbacks_drained =
-        callbacks_drained && managed_stopped;
-    dluma_native_mods_shutdown_chain(g_original_game_dll, callbacks_drained);
-    loader_stopped = callbacks_drained;
-    if (loader_stopped) {
-        dluma_ui_restore_workshop_menu_redirect();
-        dluma_ui_restore_main_menu_redirect();
-        if (!dluma_asset_mod_native_stop()) {
-            dluma_log_line("WARN", "Asset file callbacks are still active; shutdown is deferred.");
+    /* The host can already be FINALIZED while the export still owns teardown.
+     * Only the first caller or a later asset-drain retry may own this pass. */
+    const LONG previous = dluma_atomic_compare_exchange(
+        &g_player_shutdown_state, DLUMA_PLAYER_SHUTDOWN_REQUESTED,
+        DLUMA_PLAYER_SHUTDOWN_IDLE);
+    if (previous == DLUMA_PLAYER_SHUTDOWN_WAITING_FOR_ASSETS) {
+        if (dluma_atomic_compare_exchange(
+                &g_player_shutdown_state, DLUMA_PLAYER_SHUTDOWN_RUNNING,
+                DLUMA_PLAYER_SHUTDOWN_WAITING_FOR_ASSETS) != previous)
+            return 0;
+        if (!dluma_asset_mod_native_drained()) {
+            dluma_atomic_exchange(&g_player_shutdown_state,
+                                  DLUMA_PLAYER_SHUTDOWN_WAITING_FOR_ASSETS);
             return 0;
         }
-        dluma::fixes::ShutdownAllFixes();
-        dluma_log_line("INFO", "Loader callbacks, timers, menu hook, and engine hooks are stopped.");
+        dluma_log_line("INFO", "Asset callbacks drained. Resuming Player shutdown.");
     } else {
-        dluma_log_line("WARN", "Loader-owned state remains pinned in pass-through mode because shutdown did not positively drain every owner.");
+        if (previous != DLUMA_PLAYER_SHUTDOWN_IDLE) return 0;
+        dluma_atomic_exchange(&g_player_shutdown_state, DLUMA_PLAYER_SHUTDOWN_RUNNING);
+
+        dluma_player_startup_abort("shutdown_before_game_initialization");
+        if (dluma_configure_runtime_paths())
+            dluma_log_line("INFO", "ShutdownGameScriptDLL entered.");
+        if (!dluma_editor_model_animation_fix_quiesce()) {
+            dluma_log_line(
+                "ERROR",
+                "Player animation-bind callbacks did not drain; shutdown stopped before tearing down the original gamedll and all reachable detour state remains pinned until process exit.");
+            return dluma_retain_player_shutdown();
+        }
+        if (!dluma_animation_refresh_runtime_player_game_thread_shutdown())
+            dluma_log_line(
+                "WARN",
+                "Retained Player animation runtime pack was not released because "
+                "shutdown did not run on its established game-thread owner or an "
+                "animation refresh was still active; retaining it until process "
+                "exit.");
+        dluma_atomic_exchange(&g_dluma.stop_requested, 1);
+        dluma_runtime_list_capacity_stop();
+        dluma_localization_quiesce();
+
+        if (!dluma_custom_main_menu_runtime_stop()) {
+            dluma_log_line(
+                "WARN",
+                "Custom-main-menu callbacks did not drain; retaining the complete dependent subsystem, staged source, and quiesced animation-bind detour until process exit.");
+            return dluma_retain_player_shutdown();
+        }
+
+        int document_stopped = dluma_xui_document_service_shutdown();
+        int texture_stopped = dluma_texture_service_shutdown();
+        dluma_log_pair(document_stopped ? "INFO" : "WARN", "shutdown_hud_document",
+                       document_stopped ? "drained" : "retained");
+        dluma_log_pair(texture_stopped ? "INFO" : "WARN", "shutdown_hud_texture",
+                       texture_stopped ? "drained" : "retained");
+        if (!document_stopped || !texture_stopped || !dluma_boss_actions_stop() || !dluma_hud_visibility_shutdown()) {
+            dluma_log_line("WARN", "HUD or boss action callbacks remain active; retaining loader dependencies.");
+            return dluma_retain_player_shutdown();
+        }
+        int quest_phase_stopped = dluma_quest_phase_player_stop();
+        if (!quest_phase_stopped) {
+            dluma_log_line(
+                "WARN",
+                "Quest-phase dispatch is still active; retaining the complete "
+                "Player dependency graph and refusing teardown from inside the "
+                "callback.");
+            return dluma_retain_player_shutdown();
+        }
+
+        int services_stopped = dluma_media_service_quiesce_all();
+
+        loader_stopped = dluma_host_stop();
+        int callbacks_drained =
+            loader_stopped && services_stopped && quest_phase_stopped;
+        /* Reverse host shutdown order is Lua -> C# -> native. A managed drain
+         * failure retains downstream native owners rather than tearing out a
+         * service table that managed code could still reach. */
+        int managed_stopped =
+            dluma_managed_host_shutdown(callbacks_drained);
+        callbacks_drained =
+            callbacks_drained && managed_stopped;
+        dluma_native_mods_shutdown_chain(g_original_game_dll, callbacks_drained);
+        loader_stopped = callbacks_drained;
+        if (loader_stopped) {
+            dluma_ui_restore_workshop_menu_redirect();
+            dluma_ui_restore_main_menu_redirect();
+            DlumaAssetStopResult assets = dluma_asset_mod_native_stop();
+            if (assets == DLUMA_ASSET_STOP_TIMED_OUT) {
+                dluma_log_line("WARN", "Asset callbacks are still active. A later shutdown call can resume teardown.");
+                dluma_atomic_exchange(&g_player_shutdown_state,
+                                      DLUMA_PLAYER_SHUTDOWN_WAITING_FOR_ASSETS);
+                return 0;
+            }
+            if (assets != DLUMA_ASSET_STOP_DRAINED) {
+                dluma_log_line("ERROR", "Asset routes could not be restored. Retaining Player dependencies until process exit.");
+                return dluma_retain_player_shutdown();
+            }
+        }
     }
 
     if (loader_stopped) {
+        dluma::fixes::ShutdownAllFixes();
+        dluma_log_line("INFO", "Loader callbacks, timers, menu hook, and engine hooks are stopped.");
         dluma_localization_shutdown();
+    } else {
+        dluma_log_line("WARN", "Loader-owned state remains pinned in pass-through mode because shutdown did not positively drain every owner.");
     }
 
     if (dluma_resolve_original_game_script()) {
         if (dluma_atomic_compare_exchange(&g_original_shutdown_count, 1, 0) == 0) {
             dluma_log_line("INFO", "Calling original ShutdownGameScriptDLL.");
             result = g_original_shutdown();
+            original_called = 1;
             dluma_log_line("INFO", "Original ShutdownGameScriptDLL returned.");
         }
     } else {
@@ -838,8 +872,17 @@ static __int64 dluma_player_shutdown(void)
             dluma_log_emergency(
                 "[CRASH] [ERROR] crash diagnostics did not drain; normal logger state is retained until process exit\r\n");
         }
-        dluma_log_line("INFO", "DLUMA shutdown completed.");
+        if (loader_stopped && original_called)
+            dluma_log_line("INFO", "Player teardown finished. Stopping the logger.");
+        else
+            dluma_log_line("WARN", "Player shutdown ended with retained state or incomplete forwarding.");
         if (crash_stopped && !dluma_log_stop()) loader_stopped = 0;
+    }
+    if (loader_stopped && original_called) {
+        OutputDebugStringA("DLUMA: Player shutdown completed.\n");
+        dluma_atomic_exchange(&g_player_shutdown_state, DLUMA_PLAYER_SHUTDOWN_COMPLETED);
+    } else {
+        dluma_atomic_exchange(&g_player_shutdown_state, DLUMA_PLAYER_SHUTDOWN_RETAINED);
     }
     return result;
 }

@@ -41,5 +41,8 @@ def main():
         if stale: raise SystemExit("stale editor theme outputs: " + ", ".join(stale))
     else:
         OUTPUT.mkdir(parents=True, exist_ok=True)
-        for name, content in files.items(): (OUTPUT / name).write_text(content, encoding="utf-8", newline="\n")
+        for name, content in files.items():
+            path = OUTPUT / name
+            if not path.is_file() or path.read_bytes() != content.encode("utf-8"):
+                path.write_text(content, encoding="utf-8", newline="\n")
 if __name__ == "__main__": main()
