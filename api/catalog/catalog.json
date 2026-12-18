@@ -23,7 +23,8 @@
     "ui_surface",
     "hud",
     "mod_handlers",
-    "combat"
+    "combat",
+    "reflection"
   ],
   "status_values": [
     "implemented",

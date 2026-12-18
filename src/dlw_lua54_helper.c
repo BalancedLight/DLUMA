@@ -3,6 +3,7 @@
 #include "dlw_lua54_api.h"
 #include "game/dlw_audio_positional.h"
 #include "../sdk/c/dluma_api.h"
+#include "generated/dluma_api_catalog.generated.h"
 
 #include <math.h>
 #include <setjmp.h>
@@ -2725,6 +2726,111 @@ static int dluma_helper_tracked_read_info(
         return 0;
     }
     return 1;
+}
+
+/* Use the shared v1 service through the existing host invocation ABI. */
+static int dluma_helper_reflection(lua_State* state, uint32_t operation)
+{
+    const char* capability = "reflection.metadata";
+    DlumaHelperScript* script = dluma_helper_from_upvalue(state, 1);
+    const DlumaHelperObject* object = (const DlumaHelperObject*)luaL_testudata(
+        state, 1, DLUMA_HELPER_OBJECT_METATABLE);
+    const int named = operation != DLUMA_OP_REFLECTION_CLASS_OF;
+    const int boolean = operation == DLUMA_OP_REFLECTION_IS_A;
+    DlumaObjectRequest plain = {0};
+    DlumaReflectionNameRequest query = {0};
+    DlumaReflectionTextResult text = {0};
+    DlumaBoolResult match = {0};
+    DlumaLua54Error error = {0};
+    char buffer[DLUMA_LUA54_MAX_CLASS_NAME] = {0};
+    int ok;
+    if (!script || !script->alive)
+        return dluma_helper_push_error(state, "owner_revoked", "the script has stopped",
+            capability, "world.query", NULL, 0);
+    if (!dluma_helper_check_gate(state, script, 0, DLUMA_LUA54_PERMISSION_WORLD_QUERY,
+            capability, "world.query")) return 2;
+    if (!object || !object->object.handle_id || lua_gettop(state) != (named ? 2 : 1))
+        goto invalid;
+    if (object->script != script || object->object.owner_id != script->owner_id)
+        return dluma_helper_push_error(state, "foreign_handle", "another script owns this handle",
+            capability, "world.query", NULL, 0);
+    if (!dluma_helper_has_current_map(script) || object->object.map_generation != script->map_generation ||
+        object->map_lifetime != script->game_timer_lifetime) goto stale;
+    if (!script->is_player || script->is_editor || !script->host.api_invoke)
+        return dluma_helper_push_error(state, "unsupported_capability", "Player reflection is unavailable",
+            capability, "world.query", NULL, 0);
+
+    plain.struct_size = sizeof(plain);
+    plain.struct_version = 1;
+    plain.handle.handle_id = object->object.handle_id;
+    plain.handle.owner_id = script->owner_id;
+    plain.handle.generation = object->object.map_generation;
+    plain.handle.kind = 1;
+    if (named) {
+        size_t length;
+        if (lua_type(state, 2) != LUA_TSTRING) goto invalid;
+        query.name.data = lua_tolstring(state, 2, &length);
+        if (!length || length >= sizeof(buffer) || memchr(query.name.data, 0, length)) goto invalid;
+        query.name.size = length;
+        query.struct_size = sizeof(query);
+        query.struct_version = 1;
+        query.handle = plain.handle;
+    }
+    text.struct_size = sizeof(text);
+    text.struct_version = 1;
+    text.text.data = buffer;
+    text.text.capacity = sizeof(buffer);
+    match.struct_size = sizeof(match);
+    match.struct_version = 1;
+    error.struct_size = sizeof(error);
+    ok = dluma_helper_host_api_invoke(script, operation,
+        named ? (const void*)&query : (const void*)&plain,
+        named ? sizeof(query) : sizeof(plain),
+        boolean ? (void*)&match : (void*)&text,
+        boolean ? sizeof(match) : sizeof(text), &error);
+    if (!dluma_helper_has_current_map(script) || plain.handle.generation != script->map_generation ||
+        object->map_lifetime != script->game_timer_lifetime) goto stale;
+    if (!ok)
+        return dluma_helper_push_host_error(state, &error, "unsupported_capability",
+            "reflection metadata is unavailable", capability, "world.query", NULL);
+    if (boolean) {
+        if (match.struct_size != sizeof(match) || match.struct_version != 1 ||
+            match.call.struct_size != sizeof(match.call) || match.call.struct_version != 1 ||
+            match.value > 1 || match.call.status != DLUMA_STATUS_OK) goto malformed;
+        lua_pushboolean(state, match.value != 0);
+    } else {
+        if (text.struct_size != sizeof(text) || text.struct_version != 1 ||
+            text.call.struct_size != sizeof(text.call) || text.call.struct_version != 1 ||
+            text.call.status != DLUMA_STATUS_OK || text.text.data != buffer || text.text.required < 2 ||
+            text.text.required > sizeof(buffer) ||
+            memchr(buffer, 0, sizeof(buffer)) != buffer + text.text.required - 1) goto malformed;
+        lua_pushlstring(state, buffer, (size_t)text.text.required - 1);
+    }
+    return 1;
+invalid:
+    return dluma_helper_push_error(state, "invalid_argument",
+        "expected a world handle and the required exact name", capability, "world.query", NULL, 0);
+stale:
+    return dluma_helper_push_error(state, "stale_handle",
+        "the world handle has expired", capability, "world.query", NULL, 0);
+malformed:
+    return dluma_helper_push_error(state, "invalid_host_snapshot",
+        "the reflection result was incomplete", capability, "world.query", NULL, 0);
+}
+
+static int dluma_helper_class_of(lua_State* state)
+{
+    return dluma_helper_reflection(state, DLUMA_OP_REFLECTION_CLASS_OF);
+}
+
+static int dluma_helper_is_a(lua_State* state)
+{
+    return dluma_helper_reflection(state, DLUMA_OP_REFLECTION_IS_A);
+}
+
+static int dluma_helper_field_type(lua_State* state)
+{
+    return dluma_helper_reflection(state, DLUMA_OP_REFLECTION_FIELD_TYPE);
 }
 
 /* Read back tracked identity through the existing owner-aware world index.
@@ -7066,6 +7172,16 @@ static int dluma_helper_build_api(DlumaHelperScript* script)
     dluma_helper_set_function(state, -1, "nearest_tracked_class", script,
         dluma_helper_world_nearest_tracked_class);
     dluma_helper_set_namespace(state, root, "world");
+
+    lua_newtable(state);
+    lua_pushinteger(state, 1);
+    lua_setfield(state, -2, "version");
+    lua_pushinteger(state, DLUMA_CAPABILITY_REFLECTION_METADATA);
+    lua_setfield(state, -2, "capability_id");
+    dluma_helper_set_function(state, -1, "class_of", script, dluma_helper_class_of);
+    dluma_helper_set_function(state, -1, "is_a", script, dluma_helper_is_a);
+    dluma_helper_set_function(state, -1, "field_type", script, dluma_helper_field_type);
+    dluma_helper_set_namespace(state, root, "reflection");
 
     lua_newtable(state);
     dluma_helper_set_function(state, -1, "deal_damage", script, combat_deal_damage);

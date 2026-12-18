@@ -1,4 +1,5 @@
 #include "dlw_game_backend.h"
+#include "dlw_reflection_service.h"
 #include "dlw_player_service.h"
 #include "dlw_player_appearance.h"
 #include "dlw_media_service.h"
@@ -78,6 +79,13 @@ void dluma_game_backend_prepare_capabilities(
             : "exact-build capability unavailable")
     DLUMA_GAME_SET_CAP(
         DLUMA_CAPABILITY_WORLD_FIND, DLUMA_LUA54_CAP_WORLD_FIND);
+    {
+        int configured = dluma_game_reflection_supported();
+        int available = configured && (ready & DLUMA_LUA54_CAP_WORLD_FIND) != 0;
+        dluma_game_backend_set_capability(registry, DLUMA_CAPABILITY_REFLECTION_METADATA,
+            configured, available, available ? "ready" :
+            (configured ? "waiting for the world index" : "Player reflection unavailable"));
+    }
     DLUMA_GAME_SET_CAP(
         DLUMA_CAPABILITY_WORLD_LOCAL_ENABLE,
         DLUMA_LUA54_CAP_WORLD_LOCAL_ENABLE);
@@ -686,6 +694,10 @@ static DlumaStatus dluma_game_backend_invoke(
     case 12003U:
         return dluma_quest_phase_service_invoke(
             owner, operation_id, request, result);
+    case DLUMA_OP_REFLECTION_CLASS_OF:
+    case DLUMA_OP_REFLECTION_IS_A:
+    case DLUMA_OP_REFLECTION_FIELD_TYPE:
+        return dluma_game_reflection_invoke(owner, operation_id, request, result);
     case 2001U:
         return dluma_game_world_find(
             owner,

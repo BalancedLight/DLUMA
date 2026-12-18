@@ -1,0 +1,136 @@
+{
+  "$schema": "../schemas/api-domain.schema.json",
+  "domain": "reflection",
+  "service": {
+    "id": "dluma.reflection.v1",
+    "version": 1,
+    "operation_group": 17
+  },
+  "operations": [
+    {
+      "id": "reflection.class_of",
+      "ordinal": 1,
+      "status": "gated",
+      "capability": "reflection.metadata",
+      "access": [
+        "world.query"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaObjectRequest",
+      "result": "DlumaReflectionTextResult",
+      "limits": {},
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "scope_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "stale_handle",
+        "foreign_handle",
+        "owner_revoked",
+        "insufficient_buffer"
+      ],
+      "documentation": "Copy the current gameplay class of an owned world handle.",
+      "adapters": {
+        "core": "dluma_game_reflection_invoke",
+        "lua": "dluma.reflection.class_of",
+        "csharp": "",
+        "c": "DlumaReflectionV1.class_of",
+        "cpp": "context.reflection().class_of"
+      },
+      "tests": [
+        "reflection_public_class_of"
+      ]
+    },
+    {
+      "id": "reflection.is_a",
+      "ordinal": 2,
+      "status": "gated",
+      "capability": "reflection.metadata",
+      "access": [
+        "world.query"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaReflectionNameRequest",
+      "result": "DlumaBoolResult",
+      "limits": {
+        "name_bytes": 95
+      },
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "scope_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "stale_handle",
+        "foreign_handle",
+        "owner_revoked",
+        "not_found"
+      ],
+      "documentation": "Test a known class or ancestor. A negative match returns OK and false. Unknown names return not_found.",
+      "adapters": {
+        "core": "dluma_game_reflection_invoke",
+        "lua": "dluma.reflection.is_a",
+        "csharp": "",
+        "c": "DlumaReflectionV1.is_a",
+        "cpp": "context.reflection().is_a"
+      },
+      "tests": [
+        "reflection_public_is_a"
+      ]
+    },
+    {
+      "id": "reflection.field_type",
+      "ordinal": 3,
+      "status": "gated",
+      "capability": "reflection.metadata",
+      "access": [
+        "world.query"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "request": "DlumaReflectionNameRequest",
+      "result": "DlumaReflectionTextResult",
+      "limits": {
+        "name_bytes": 95
+      },
+      "errors": [
+        "invalid_argument",
+        "access_denied",
+        "scope_denied",
+        "unsupported_capability",
+        "wrong_thread",
+        "stale_handle",
+        "foreign_handle",
+        "owner_revoked",
+        "not_found",
+        "insufficient_buffer"
+      ],
+      "documentation": "Copy the declared type of one supported field, including inherited declarations. Does not read an instance value.",
+      "adapters": {
+        "core": "dluma_game_reflection_invoke",
+        "lua": "dluma.reflection.field_type",
+        "csharp": "",
+        "c": "DlumaReflectionV1.field_type",
+        "cpp": "context.reflection().field_type"
+      },
+      "tests": [
+        "reflection_public_field_type"
+      ]
+    }
+  ]
+}

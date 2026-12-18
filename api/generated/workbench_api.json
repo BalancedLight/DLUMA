@@ -54,6 +54,11 @@
       "description": "Copied object transforms can be read."
     },
     {
+      "id": 13,
+      "name": "reflection.metadata",
+      "description": "Copy class, ancestry and declared field information for an existing world handle."
+    },
+    {
       "id": 20,
       "name": "player.read",
       "description": "A generation-bound local-player handle and allowlisted variables are available."
@@ -359,6 +364,30 @@
     }
   ],
   "types": [
+    {
+      "name": "DlumaReflectionNameRequest",
+      "documentation": "An owned world handle and one exact class or field name.",
+      "fields": [
+        {
+          "name": "handle",
+          "type": "object_handle"
+        },
+        {
+          "name": "name",
+          "type": "string_view"
+        }
+      ]
+    },
+    {
+      "name": "DlumaReflectionTextResult",
+      "documentation": "Caller-owned UTF-8 output. Required size includes the terminating zero.",
+      "fields": [
+        {
+          "name": "text",
+          "type": "string_buffer"
+        }
+      ]
+    },
     {
       "name": "DlumaPlayerSkillRankResult",
       "documentation": "The learned stock skill rank and map generation copied from the local player.",
@@ -6340,7 +6369,146 @@
           "numeric_id": 16003
         }
       ]
+    },
+    {
+      "$schema": "../schemas/api-domain.schema.json",
+      "domain": "reflection",
+      "service": {
+        "id": "dluma.reflection.v1",
+        "version": 1,
+        "operation_group": 17
+      },
+      "operations": [
+        {
+          "id": "reflection.class_of",
+          "ordinal": 1,
+          "status": "gated",
+          "capability": "reflection.metadata",
+          "access": [
+            "world.query"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaObjectRequest",
+          "result": "DlumaReflectionTextResult",
+          "limits": {},
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "scope_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "stale_handle",
+            "foreign_handle",
+            "owner_revoked",
+            "insufficient_buffer"
+          ],
+          "documentation": "Copy the current gameplay class of an owned world handle.",
+          "adapters": {
+            "core": "dluma_game_reflection_invoke",
+            "lua": "dluma.reflection.class_of",
+            "csharp": "",
+            "c": "DlumaReflectionV1.class_of",
+            "cpp": "context.reflection().class_of"
+          },
+          "tests": [
+            "reflection_public_class_of"
+          ],
+          "numeric_id": 17001
+        },
+        {
+          "id": "reflection.is_a",
+          "ordinal": 2,
+          "status": "gated",
+          "capability": "reflection.metadata",
+          "access": [
+            "world.query"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaReflectionNameRequest",
+          "result": "DlumaBoolResult",
+          "limits": {
+            "name_bytes": 95
+          },
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "scope_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "stale_handle",
+            "foreign_handle",
+            "owner_revoked",
+            "not_found"
+          ],
+          "documentation": "Test a known class or ancestor. A negative match returns OK and false. Unknown names return not_found.",
+          "adapters": {
+            "core": "dluma_game_reflection_invoke",
+            "lua": "dluma.reflection.is_a",
+            "csharp": "",
+            "c": "DlumaReflectionV1.is_a",
+            "cpp": "context.reflection().is_a"
+          },
+          "tests": [
+            "reflection_public_is_a"
+          ],
+          "numeric_id": 17002
+        },
+        {
+          "id": "reflection.field_type",
+          "ordinal": 3,
+          "status": "gated",
+          "capability": "reflection.metadata",
+          "access": [
+            "world.query"
+          ],
+          "scopes": [
+            "global",
+            "project",
+            "map"
+          ],
+          "thread": "game",
+          "request": "DlumaReflectionNameRequest",
+          "result": "DlumaReflectionTextResult",
+          "limits": {
+            "name_bytes": 95
+          },
+          "errors": [
+            "invalid_argument",
+            "access_denied",
+            "scope_denied",
+            "unsupported_capability",
+            "wrong_thread",
+            "stale_handle",
+            "foreign_handle",
+            "owner_revoked",
+            "not_found",
+            "insufficient_buffer"
+          ],
+          "documentation": "Copy the declared type of one supported field, including inherited declarations. Does not read an instance value.",
+          "adapters": {
+            "core": "dluma_game_reflection_invoke",
+            "lua": "dluma.reflection.field_type",
+            "csharp": "",
+            "c": "DlumaReflectionV1.field_type",
+            "cpp": "context.reflection().field_type"
+          },
+          "tests": [
+            "reflection_public_field_type"
+          ],
+          "numeric_id": 17003
+        }
+      ]
     }
   ],
-  "catalog_sha256": "E2E3CF38369A260C183247E4F443686D617D7B7789564D7634AC53F74A33FE6F"
+  "catalog_sha256": "0A92562472A7AAD3A953D5127661598EB28CE3099BBD99E09698C3EBF8F93378"
 }

@@ -174,3 +174,16 @@ def test_incompatible_service_table_reorder_is_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "CATALOG_DIR", copied)
     with pytest.raises(module.CatalogError, match="incompatible table change"):
         module.load_catalog()
+
+
+def test_reflection_group_cannot_alias_world(tmp_path, monkeypatch):
+    module = load_generator()
+    copied = tmp_path / "catalog"
+    shutil.copytree(ROOT / "api/catalog", copied)
+    path = copied / "reflection.json"
+    reflection = json.loads(path.read_text(encoding="utf-8"))
+    reflection["service"]["operation_group"] = 2
+    path.write_text(json.dumps(reflection), encoding="utf-8")
+    monkeypatch.setattr(module, "CATALOG_DIR", copied)
+    with pytest.raises(module.CatalogError, match="duplicate operation group"):
+        module.load_catalog()

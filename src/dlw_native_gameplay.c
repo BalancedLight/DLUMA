@@ -5355,6 +5355,8 @@ int dluma_native_gameplay_world_get_info(
     return 1;
 }
 
+#include "game/dlw_object_reflection.inc"
+
 int dluma_native_gameplay_world_get_enabled(
     uint64_t owner_id,
     uint64_t handle_id,

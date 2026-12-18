@@ -1,7 +1,7 @@
 {
   "api_name": "DLUMA API",
   "api_version": "1.0",
-  "catalog_sha256": "E2E3CF38369A260C183247E4F443686D617D7B7789564D7634AC53F74A33FE6F",
+  "catalog_sha256": "0A92562472A7AAD3A953D5127661598EB28CE3099BBD99E09698C3EBF8F93378",
   "operations": [
     {
       "id": "core.log",
@@ -2086,6 +2086,66 @@
       ],
       "thread": "game",
       "documentation": "Subscribe by exact projectile name and callback ID to host-confirmed impacts in the current map. Requires actual authorized host authority in single-player. Callback payload is DlumaProjectileImpact; the projectile string view is valid only during the callback."
+    },
+    {
+      "id": "reflection.class_of",
+      "numeric_id": 17001,
+      "domain": "reflection",
+      "name": "dluma.reflection.class_of",
+      "request": "DlumaObjectRequest",
+      "result": "DlumaReflectionTextResult",
+      "status": "gated",
+      "capability": "reflection.metadata",
+      "access": [
+        "world.query"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "documentation": "Copy the current gameplay class of an owned world handle."
+    },
+    {
+      "id": "reflection.is_a",
+      "numeric_id": 17002,
+      "domain": "reflection",
+      "name": "dluma.reflection.is_a",
+      "request": "DlumaReflectionNameRequest",
+      "result": "DlumaBoolResult",
+      "status": "gated",
+      "capability": "reflection.metadata",
+      "access": [
+        "world.query"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "documentation": "Test a known class or ancestor. A negative match returns OK and false. Unknown names return not_found."
+    },
+    {
+      "id": "reflection.field_type",
+      "numeric_id": 17003,
+      "domain": "reflection",
+      "name": "dluma.reflection.field_type",
+      "request": "DlumaReflectionNameRequest",
+      "result": "DlumaReflectionTextResult",
+      "status": "gated",
+      "capability": "reflection.metadata",
+      "access": [
+        "world.query"
+      ],
+      "scopes": [
+        "global",
+        "project",
+        "map"
+      ],
+      "thread": "game",
+      "documentation": "Copy the declared type of one supported field, including inherited declarations. Does not read an instance value."
     }
   ]
 }

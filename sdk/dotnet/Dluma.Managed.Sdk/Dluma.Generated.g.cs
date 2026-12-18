@@ -18,6 +18,8 @@ public enum DlumaCapabilityId : uint
     WorldLocalEnable = 11,
     /// <summary>Copied object transforms can be read.</summary>
     WorldPosition = 12,
+    /// <summary>Copy class, ancestry and declared field information for an existing world handle.</summary>
+    ReflectionMetadata = 13,
     /// <summary>A generation-bound local-player handle and allowlisted variables are available.</summary>
     PlayerRead = 20,
     /// <summary>Copied local-player position and directions can be read.</summary>
@@ -112,6 +114,18 @@ public enum DlumaOperationStatus
     /// <summary>The operation is removed.</summary>
     Removed,
 }
+
+/// <summary>An owned world handle and one exact class or field name.</summary>
+public readonly record struct DlumaReflectionNameRequest(
+    DlumaObjectHandle Handle,
+    string Name
+);
+
+/// <summary>Caller-owned UTF-8 output. Required size includes the terminating zero.</summary>
+public readonly record struct DlumaReflectionTextResult(
+    DlumaCallResult Call,
+    string Text
+);
 
 /// <summary>The learned stock skill rank and map generation copied from the local player.</summary>
 public readonly record struct DlumaPlayerSkillRankResult(
@@ -1151,7 +1165,7 @@ public static class DlumaApiCatalog
     /// <summary>The public DLUMA API version.</summary>
     public const string Version = "1.0";
     /// <summary>The SHA-256 of the canonical API catalog.</summary>
-    public const string Sha256 = "E2E3CF38369A260C183247E4F443686D617D7B7789564D7634AC53F74A33FE6F";
+    public const string Sha256 = "0A92562472A7AAD3A953D5127661598EB28CE3099BBD99E09698C3EBF8F93378";
     /// <summary>Every public operation in stable numeric order.</summary>
     public static IReadOnlyList<DlumaOperationDescriptor> Operations { get; } =
     [
@@ -2215,5 +2229,35 @@ public static class DlumaApiCatalog
             ["project", "map"],
             "game",
             @"Subscribe by exact projectile name and callback ID to host-confirmed impacts in the current map. Requires actual authorized host authority in single-player. Callback payload is DlumaProjectileImpact; the projectile string view is valid only during the callback."),
+        new(
+            17001u,
+            "reflection.class_of",
+            "reflection",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.ReflectionMetadata,
+            ["world.query"],
+            ["global", "project", "map"],
+            "game",
+            @"Copy the current gameplay class of an owned world handle."),
+        new(
+            17002u,
+            "reflection.is_a",
+            "reflection",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.ReflectionMetadata,
+            ["world.query"],
+            ["global", "project", "map"],
+            "game",
+            @"Test a known class or ancestor. A negative match returns OK and false. Unknown names return not_found."),
+        new(
+            17003u,
+            "reflection.field_type",
+            "reflection",
+            DlumaOperationStatus.Gated,
+            DlumaCapabilityId.ReflectionMetadata,
+            ["world.query"],
+            ["global", "project", "map"],
+            "game",
+            @"Copy the declared type of one supported field, including inherited declarations. Does not read an instance value."),
     ];
 }

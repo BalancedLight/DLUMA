@@ -2,6 +2,30 @@
   "$schema": "../schemas/api-types.schema.json",
   "types": [
     {
+      "name": "DlumaReflectionNameRequest",
+      "documentation": "An owned world handle and one exact class or field name.",
+      "fields": [
+        {
+          "name": "handle",
+          "type": "object_handle"
+        },
+        {
+          "name": "name",
+          "type": "string_view"
+        }
+      ]
+    },
+    {
+      "name": "DlumaReflectionTextResult",
+      "documentation": "Caller-owned UTF-8 output. Required size includes the terminating zero.",
+      "fields": [
+        {
+          "name": "text",
+          "type": "string_buffer"
+        }
+      ]
+    },
+    {
       "name": "DlumaPlayerSkillRankResult",
       "documentation": "The learned stock skill rank and map generation copied from the local player.",
       "fields": [

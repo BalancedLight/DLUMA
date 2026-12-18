@@ -17,10 +17,15 @@ cl.exe /nologo /c /TC /MT /O2 /Oi- /W4 /WX /DDLUMA_NATIVE_FAKE_TESTS /I src ^
   /Fo"build\native-fake\dlw_native_gameplay.obj" ^
   src\dlw_native_gameplay.c || exit /b 1
 
+cl.exe /nologo /c /TC /MT /O2 /Oi- /W4 /WX /I src ^
+  /Fo"build\native-fake\dlw_mod_owner.obj" ^
+  src\core\dlw_mod_owner.c || exit /b 1
+
 link.exe /nologo /machine:x64 ^
   /out:"build\native-fake\native_gameplay_fake_harness.exe" ^
   "build\native-fake\native_gameplay_fake_harness.obj" ^
   "build\native-fake\dlw_native_gameplay.obj" ^
+  "build\native-fake\dlw_mod_owner.obj" ^
   kernel32.lib user32.lib || exit /b 1
 
 echo Built: build\native-fake\native_gameplay_fake_harness.exe

@@ -4,6 +4,8 @@ DLUMA API 1.0 is the common contract used by Lua, C#, C, and C++ mods. Its canon
 
 Use the [API reference](API_REFERENCE.md) for operations and the [capability matrix](CAPABILITY_MATRIX.md) for implementation status. All languages share ownership, scope, access declarations, threading rules, handle lifetimes, quotas, and structured results. An operation whose game adapter is unavailable returns `unsupported_capability`.
 
+[Object reflection](REFLECTION.md) covers the optional read-only C, C++ and Lua metadata service for existing world handles.
+
 ## Entry points
 
 | Language | Entry point |

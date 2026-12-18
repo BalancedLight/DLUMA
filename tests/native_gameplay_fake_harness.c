@@ -45,6 +45,8 @@
  * unavailable without the exact Player PE. */
 static int g_fake_hud_available;
 static int g_fake_authoritative_frame;
+static int g_fake_exact_player;
+static int g_fake_map_exiting;
 
 /* The general world fixture has no authoritative Player frame. Its fake
  * objects must not qualify the production-only local control direction. */
@@ -56,7 +58,12 @@ int dluma_engine_game_frame_dispatch_active_on_current_thread(const DlumaEngineS
 
 int dluma_player_actor_binding_frame_ready(void)
 {
-    return 0;
+    return g_fake_exact_player;
+}
+
+int dluma_lua_runtime_context_transition_available(void)
+{
+    return !g_fake_map_exiting;
 }
 
 int dluma_player_actor_binding_current_frame(DlumaPlayerActorFrame* output)
@@ -3212,9 +3219,16 @@ static int case_get_rtti_target_outside_readable_image_is_rejected(void)
     return 1;
 }
 
+#include "native_gameplay_reflection_cases.inc"
+
 int main(void)
 {
     static const FakeCase cases[] = {
+        {"reflection_copied_declaration", case_reflection_copied_declaration},
+        {"reflection_invalid_queries", case_reflection_invalid_queries},
+        {"reflection_owner_and_exports", case_reflection_owner_and_exports},
+        {"reflection_receiver_changed", case_reflection_receiver_changed},
+        {"reflection_map_retirement", case_reflection_map_retirement},
         {"readiness_fail_closed", case_readiness_fail_closed},
         {"hud_readiness_survives_index_resets", case_hud_readiness_survives_index_resets},
         {"index_incomplete_not_ready", case_index_incomplete_not_ready},

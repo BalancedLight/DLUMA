@@ -8,6 +8,7 @@
 | 10 | `world.find` | 1 | gated |
 | 11 | `world.local_enable` | 2 | gated |
 | 12 | `world.position` | 2 | gated |
+| 13 | `reflection.metadata` | 3 | gated |
 | 20 | `player.read` | 5 | gated |
 | 21 | `player.transform` | 3 | gated |
 | 22 | `player.vitals` | 4 | gated |

@@ -1273,6 +1273,42 @@ static DlumaStatus DLUMA_API_CALL dluma_generated_operation_16003(
         result, (uint32_t)sizeof(DlumaTokenResult));
 }
 
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_17001(
+    void* context,
+    const DlumaObjectRequest* request,
+    DlumaReflectionTextResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        17001U,
+        request, (uint32_t)sizeof(DlumaObjectRequest),
+        result, (uint32_t)sizeof(DlumaReflectionTextResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_17002(
+    void* context,
+    const DlumaReflectionNameRequest* request,
+    DlumaBoolResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        17002U,
+        request, (uint32_t)sizeof(DlumaReflectionNameRequest),
+        result, (uint32_t)sizeof(DlumaBoolResult));
+}
+
+static DlumaStatus DLUMA_API_CALL dluma_generated_operation_17003(
+    void* context,
+    const DlumaReflectionNameRequest* request,
+    DlumaReflectionTextResult* result)
+{
+    return dluma_api_runtime_invoke(
+        (DlumaApiRuntime*)context,
+        17003U,
+        request, (uint32_t)sizeof(DlumaReflectionNameRequest),
+        result, (uint32_t)sizeof(DlumaReflectionTextResult));
+}
+
 static int dluma_generated_fill_core_service(
     DlumaApiRuntime* runtime, void* output, uint32_t output_size)
 {
@@ -1571,6 +1607,21 @@ static int dluma_generated_fill_combat_service(
         output, output_size, &table, (uint32_t)sizeof(table));
 }
 
+static int dluma_generated_fill_reflection_service(
+    DlumaApiRuntime* runtime, void* output, uint32_t output_size)
+{
+    DlumaReflectionV1 table;
+    memset(&table, 0, sizeof(table));
+    table.struct_size = (uint32_t)sizeof(table);
+    table.version = 1U;
+    table.context = runtime;
+    table.class_of = dluma_generated_operation_17001;
+    table.is_a = dluma_generated_operation_17002;
+    table.field_type = dluma_generated_operation_17003;
+    return dluma_api_copy_service_table(
+        output, output_size, &table, (uint32_t)sizeof(table));
+}
+
 static DlumaStatus dluma_generated_fill_service(
     DlumaApiRuntime* runtime,
     DlumaStringView service_id,
@@ -1658,6 +1709,11 @@ static DlumaStatus dluma_generated_fill_service(
     if (dluma_api_string_equals_literal(
             service_id, "dluma.combat.v1"))
         return dluma_generated_fill_combat_service(
+            runtime, output, output_size)
+            ? DLUMA_STATUS_OK : DLUMA_STATUS_INSUFFICIENT_BUFFER;
+    if (dluma_api_string_equals_literal(
+            service_id, "dluma.reflection.v1"))
+        return dluma_generated_fill_reflection_service(
             runtime, output, output_size)
             ? DLUMA_STATUS_OK : DLUMA_STATUS_INSUFFICIENT_BUFFER;
     return DLUMA_STATUS_NOT_FOUND;

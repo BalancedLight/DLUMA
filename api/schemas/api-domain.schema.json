@@ -29,6 +29,11 @@
           "pattern": "^dluma\\.[a-z][a-z0-9_]*\\.v[1-9][0-9]*$",
           "type": "string"
         },
+        "operation_group": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294966
+        },
         "version": {
           "minimum": 1,
           "type": "integer"

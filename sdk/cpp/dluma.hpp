@@ -636,6 +636,29 @@ public:
     }
 };
 
+class reflection_service final {
+    DlumaReflectionV1 table_{};
+public:
+    constexpr reflection_service() noexcept = default;
+    explicit constexpr reflection_service(DlumaReflectionV1 table) noexcept : table_(table) {}
+    explicit constexpr operator bool() const noexcept { return table_.version == 1U; }
+    DlumaStatus class_of(const DlumaObjectRequest& request,
+                     DlumaReflectionTextResult& result) const noexcept {
+        if (!table_.class_of) return DLUMA_STATUS_UNAVAILABLE;
+        return table_.class_of(table_.context, &request, &result);
+    }
+    DlumaStatus is_a(const DlumaReflectionNameRequest& request,
+                     DlumaBoolResult& result) const noexcept {
+        if (!table_.is_a) return DLUMA_STATUS_UNAVAILABLE;
+        return table_.is_a(table_.context, &request, &result);
+    }
+    DlumaStatus field_type(const DlumaReflectionNameRequest& request,
+                     DlumaReflectionTextResult& result) const noexcept {
+        if (!table_.field_type) return DLUMA_STATUS_UNAVAILABLE;
+        return table_.field_type(table_.context, &request, &result);
+    }
+};
+
 class context final {
 public:
     explicit constexpr context(const DlumaApiV1* api) noexcept : api_(api) {}
@@ -769,6 +792,13 @@ public:
         if (!load(DLUMA_SERVICE_COMBAT_V1, table)) return {};
         storage_combat_ = table;
         return combat_service(&storage_combat_);
+    }
+
+    reflection_service reflection() const noexcept {
+        DlumaReflectionV1 table{};
+        table.struct_size = sizeof(table);
+        if (!load(DLUMA_SERVICE_REFLECTION_V1, table)) return {};
+        return reflection_service(table);
     }
 
 private:

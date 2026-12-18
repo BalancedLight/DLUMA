@@ -51,12 +51,13 @@ const API = {
     root: [
         api('api_version', 'dluma.api_version() -> string', 'Returns the public DLUMA API version.'),
         api('loader_version', 'dluma.loader_version() -> string', 'Returns the running DLUMA release version.'),
-        operation('core.capability.query', 'dluma.capability(id) -> capability_status|nil, error?', ['id: string'], {
-            insertText: 'capability(${1:"world.find"})',
+        operation('core.capability.query', 'dluma.capability(id) -> capability_status|nil, error?', ['id: integer'], {
+            insertText: 'capability(${1:13})',
         }),
         api('current_map', 'dluma.current_map() -> string|nil', 'Returns the active internal map name, if any.'),
         api('current_project', 'dluma.current_project() -> string|nil', 'Returns the active Workshop project name, if any.'),
         namespace('map', 'Copied Player map identity and same-generation checks.'),
+        namespace('reflection', 'Read-only class, ancestry and declared field types for existing world handles.'),
         namespace('ai', 'Identity inspection for already-tracked local AI handles.'),
         api('script_scope', 'dluma.script_scope() -> "global"|"project"|"map"', 'Returns the scope declared by mod.dluma.json.'),
         operation('core.log', 'dluma.log([level], message) -> true|nil, error?', ['[level: string]', 'message: string'], {
@@ -95,6 +96,11 @@ const API = {
                 'Reads the effective value and approved option metadata, including the default, saved override, and type-specific bounds or choices.',
                 { parameters: ['key: string'], permission: 'configuration.read', capability: 'configuration.mod' }),
             operation('configuration.get', 'dluma.configuration.get(key) -> scalar|nil, error?', ['key: string']),
+        ],
+        reflection: [
+            operation('reflection.class_of', 'dluma.reflection.class_of(handle) -> string|nil, error?', ['handle: object']),
+            operation('reflection.is_a', 'dluma.reflection.is_a(handle, class_name) -> boolean|nil, error?', ['handle: object', 'class_name: string']),
+            operation('reflection.field_type', 'dluma.reflection.field_type(handle, field_name) -> string|nil, error?', ['handle: object', 'field_name: string']),
         ],
         world: [
             api('nearest_tracked_class', 'dluma.world.nearest_tracked_class(handles, origin, exact_class, radius) -> snapshot|nil, error?',

@@ -205,6 +205,7 @@ def load_catalog() -> dict[str, Any]:
     domains: list[dict[str, Any]] = []
     operation_ids: set[str] = set()
     service_ids: set[str] = set()
+    operation_groups: set[int] = set()
     for domain_index, domain_name in enumerate(index["domains"], start=1):
         path = CATALOG_DIR / f"{domain_name}.json"
         domain = read_json(path)
@@ -221,6 +222,11 @@ def load_catalog() -> dict[str, Any]:
         if service["id"] in service_ids:
             raise CatalogError(f"duplicate service ID: {service['id']}")
         service_ids.add(service["id"])
+        # Explicit groups keep IDs stable across branches with different optional services.
+        group = service.get("operation_group", domain_index)
+        if type(group) is not int or not 1 <= group <= 4294966 or group in operation_groups:
+            raise CatalogError(f"{path.name}: invalid or duplicate operation group")
+        operation_groups.add(group)
         ordinal_ids: set[int] = set()
         operations = domain.get("operations")
         if not isinstance(operations, list) or not operations:
@@ -237,10 +243,10 @@ def load_catalog() -> dict[str, Any]:
             if operation_id in operation_ids:
                 raise CatalogError(f"duplicate operation ID: {operation_id}")
             operation_ids.add(operation_id)
-            if not isinstance(ordinal, int) or ordinal < 1 or ordinal in ordinal_ids:
+            if type(ordinal) is not int or not 1 <= ordinal < 1000 or ordinal in ordinal_ids:
                 raise CatalogError(f"{operation_id}: invalid or duplicate ordinal")
             ordinal_ids.add(ordinal)
-            operation["numeric_id"] = domain_index * 1000 + ordinal
+            operation["numeric_id"] = group * 1000 + ordinal
             if operation.get("status") not in index["status_values"]:
                 raise CatalogError(f"{operation_id}: invalid status")
             if operation.get("capability") not in capability_names:
@@ -678,13 +684,23 @@ def render_cpp_header(catalog: dict[str, Any]) -> str:
         domain_name = domain["domain"]
         class_name = f"{domain_name}_service"
         type_name = service_type(domain_name)
-        lines.extend(
-            [
+        # Keep the existing context layout frozen. New services own their copied table.
+        owned = domain_name == "reflection"
+        if owned:
+            lines.extend([
+                f"class {class_name} final {{",
+                f"    {type_name} table_{{}};",
+                "public:",
+                f"    constexpr {class_name}() noexcept = default;",
+                f"    explicit constexpr {class_name}({type_name} table) noexcept : table_(table) {{}}",
+                "    explicit constexpr operator bool() const noexcept { return table_.version == 1U; }",
+            ])
+        else:
+            lines.extend([
                 f"class {class_name} final : public service_ref<{type_name}> {{",
                 "public:",
                 f"    using service_ref<{type_name}>::service_ref;",
-            ]
-        )
+            ])
         for operation in domain["operations"]:
             member = c_operation_member(operation, domain_name)
             wrapper = cpp_operation_member(operation, domain_name)
@@ -692,8 +708,13 @@ def render_cpp_header(catalog: dict[str, Any]) -> str:
                 [
                     f"    DlumaStatus {wrapper}(const {operation['request']}& request,",
                     f"                     {operation['result']}& result) const noexcept {{",
-                    f"        if (!table_ || !table_->{member}) return DLUMA_STATUS_UNAVAILABLE;",
-                    f"        return table_->{member}(table_->context, &request, &result);",
+                    *([
+                        f"        if (!table_.{member}) return DLUMA_STATUS_UNAVAILABLE;",
+                        f"        return table_.{member}(table_.context, &request, &result);",
+                    ] if owned else [
+                        f"        if (!table_ || !table_->{member}) return DLUMA_STATUS_UNAVAILABLE;",
+                        f"        return table_->{member}(table_->context, &request, &result);",
+                    ]),
                     "    }",
                 ]
             )
@@ -719,8 +740,10 @@ def render_cpp_header(catalog: dict[str, Any]) -> str:
                 f"        {type_name} table{{}};",
                 "        table.struct_size = sizeof(table);",
                 f"        if (!load(DLUMA_SERVICE_{macro(domain_name)}_V1, table)) return {{}};",
-                f"        storage_{domain_name}_ = table;",
-                f"        return {domain_name}_service(&storage_{domain_name}_);",
+                *([f"        return {domain_name}_service(table);"] if domain_name == "reflection" else [
+                    f"        storage_{domain_name}_ = table;",
+                    f"        return {domain_name}_service(&storage_{domain_name}_);",
+                ]),
                 "    }",
                 "",
             ]
@@ -740,7 +763,8 @@ def render_cpp_header(catalog: dict[str, Any]) -> str:
     )
     for domain in catalog["domains"]:
         domain_name = domain["domain"]
-        lines.append(f"    mutable {service_type(domain_name)} storage_{domain_name}_{{}};")
+        if domain_name != "reflection":
+            lines.append(f"    mutable {service_type(domain_name)} storage_{domain_name}_{{}};")
     lines.extend(["};", "", "} // namespace dluma", "", "#endif", ""])
     return "\n".join(lines)
 
@@ -1083,6 +1107,12 @@ def render_native_catalog_header(catalog: dict[str, Any]) -> str:
         )
     lines.extend(
         [
+            "",
+            *[
+                f"#define DLUMA_OP_{macro(op['id'])} {op['numeric_id']}U"
+                for domain in catalog["domains"]
+                for op in domain["operations"]
+            ],
             "",
             "typedef struct DlumaGeneratedAccessName {",
             "    unsigned int id;",

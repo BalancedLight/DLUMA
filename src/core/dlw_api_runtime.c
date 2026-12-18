@@ -173,6 +173,18 @@ static DlumaStatus dluma_api_validate_request(
         const DlumaTokenRequest* value = (const DlumaTokenRequest*)request;
         return value->token ? DLUMA_STATUS_OK : DLUMA_STATUS_INVALID_ARGUMENT;
     }
+    case DLUMA_OP_REFLECTION_CLASS_OF: {
+        DlumaObjectHandle handle = ((const DlumaObjectRequest*)request)->handle;
+        return handle.kind == 1U ? dluma_api_handle_valid(owner, handle)
+                                 : DLUMA_STATUS_INVALID_ARGUMENT;
+    }
+    case DLUMA_OP_REFLECTION_IS_A:
+    case DLUMA_OP_REFLECTION_FIELD_TYPE: {
+        const DlumaReflectionNameRequest* value = (const DlumaReflectionNameRequest*)request;
+        if (value->handle.kind != 1U || !dluma_api_view_valid(value->name, 95U, 0))
+            return DLUMA_STATUS_INVALID_ARGUMENT;
+        return dluma_api_handle_valid(owner, value->handle);
+    }
     case 2001U: {
         const DlumaWorldFindRequest* value =
             (const DlumaWorldFindRequest*)request;
@@ -643,6 +655,23 @@ DlumaStatus dluma_api_runtime_invoke(
         return DLUMA_STATUS_INVALID_ARGUMENT;
     }
 
+    /* Lua and the native tables share this path. Check actual record sizes
+     * before accessing typed members, including on early gate failures. */
+    if (policy->capability_id == DLUMA_CAPABILITY_REFLECTION_METADATA) {
+        int is_a = operation_id == DLUMA_OP_REFLECTION_IS_A;
+        if (request_size != (operation_id == DLUMA_OP_REFLECTION_CLASS_OF
+                ? sizeof(DlumaObjectRequest) : sizeof(DlumaReflectionNameRequest)) ||
+            result_size != (is_a ? sizeof(DlumaBoolResult) : sizeof(DlumaReflectionTextResult))) {
+            dluma_api_publish_result(result, DLUMA_STATUS_INVALID_ARGUMENT, policy);
+            return DLUMA_STATUS_INVALID_ARGUMENT;
+        }
+        if (is_a) ((DlumaBoolResult*)result_value)->value = 0;
+        else {
+            DlumaStringBuffer* text = &((DlumaReflectionTextResult*)result_value)->text;
+            text->required = 0;
+            if (text->data && text->capacity) text->data[0] = 0;
+        }
+    }
     caller_error = result->call.error;
     memset(&result->call, 0, sizeof(result->call));
     result->call.error = caller_error;

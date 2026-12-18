@@ -21,7 +21,7 @@ extern "C" {
 #define DLUMA_API_VERSION_MAJOR 1u
 #define DLUMA_API_VERSION_MINOR 0u
 #define DLUMA_API_ABI_VERSION 0x00010000u
-#define DLUMA_API_CATALOG_SHA256 "E2E3CF38369A260C183247E4F443686D617D7B7789564D7634AC53F74A33FE6F"
+#define DLUMA_API_CATALOG_SHA256 "0A92562472A7AAD3A953D5127661598EB28CE3099BBD99E09698C3EBF8F93378"
 #define DLUMA_NATIVE_MOD_ABI_V2 0x00020000u
 
 typedef enum DlumaStatus {
@@ -130,6 +130,7 @@ typedef enum DlumaCapabilityId {
     DLUMA_CAPABILITY_WORLD_FIND = 10,
     DLUMA_CAPABILITY_WORLD_LOCAL_ENABLE = 11,
     DLUMA_CAPABILITY_WORLD_POSITION = 12,
+    DLUMA_CAPABILITY_REFLECTION_METADATA = 13,
     DLUMA_CAPABILITY_PLAYER_READ = 20,
     DLUMA_CAPABILITY_PLAYER_TRANSFORM = 21,
     DLUMA_CAPABILITY_PLAYER_VITALS = 22,
@@ -191,6 +192,20 @@ typedef enum DlumaAccessId {
     DLUMA_ACCESS_EDITOR_QUEST_EXTEND = 16,
     DLUMA_ACCESS_COMBAT_WRITE = 17,
 } DlumaAccessId;
+
+typedef struct DlumaReflectionNameRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaObjectHandle handle;
+    DlumaStringView name;
+} DlumaReflectionNameRequest;
+
+typedef struct DlumaReflectionTextResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    DlumaStringBuffer text;
+} DlumaReflectionTextResult;
 
 typedef struct DlumaPlayerSkillRankResult {
     uint32_t struct_size;
@@ -1472,6 +1487,25 @@ typedef struct DlumaCombatV1 {
         const DlumaEventSubscribeRequest* request,
         DlumaTokenResult* result);
 } DlumaCombatV1;
+
+#define DLUMA_SERVICE_REFLECTION_V1 "dluma.reflection.v1"
+typedef struct DlumaReflectionV1 {
+    uint32_t struct_size;
+    uint32_t version;
+    void* context;
+    DlumaStatus (DLUMA_API_CALL *class_of)(
+        void* context,
+        const DlumaObjectRequest* request,
+        DlumaReflectionTextResult* result);
+    DlumaStatus (DLUMA_API_CALL *is_a)(
+        void* context,
+        const DlumaReflectionNameRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *field_type)(
+        void* context,
+        const DlumaReflectionNameRequest* request,
+        DlumaReflectionTextResult* result);
+} DlumaReflectionV1;
 
 typedef DlumaStatus (DLUMA_API_CALL *DlumaGetServiceFn)(
     void* context,

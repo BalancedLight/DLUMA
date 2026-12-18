@@ -113,6 +113,11 @@
       "combat.deal_damage",
       "combat.radial_damage",
       "combat.on_projectile_impact"
+    ],
+    "dluma.reflection.v1": [
+      "reflection.class_of",
+      "reflection.is_a",
+      "reflection.field_type"
     ]
   }
 }

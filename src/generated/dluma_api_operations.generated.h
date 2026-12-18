@@ -130,6 +130,9 @@ static const DlumaOperationPolicy g_dluma_generated_operation_policies[] = {
     {16001U, 75U, 17U, 6U, 1U, 2U, "combat.deal_damage", "combat.write"},
     {16002U, 76U, 17U, 6U, 1U, 2U, "combat.radial_damage", "combat.write"},
     {16003U, 77U, 17U, 6U, 1U, 2U, "combat.projectile_impact", "combat.write"},
+    {17001U, 13U, 3U, 7U, 1U, 2U, "reflection.metadata", "world.query"},
+    {17002U, 13U, 3U, 7U, 1U, 2U, "reflection.metadata", "world.query"},
+    {17003U, 13U, 3U, 7U, 1U, 2U, "reflection.metadata", "world.query"},
 };
 
 #define DLUMA_GENERATED_OPERATION_POLICY_COUNT \

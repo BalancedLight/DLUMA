@@ -27,6 +27,11 @@
       "description": "Copied object transforms can be read."
     },
     {
+      "id": 13,
+      "name": "reflection.metadata",
+      "description": "Copy class, ancestry and declared field information for an existing world handle."
+    },
+    {
       "id": 20,
       "name": "player.read",
       "description": "A generation-bound local-player handle and allowlisted variables are available."
