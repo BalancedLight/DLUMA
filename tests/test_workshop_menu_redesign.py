@@ -873,10 +873,13 @@ def test_fillmaps_descriptor_hook_is_exact_optional_and_reversible():
         "static int dluma_ui_install_registry_hooks(void)",
         "static void dluma_ui_restore_registry_hooks_now(void)",
     )
-    # Workshop, pause and modal response slots belong to the same transaction.
-    assert "void **slots[19]" in mandatory
-    assert "void *expected[19]" in mandatory
-    assert "void *hooks[19]" in mandatory
+    # Include the three developer-page lifecycle slots in the same transaction.
+    assert "void **slots[22]" in mandatory
+    assert "void *expected[22]" in mandatory
+    assert "void *hooks[22]" in mandatory
+    assert "hooks[19] = (void *)dluma_ui_paranoia_developer_show" in mandatory
+    assert "hooks[20] = (void *)dluma_ui_paranoia_developer_hide" in mandatory
+    assert "hooks[21] = (void *)dluma_ui_paranoia_developer_switch" in mandatory
     assert "hooks[10] = (void *)dluma_ui_pause_button_hook" in mandatory
     assert "FillMaps_descriptor_callback" not in mandatory
     assert "DLUMA_VALIDATE_PREFIX(\"FillMaps" not in mandatory

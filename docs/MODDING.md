@@ -70,6 +70,41 @@ These commands are run from the loader repository root. The lock records the pac
 
 Native and C# mods require player approval and a restart. A project- or map-scoped native mod for Player can set `required` to `true` in its manifest. This applies to every map in the owning project for project scope, or to the named map for map scope. If the mod is unavailable, DLUMA asks the player to enable it in Mods and restart. The player can also continue with their current mods. Updates to approved content may require approval again. Package manifests should describe the mod clearly and declare the access it uses; full-trust native and managed code must still be treated as part of the game process.
 
+## Load project RPacks in DevTools
+
+Place a plain-text `DLuma_RPacks.scr` in the project root, next to `data/`. Add one
+`RPack` declaration per archive. For example:
+
+```cpp
+RPack("data/example_project_models_pc.rpack");
+RPack("data/animations/example_project_motions_pc.rpack");
+```
+
+Select the project in Dying Light Developer Tools and open a saved map with
+**Document > Open map**. On supported ChromEd builds, DLUMA registers the
+declared packs before the scene opens. A matching saved map opened through
+**Document > Recents** can use the same registration path. **Refresh > Refresh
+File System** remains available for refreshing the asset catalog.
+
+Use the Asset Browser's **meshes** category for packed meshes and **Attributes
+> Anims** on a selected scene model for its authored sequences. A correctly
+authored loose mesh can use a packed animation bank; you don't have to pack its
+mesh, textures, or materials with the animations. The compiled model, bank,
+and sequence names still need to match.
+
+This workflow is for DevTools. It does not establish equivalent startup
+behavior in Dying Light Player.
+
+Use forward-slash paths beginning with lowercase `data/`. Keep archive and
+resource names unique across project and stock packs. Archive names that differ
+only in case or a trailing `_pc` count as duplicates. An invalid declaration or
+duplicate archive name rejects the manifest. A missing archive is reported in
+the loader log, and other valid entries can still load.
+
+DLUMA treats pack registration as process-wide. Restart DevTools to change
+an already processed pack list or switch to another project's packs. The
+normal file-system refresh remains available throughout.
+
 ## Custom-map chapters
 
 Authors can bind a reached quest phase to a restartable stock invoke stage. The map defines the spawn and encounter setup for each chapter. [Authoring and testing chapters](CUSTOM_MAP_CHAPTERS.md)

@@ -2858,7 +2858,11 @@ def test_staged_magic_story_routes_execute_in_compiled_helper(tmp_path):
     package = project / 'data/scripts/lua/project/example.magic-story-proof'
     sidecar = json.loads((project / 'data/quests/dluma_api_lab/dluma_magic_session1_quest.dlumaq.json').read_text())
     routes = {row['phase']: row for row in sidecar['bindings']}
-    assert set(routes) == {'MagicReveal', 'CheckpointReached', 'WardGranted', 'WardEquipmentGranted'}
+    assert set(routes) == {
+        'MagicReveal', 'CheckpointReached', 'WardGranted', 'WardEquipmentGranted',
+        'ResumeWardCheckpoint', 'WardPracticeII', 'WardCheckpointReplay',
+        'Session1WardLesson', 'WardTrainedCheckpointReached',
+    }
     modules = {name: (package / (name + '.lua')).read_bytes()
                for name in ('trial', 'magic_story', 'equipment_preference', 'floor_recovery', 'skills_view')}
     harness = Harness(manual_clock=True, quest_mutate_mirrors=True, package_modules=modules)
@@ -3077,12 +3081,14 @@ def test_memory_cap_reports_owned_state_failure():
         'mod:on_load(function() local t={}; for i=1,10000 do t[i]=string.rep("x", 1024) end end)'
     )
     try:
-        state, loaded = harness.create(source, memory=256 * 1024, instructions=2_000_000)
+        # Fit the expanded standard library, then exhaust the owned script budget.
+        limit = 768 * 1024
+        state, loaded = harness.create(source, memory=limit, instructions=2_000_000)
         assert loaded == 1
         assert harness.dispatch(state, EVENT_LOAD) == 0
         status = harness.status(state)
         assert bytes(status.budget_type).split(b"\0", 1)[0] == b"memory"
-        assert status.memory_used_bytes <= 256 * 1024
+        assert status.memory_used_bytes <= limit
         error = bytes(status.last_error).split(b"\0", 1)[0]
         assert b"not enough memory" in error
         assert b"stack traceback" not in error
@@ -3728,3 +3734,16 @@ def test_package_contains_helper_and_lua_license():
     license_text = (mods / "LICENSE_LUA_5.4.8.txt").read_text(encoding="utf-8")
     assert "Copyright (C) 1994-2025 Lua.org, PUC-Rio" in license_text
     assert "Permission is hereby granted" in license_text
+
+
+
+def test_reusable_skill_sets_from_embedded_stdlib():
+    harness = Harness()
+    source = (ROOT / "tests" / "fixtures" / "custom_skill_sets.lua").read_text(encoding="utf-8")
+    try:
+        state, loaded = harness.create(declaration(source), approved_permissions=0,
+                                       capabilities=CAP_RUNTIME, permissions="")
+        assert loaded == 1, bytes(harness.status(state).last_error)
+        assert harness.destroy(state) == 1
+    finally:
+        harness.close()

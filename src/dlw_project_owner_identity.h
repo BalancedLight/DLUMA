@@ -28,6 +28,8 @@ int dluma_validate_candidate_under_root(
 int dluma_validate_map_anchor_under_project(
     const WCHAR* project, const char* map_name,
     const DlumaDirectoryIdentity* project_identity);
+int dluma_project_recent_map_matches(
+    const DlumaDirectoryIdentity* project, const WCHAR* path, const char* map_name);
 int dluma_project_regular_file_is_contained(
     const WCHAR* project_root, const WCHAR* file_path);
 int dluma_project_owner_pending_proof_retains_context(

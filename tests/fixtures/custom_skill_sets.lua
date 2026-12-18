@@ -1,5 +1,10 @@
-dluma={hud={},_source_fingerprint=function() return 7 end}
-local std=assert(loadfile('src/dlw_lua54_stdlib.lua'))().std
+local std
+if dluma and dluma.std then
+  std=dluma.std
+else
+  dluma={hud={},_source_fingerprint=function() return 7 end}
+  std=assert(loadfile('src/dlw_lua54_stdlib.lua'))().std
+end
 local function fails(code, value, issue)
   assert(value==nil and issue and issue.code==code, issue and issue.code or 'unexpected success')
 end
@@ -48,4 +53,4 @@ local edge={}
 for i=1,128 do edge[i]={id='s'..i,label='Skill '..i} end
 assert(#assert(compile_sets({{id='example:edge',skills=edge}})).skills==128)
 fails('invalid_skill_set',compile_sets({{id='example:edge',skills=edge}},{{id='extra',label='Extra'}}))
-print('PASS reusable skill sets and isolated rank catalog')
+if type(print)=='function' then print('PASS reusable skill sets and isolated rank catalog') end

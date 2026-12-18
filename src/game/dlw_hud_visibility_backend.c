@@ -627,7 +627,7 @@ static int resolve(const DlumaHudVisibilityRule* rule,HudNode** found)
 {
     const int rooted = rule->target[0] == '/';
     const char* selector = rule->target + rooted;
-    const int select_screen = !rooted && !strcmp(selector, "screen");
+    const int select_screen = !rooted && !dluma_strcmp(selector, "screen");
     unsigned i, matches = 0;
     int path = strchr(selector, '/') != 0;
 #if defined(DLUMA_PRIVATE_XUI_DIAGNOSTIC) && DLUMA_PRIVATE_XUI_DIAGNOSTIC
@@ -1046,7 +1046,7 @@ static int dluma_hud_read_children(void* user,void* element)
         const HudNode* child=&g_hud.nodes[i];
         const unsigned char* p=(const unsigned char*)child->id;
         size_t length;
-        if(child->parent!=element || !p[0] || !strcmp(child->id,".") || !strcmp(child->id,"..")) continue;
+        if(child->parent!=element || !p[0] || !dluma_strcmp(child->id,".") || !dluma_strcmp(child->id,"..")) continue;
         while(*p>=0x20 && *p!=0x7f && *p!='/' && *p!='\\' && *p!=':') ++p;
         if(*p) continue;
         if(page->total++<page->offset || page->count==DLUMA_HUD_CHILD_PAGE) continue;

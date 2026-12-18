@@ -121,6 +121,8 @@
     <ClCompile Include="src\dlw_analysis_bridge.c" />
     <ClCompile Include="src\dlw_animation_refresh_runtime.c" />
     <ClCompile Include="src\dlw_animation_pack_runtime.c" />
+    <ClCompile Include="src\dlw_project_rpacks.c" />
+    <ClCompile Include="src\core\dlw_project_rpack_manifest.c" />
     <ClCompile Include="src\dlw_build_identity.c" />
     <ClCompile Include="src\dlw_build_identity_core.c" />
     <ClCompile Include="src\dlw_chrome_log.c" />
@@ -1043,6 +1045,8 @@
     <ClInclude Include="src\dlw_analysis_bridge.h" />
     <ClInclude Include="src\dlw_animation_refresh_runtime.h" />
     <ClInclude Include="src\dlw_animation_pack_runtime.h" />
+    <ClInclude Include="src\dlw_project_rpacks.h" />
+    <ClInclude Include="src\core\dlw_project_rpack_manifest.h" />
     <ClInclude Include="src\dlw_build_identity.h" />
     <ClInclude Include="src\dlw_chrome_log_core.h" />
     <ClInclude Include="src\dlw_custom_map_loading_core.h" />
