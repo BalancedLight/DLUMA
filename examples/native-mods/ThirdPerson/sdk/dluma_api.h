@@ -21,7 +21,7 @@ extern "C" {
 #define DLUMA_API_VERSION_MAJOR 1u
 #define DLUMA_API_VERSION_MINOR 0u
 #define DLUMA_API_ABI_VERSION 0x00010000u
-#define DLUMA_API_CATALOG_SHA256 "D24FB8E99DCC15D803DC6C3C275F80C71218AA254E8ECF6431633A2E90EEC65A"
+#define DLUMA_API_CATALOG_SHA256 "0A92562472A7AAD3A953D5127661598EB28CE3099BBD99E09698C3EBF8F93378"
 #define DLUMA_NATIVE_MOD_ABI_V2 0x00020000u
 
 typedef enum DlumaStatus {
@@ -72,6 +72,11 @@ typedef struct DlumaStringBuffer {
     uint64_t capacity;
     uint64_t required;
 } DlumaStringBuffer;
+
+typedef struct DlumaByteView {
+    const unsigned char* data;
+    uint64_t size;
+} DlumaByteView;
 
 typedef struct DlumaByteBuffer {
     unsigned char* data;
@@ -125,25 +130,44 @@ typedef enum DlumaCapabilityId {
     DLUMA_CAPABILITY_WORLD_FIND = 10,
     DLUMA_CAPABILITY_WORLD_LOCAL_ENABLE = 11,
     DLUMA_CAPABILITY_WORLD_POSITION = 12,
+    DLUMA_CAPABILITY_REFLECTION_METADATA = 13,
     DLUMA_CAPABILITY_PLAYER_READ = 20,
     DLUMA_CAPABILITY_PLAYER_TRANSFORM = 21,
     DLUMA_CAPABILITY_PLAYER_VITALS = 22,
     DLUMA_CAPABILITY_PLAYER_VEHICLE = 23,
+    DLUMA_CAPABILITY_PLAYER_APPEARANCE = 24,
+    DLUMA_CAPABILITY_PLAYER_APPEARANCE_WRITE = 25,
+    DLUMA_CAPABILITY_PLAYER_SKILLS = 26,
     DLUMA_CAPABILITY_EVENTS_SENSOR = 30,
     DLUMA_CAPABILITY_EVENTS_INTERACT = 31,
     DLUMA_CAPABILITY_EVENTS_ENEMY_KILLED = 32,
     DLUMA_CAPABILITY_UI_SUBTITLES = 40,
     DLUMA_CAPABILITY_UI_QUEST_HUD = 41,
     DLUMA_CAPABILITY_UI_OVERLAY = 42,
+    DLUMA_CAPABILITY_UI_SURFACE = 43,
+    DLUMA_CAPABILITY_HUD_VISIBILITY = 44,
+    DLUMA_CAPABILITY_HUD_POSITION = 45,
+    DLUMA_CAPABILITY_HUD_VISUAL = 46,
+    DLUMA_CAPABILITY_HUD_TEXT_KEY = 47,
+    DLUMA_CAPABILITY_HUD_ANIMATION = 48,
+    DLUMA_CAPABILITY_HUD_DOCUMENT = 49,
     DLUMA_CAPABILITY_AUDIO_RADIO_DIALOG = 50,
     DLUMA_CAPABILITY_AUDIO_REGISTERED_CUES = 51,
     DLUMA_CAPABILITY_AUDIO_STEM = 52,
     DLUMA_CAPABILITY_AUDIO_WAVE_FILTER = 53,
     DLUMA_CAPABILITY_AUDIO_MUSIC_EXCLUSIVE = 54,
     DLUMA_CAPABILITY_AUDIO_MUSIC_FILTER = 55,
+    DLUMA_CAPABILITY_AUDIO_MUSIC_SEQUENCE = 56,
     DLUMA_CAPABILITY_QUESTS_NATIVE = 60,
     DLUMA_CAPABILITY_QUESTS_PHASE_HANDLERS = 61,
     DLUMA_CAPABILITY_ACTIONS_CHAIN = 70,
+    DLUMA_CAPABILITY_ACTIONS_MOD_HANDLERS = 71,
+    DLUMA_CAPABILITY_ACTIONS_INFECTION_FLASHBACK = 72,
+    DLUMA_CAPABILITY_HUD_FLASHBACK_TEXTURES = 73,
+    DLUMA_CAPABILITY_ACTIONS_GAME_EXPORTS = 74,
+    DLUMA_CAPABILITY_COMBAT_DEAL_DAMAGE = 75,
+    DLUMA_CAPABILITY_COMBAT_RADIAL_DAMAGE = 76,
+    DLUMA_CAPABILITY_COMBAT_PROJECTILE_IMPACT = 77,
     DLUMA_CAPABILITY_CONFIGURATION_MOD = 80,
     DLUMA_CAPABILITY_STORAGE_MOD = 90,
     DLUMA_CAPABILITY_COMPANION_CONTENT = 100,
@@ -166,7 +190,152 @@ typedef enum DlumaAccessId {
     DLUMA_ACCESS_QUEST_PHASE_HANDLE = 14,
     DLUMA_ACCESS_QUEST_PHASE_OBSERVE = 15,
     DLUMA_ACCESS_EDITOR_QUEST_EXTEND = 16,
+    DLUMA_ACCESS_COMBAT_WRITE = 17,
 } DlumaAccessId;
+
+typedef struct DlumaReflectionNameRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaObjectHandle handle;
+    DlumaStringView name;
+} DlumaReflectionNameRequest;
+
+typedef struct DlumaReflectionTextResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    DlumaStringBuffer text;
+} DlumaReflectionTextResult;
+
+typedef struct DlumaPlayerSkillRankResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    uint32_t rank;
+    uint32_t map_generation;
+} DlumaPlayerSkillRankResult;
+
+typedef struct DlumaPlayerVitalsResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    float health;
+    float max_health;
+    uint32_t alive;
+    uint32_t map_generation;
+} DlumaPlayerVitalsResult;
+
+typedef struct DlumaAppearanceListRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint32_t offset;
+    uint32_t include_unavailable;
+    uint64_t revision;
+} DlumaAppearanceListRequest;
+
+typedef struct DlumaAppearanceListResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    DlumaStringBuffer rows;
+    uint64_t revision;
+    uint32_t next_offset;
+    uint32_t has_more;
+    uint32_t reason;
+} DlumaAppearanceListResult;
+
+typedef struct DlumaAppearanceStateResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    DlumaStringBuffer state;
+    uint32_t reason;
+} DlumaAppearanceStateResult;
+
+typedef struct DlumaAppearanceSetRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView character;
+    DlumaStringView name;
+} DlumaAppearanceSetRequest;
+
+typedef struct DlumaAppearanceSetResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    uint32_t changed;
+    uint32_t reason;
+} DlumaAppearanceSetResult;
+
+typedef struct DlumaHudAnimationSpeedRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView screen;
+    DlumaStringView target;
+    float speed;
+} DlumaHudAnimationSpeedRequest;
+
+typedef struct DlumaXuiTextResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    DlumaStringBuffer text;
+} DlumaXuiTextResult;
+
+typedef struct DlumaXuiDocumentSourceResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    DlumaStringBuffer path;
+} DlumaXuiDocumentSourceResult;
+
+typedef struct DlumaXuiChildrenRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView screen;
+    DlumaStringView target;
+    uint32_t offset;
+} DlumaXuiChildrenRequest;
+
+typedef struct DlumaXuiChildrenResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    DlumaStringBuffer ids;
+    uint32_t count;
+    uint32_t total;
+} DlumaXuiChildrenResult;
+
+typedef struct DlumaXuiRegisteredDocumentResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    DlumaStringBuffer script_name;
+} DlumaXuiRegisteredDocumentResult;
+
+typedef struct DlumaGameExportRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint32_t module;
+    uint32_t result_type;
+    DlumaStringView export_name;
+    DlumaStringView argument_types;
+    uint64_t word0;
+    uint64_t word1;
+    uint64_t word2;
+    uint64_t word3;
+} DlumaGameExportRequest;
+
+typedef struct DlumaGameExportResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    uint32_t outcome;
+    uint32_t reason;
+    uint32_t fault_code;
+    uint32_t win32_error;
+    uint64_t bits;
+} DlumaGameExportResult;
 
 typedef struct DlumaNoRequest {
     uint32_t struct_size;
@@ -562,6 +731,227 @@ typedef struct DlumaQuestPhaseRegistrationRequest {
     uint64_t callback_id;
 } DlumaQuestPhaseRegistrationRequest;
 
+typedef struct DlumaHudSurfaceCreateRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint32_t width;
+    uint32_t height;
+} DlumaHudSurfaceCreateRequest;
+
+typedef struct DlumaHudSurfaceUpdateRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint64_t token;
+    uint32_t stride;
+    DlumaByteView pixels;
+} DlumaHudSurfaceUpdateRequest;
+
+typedef struct DlumaHudSurfaceLayoutRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint64_t token;
+    float x;
+    float y;
+    float width;
+    float height;
+} DlumaHudSurfaceLayoutRequest;
+
+typedef struct DlumaHudSurfaceVisibilityRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint64_t token;
+    uint32_t visible;
+} DlumaHudSurfaceVisibilityRequest;
+
+typedef struct DlumaHudSurfaceSuppressRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint64_t token;
+    uint32_t mask;
+} DlumaHudSurfaceSuppressRequest;
+
+typedef struct DlumaModHandlerRegistrationRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView handler;
+    uint64_t callback_id;
+} DlumaModHandlerRegistrationRequest;
+
+typedef struct DlumaModHandlerInvokeRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView mod;
+    DlumaStringView handler;
+    DlumaStringView arguments_json;
+} DlumaModHandlerInvokeRequest;
+
+typedef struct DlumaHudVisibilityRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView screen;
+    DlumaStringView target;
+} DlumaHudVisibilityRequest;
+
+typedef struct DlumaHudPositionRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView screen;
+    DlumaStringView target;
+    DlumaVec3 position;
+} DlumaHudPositionRequest;
+
+typedef struct DlumaHudOpacityRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView screen;
+    DlumaStringView target;
+    float opacity;
+} DlumaHudOpacityRequest;
+
+typedef struct DlumaHudColorRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView screen;
+    DlumaStringView target;
+    float red;
+    float green;
+    float blue;
+    float alpha;
+} DlumaHudColorRequest;
+
+typedef struct DlumaHudNamedRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView screen;
+    DlumaStringView target;
+    DlumaStringView name;
+} DlumaHudNamedRequest;
+
+typedef struct DlumaHudDocumentSwapRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView original_document;
+    DlumaStringView replacement_document;
+} DlumaHudDocumentSwapRequest;
+
+typedef struct DlumaHudDocumentStatusResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    uint64_t token;
+    uint32_t state;
+    uint32_t reason;
+} DlumaHudDocumentStatusResult;
+
+typedef struct DlumaHudFlashbackTextureStatusResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    uint64_t token;
+    uint32_t state;
+    uint32_t reason;
+    uint32_t ready_count;
+    uint32_t asset_count;
+} DlumaHudFlashbackTextureStatusResult;
+
+typedef struct DlumaHudFlashbackTextureRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    const DlumaStringView* originals;
+    const DlumaStringView* replacements;
+    uint32_t count;
+} DlumaHudFlashbackTextureRequest;
+
+typedef struct DlumaMusicDefineTrackRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView preset;
+    uint64_t bank_token;
+    DlumaStringView cue;
+    uint32_t phase;
+    uint32_t fade_in_ms;
+    uint32_t fade_out_ms;
+    int32_t loop_delay_ms;
+    int32_t repeats;
+    float gain;
+    uint32_t random_start;
+} DlumaMusicDefineTrackRequest;
+
+typedef struct DlumaMusicSequenceCommandRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaStringView preset;
+    uint32_t command;
+    uint32_t phase;
+    uint32_t fade_out_ms;
+} DlumaMusicSequenceCommandRequest;
+
+typedef struct DlumaMusicOneShotRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint64_t bank_token;
+    DlumaStringView cue;
+    uint32_t timeout_ms;
+    uint32_t fade_in_ms;
+    float gain;
+} DlumaMusicOneShotRequest;
+
+typedef struct DlumaMusicSequenceStateResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    uint32_t phase;
+    uint32_t playback;
+    uint64_t position_ms;
+    uint32_t revision;
+    uint32_t resumed_by_seek;
+    uint32_t failed;
+} DlumaMusicSequenceStateResult;
+
+typedef struct DlumaDealDamageRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaObjectHandle target;
+    DlumaVec3 direction;
+    float health_damage;
+    float physics_damage;
+    uint64_t impact_id;
+} DlumaDealDamageRequest;
+
+typedef struct DlumaRadialDamageRequest {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaVec3 origin;
+    float radius;
+    float health_damage;
+    float physics_damage;
+    float edge_health_damage;
+    float edge_physics_damage;
+    float knockdown_radius;
+    uint64_t impact_id;
+} DlumaRadialDamageRequest;
+
+typedef struct DlumaDamageResult {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    DlumaResult call;
+    uint32_t affected;
+    uint32_t blocked;
+    uint32_t failed;
+    uint32_t uncertain;
+} DlumaDamageResult;
+
+typedef struct DlumaProjectileImpact {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint64_t impact_id;
+    uint32_t map_generation;
+    DlumaVec3 position;
+    DlumaVec3 direction;
+    DlumaObjectHandle target;
+    DlumaStringView projectile;
+} DlumaProjectileImpact;
+
 #define DLUMA_SERVICE_CORE_V1 "dluma.core.v1"
 typedef struct DlumaCoreV1 {
     uint32_t struct_size;
@@ -673,6 +1063,26 @@ typedef struct DlumaPlayerV1 {
         void* context,
         const DlumaNoRequest* request,
         DlumaVehicleStateResult* result);
+    DlumaStatus (DLUMA_API_CALL *list_appearances)(
+        void* context,
+        const DlumaAppearanceListRequest* request,
+        DlumaAppearanceListResult* result);
+    DlumaStatus (DLUMA_API_CALL *get_appearance)(
+        void* context,
+        const DlumaNoRequest* request,
+        DlumaAppearanceStateResult* result);
+    DlumaStatus (DLUMA_API_CALL *set_appearance)(
+        void* context,
+        const DlumaAppearanceSetRequest* request,
+        DlumaAppearanceSetResult* result);
+    DlumaStatus (DLUMA_API_CALL *vitals)(
+        void* context,
+        const DlumaNoRequest* request,
+        DlumaPlayerVitalsResult* result);
+    DlumaStatus (DLUMA_API_CALL *get_skill_rank)(
+        void* context,
+        const DlumaNamedRequest* request,
+        DlumaPlayerSkillRankResult* result);
 } DlumaPlayerV1;
 
 #define DLUMA_SERVICE_EVENTS_V1 "dluma.events.v1"
@@ -790,6 +1200,22 @@ typedef struct DlumaAudioV1 {
         void* context,
         const DlumaAudioMusicReleaseRequest* request,
         DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *music_define_track)(
+        void* context,
+        const DlumaMusicDefineTrackRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *music_command)(
+        void* context,
+        const DlumaMusicSequenceCommandRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *music_sequence_state)(
+        void* context,
+        const DlumaNoRequest* request,
+        DlumaMusicSequenceStateResult* result);
+    DlumaStatus (DLUMA_API_CALL *music_one_shot)(
+        void* context,
+        const DlumaMusicOneShotRequest* request,
+        DlumaBoolResult* result);
 } DlumaAudioV1;
 
 #define DLUMA_SERVICE_QUESTS_V1 "dluma.quests.v1"
@@ -816,6 +1242,14 @@ typedef struct DlumaActionsV1 {
         void* context,
         const DlumaNamedRequest* request,
         DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *infection_flashback)(
+        void* context,
+        const DlumaNoRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *call_game_export)(
+        void* context,
+        const DlumaGameExportRequest* request,
+        DlumaGameExportResult* result);
 } DlumaActionsV1;
 
 #define DLUMA_SERVICE_CONFIGURATION_V1 "dluma.configuration.v1"
@@ -886,6 +1320,193 @@ typedef struct DlumaQuestPhasesV1 {
         DlumaBoolResult* result);
 } DlumaQuestPhasesV1;
 
+#define DLUMA_SERVICE_UI_SURFACE_V1 "dluma.ui.surface.v1"
+typedef struct DlumaUiSurfaceV1 {
+    uint32_t struct_size;
+    uint32_t version;
+    void* context;
+    DlumaStatus (DLUMA_API_CALL *create)(
+        void* context,
+        const DlumaHudSurfaceCreateRequest* request,
+        DlumaTokenResult* result);
+    DlumaStatus (DLUMA_API_CALL *update)(
+        void* context,
+        const DlumaHudSurfaceUpdateRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *layout)(
+        void* context,
+        const DlumaHudSurfaceLayoutRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *visibility)(
+        void* context,
+        const DlumaHudSurfaceVisibilityRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *suppress)(
+        void* context,
+        const DlumaHudSurfaceSuppressRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *release)(
+        void* context,
+        const DlumaTokenRequest* request,
+        DlumaBoolResult* result);
+} DlumaUiSurfaceV1;
+
+#define DLUMA_SERVICE_HUD_V1 "dluma.hud.v1"
+typedef struct DlumaHudV1 {
+    uint32_t struct_size;
+    uint32_t version;
+    void* context;
+    DlumaStatus (DLUMA_API_CALL *show)(
+        void* context,
+        const DlumaHudVisibilityRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *hide)(
+        void* context,
+        const DlumaHudVisibilityRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *reset)(
+        void* context,
+        const DlumaHudVisibilityRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *set_position)(
+        void* context,
+        const DlumaHudPositionRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *set_opacity)(
+        void* context,
+        const DlumaHudOpacityRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *set_color)(
+        void* context,
+        const DlumaHudColorRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *set_text_key)(
+        void* context,
+        const DlumaHudNamedRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *start_animation)(
+        void* context,
+        const DlumaHudNamedRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *swap_document)(
+        void* context,
+        const DlumaHudDocumentSwapRequest* request,
+        DlumaTokenResult* result);
+    DlumaStatus (DLUMA_API_CALL *restore_document)(
+        void* context,
+        const DlumaTokenRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *document_status)(
+        void* context,
+        const DlumaTokenRequest* request,
+        DlumaHudDocumentStatusResult* result);
+    DlumaStatus (DLUMA_API_CALL *cancel_document)(
+        void* context,
+        const DlumaTokenRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *swap_flashback_textures)(
+        void* context,
+        const DlumaHudFlashbackTextureRequest* request,
+        DlumaTokenResult* result);
+    DlumaStatus (DLUMA_API_CALL *flashback_texture_status)(
+        void* context,
+        const DlumaTokenRequest* request,
+        DlumaHudFlashbackTextureStatusResult* result);
+    DlumaStatus (DLUMA_API_CALL *restore_flashback_textures)(
+        void* context,
+        const DlumaTokenRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *get_property)(
+        void* context,
+        const DlumaHudNamedRequest* request,
+        DlumaScalarResult* result);
+    DlumaStatus (DLUMA_API_CALL *get_vector_property)(
+        void* context,
+        const DlumaHudNamedRequest* request,
+        DlumaVec3Result* result);
+    DlumaStatus (DLUMA_API_CALL *get_registered_document)(
+        void* context,
+        const DlumaNamedRequest* request,
+        DlumaXuiRegisteredDocumentResult* result);
+    DlumaStatus (DLUMA_API_CALL *list_children)(
+        void* context,
+        const DlumaXuiChildrenRequest* request,
+        DlumaXuiChildrenResult* result);
+    DlumaStatus (DLUMA_API_CALL *document_source)(
+        void* context,
+        const DlumaTokenRequest* request,
+        DlumaXuiDocumentSourceResult* result);
+    DlumaStatus (DLUMA_API_CALL *get_text)(
+        void* context,
+        const DlumaHudVisibilityRequest* request,
+        DlumaXuiTextResult* result);
+    DlumaStatus (DLUMA_API_CALL *stop_animation)(
+        void* context,
+        const DlumaHudVisibilityRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *set_animation_speed)(
+        void* context,
+        const DlumaHudAnimationSpeedRequest* request,
+        DlumaBoolResult* result);
+} DlumaHudV1;
+
+#define DLUMA_SERVICE_MOD_HANDLERS_V1 "dluma.mod_handlers.v1"
+typedef struct DlumaModHandlersV1 {
+    uint32_t struct_size;
+    uint32_t version;
+    void* context;
+    DlumaStatus (DLUMA_API_CALL *register_handler)(
+        void* context,
+        const DlumaModHandlerRegistrationRequest* request,
+        DlumaTokenResult* result);
+    DlumaStatus (DLUMA_API_CALL *invoke)(
+        void* context,
+        const DlumaModHandlerInvokeRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *unregister)(
+        void* context,
+        const DlumaTokenRequest* request,
+        DlumaBoolResult* result);
+} DlumaModHandlersV1;
+
+#define DLUMA_SERVICE_COMBAT_V1 "dluma.combat.v1"
+typedef struct DlumaCombatV1 {
+    uint32_t struct_size;
+    uint32_t version;
+    void* context;
+    DlumaStatus (DLUMA_API_CALL *deal_damage)(
+        void* context,
+        const DlumaDealDamageRequest* request,
+        DlumaDamageResult* result);
+    DlumaStatus (DLUMA_API_CALL *radial_damage)(
+        void* context,
+        const DlumaRadialDamageRequest* request,
+        DlumaDamageResult* result);
+    DlumaStatus (DLUMA_API_CALL *on_projectile_impact)(
+        void* context,
+        const DlumaEventSubscribeRequest* request,
+        DlumaTokenResult* result);
+} DlumaCombatV1;
+
+#define DLUMA_SERVICE_REFLECTION_V1 "dluma.reflection.v1"
+typedef struct DlumaReflectionV1 {
+    uint32_t struct_size;
+    uint32_t version;
+    void* context;
+    DlumaStatus (DLUMA_API_CALL *class_of)(
+        void* context,
+        const DlumaObjectRequest* request,
+        DlumaReflectionTextResult* result);
+    DlumaStatus (DLUMA_API_CALL *is_a)(
+        void* context,
+        const DlumaReflectionNameRequest* request,
+        DlumaBoolResult* result);
+    DlumaStatus (DLUMA_API_CALL *field_type)(
+        void* context,
+        const DlumaReflectionNameRequest* request,
+        DlumaReflectionTextResult* result);
+} DlumaReflectionV1;
+
 typedef DlumaStatus (DLUMA_API_CALL *DlumaGetServiceFn)(
     void* context,
     DlumaStringView service_id,
@@ -920,6 +1541,7 @@ typedef struct DlumaScopeActivationV1 {
 #define DLUMA_MOD_EVENT_CONFIGURATION_CHANGED 10U
 #define DLUMA_MOD_EVENT_QUEST_PHASE_PROVIDER 11U
 #define DLUMA_MOD_EVENT_QUEST_PHASE_OBSERVER 12U
+#define DLUMA_MOD_EVENT_PROJECTILE_IMPACT 14U
 
 typedef struct DlumaModEventV1 {
     uint32_t struct_size;
@@ -935,6 +1557,12 @@ typedef struct DlumaModEventV1 {
     DlumaStringView project;
     DlumaStringView map;
 } DlumaModEventV1;
+
+/* The projectile name view is valid only during this callback. */
+typedef struct DlumaProjectileImpactEventV1 {
+    DlumaModEventV1 base;
+    DlumaProjectileImpact impact;
+} DlumaProjectileImpactEventV1;
 
 typedef struct DlumaQuestPhaseNativeEventV1 {
     uint32_t struct_size;
@@ -958,6 +1586,24 @@ typedef struct DlumaQuestPhaseNativeEventV1 {
     DlumaStringView arguments_json;
 } DlumaQuestPhaseNativeEventV1;
 
+#define DLUMA_MOD_HANDLER_SOURCE_MOD 1U
+#define DLUMA_MOD_HANDLER_SOURCE_QUEST 2U
+#define DLUMA_MOD_HANDLER_SOURCE_BOSS 3U
+typedef struct DlumaModHandlerEventV1 {
+    uint32_t struct_size;
+    uint32_t struct_version;
+    uint32_t source_kind;
+    uint32_t map_generation;
+    uint64_t callback_id;
+    uint64_t token;
+    DlumaStringView source_mod;
+    DlumaStringView quest_id;
+    DlumaStringView phase_id;
+    DlumaStringView provider;
+    DlumaStringView handler;
+    DlumaStringView arguments_json;
+} DlumaModHandlerEventV1;
+
 typedef struct DlumaNativeModApiV2 {
     uint32_t struct_size;
     uint32_t abi_version;
@@ -973,6 +1619,8 @@ typedef struct DlumaNativeModApiV2 {
         const DlumaApiV1* api, const DlumaModEventV1* event_value);
     DlumaStatus (DLUMA_API_CALL *quest_phase_event)(
         const DlumaApiV1* api, const DlumaQuestPhaseNativeEventV1* event_value);
+    DlumaStatus (DLUMA_API_CALL *mod_handler_event)(
+        const DlumaApiV1* api, const DlumaModHandlerEventV1* event_value);
 } DlumaNativeModApiV2;
 
 typedef const DlumaNativeModApiV2* (DLUMA_API_CALL *DlumaNativeModGetApiV2Fn)(void);
