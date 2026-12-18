@@ -3,3 +3,13 @@
 
 /src/dlw_lua54_skills.lua text eol=lf
 /src/generated/dlw_lua54_skills_bytes.inc text eol=lf
+
+# The embedded Lua generator compares the exact input and output bytes.
+/src/dlw_lua54_project_ranks.lua text eol=lf
+/src/generated/dlw_lua54_project_ranks_bytes.inc text eol=lf
+/src/dlw_lua54_secondary_slots.lua text eol=lf
+/src/generated/dlw_lua54_secondary_slots_bytes.inc text eol=lf
+/src/dlw_lua54_ui_actions.lua text eol=lf
+/src/generated/dlw_lua54_ui_actions_bytes.inc text eol=lf
+/src/dlw_lua54_owned_inventory.lua text eol=lf
+/src/generated/dlw_lua54_owned_inventory_bytes.inc text eol=lf
